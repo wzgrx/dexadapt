@@ -1,5 +1,6 @@
 package io.github.wzgrx.dexadapt.resolve
 
+import io.github.wzgrx.dexadapt.AliasSymbol
 import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.FieldQuery
@@ -42,9 +43,12 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
         const val UNBOUNDED = Int.MAX_VALUE
         const val UNKNOWN = -1
 
-        /** 算作“锚”的条件（字符串、调用 / 被调用、创建、字段读写、Gson 字段名、所属关系）。 */
+        /** 算作“锚”的条件（字符串、负向排斥、调用 / 被调用、创建、字段读写、Gson 字段名、所属关系）。 */
         private val ANCHORS = listOf(
-            "strings[", "calls[", "callsExact[", "calledBy[", "instantiatedIn[", "declares[", "accessedIn[", "usesFields[",
+            "strings[", "anyStrings", "stringPrefixes[", "stringContains[",
+            "excludeStrings[", "excludeStringContains[", "excludeMethods[", "excludeCalls[", "excludeCallsExact[", "excludeSuperclasses[",
+            "calls[", "callsExact[", "calledBy[", "instantiatedIn[", "declares[", "accessedIn[",
+            "usesFields[", "readsFields[", "writesFields[",
             "fieldNames[", "fieldOf", "samePackageAs", "excludes[", "sourceFile", "annotations[", "numbers[",
         )
 
@@ -71,6 +75,7 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             is ClassSymbol -> classVariants(symbol.query)
             is MethodSymbol -> methodVariants(symbol.query)
             is FieldSymbol -> fieldVariants(symbol.query)
+            is AliasSymbol -> emptyList()
         }
 
         private fun ref(t: TypeRef?): String = when (t) {
@@ -79,6 +84,10 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             is TypeRef.Exact -> t.name
             is TypeRef.Of -> t.symbol.id
             is TypeRef.SuperOf -> "super(${t.symbol.id})"
+            is TypeRef.ReturnOf -> "ret(${t.symbol.id})"
+            is TypeRef.ParamOf -> "param(${t.symbol.id},${t.index})"
+            is TypeRef.OwnerOf -> "owner(${t.symbol.id})"
+            is TypeRef.FieldTypeOf -> "fieldType(${t.symbol.id})"
         }
 
         private fun <T> List<T>.without(i: Int): List<T> = filterIndexed { j, _ -> j != i }
@@ -87,8 +96,16 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             if (q.name != null) return@buildList // 按类名找：身份本身，没有可去掉的条件
             q.packagePrefix?.let { add("packagePrefix" to q.copy(packagePrefix = null)) }
             q.superclass?.let { add("superclass" to q.copy(superclass = null)) }
+            q.hasAncestor?.let { add("hasAncestor" to q.copy(hasAncestor = null)) }
             q.interfaces.forEachIndexed { i, t -> add("interfaces[${ref(t)}]" to q.copy(interfaces = q.interfaces.without(i))) }
             q.strings.forEachIndexed { i, s -> add("strings[\"$s\"]" to q.copy(strings = q.strings.without(i))) }
+            if (q.anyStrings.isNotEmpty()) add("anyStrings" to q.copy(anyStrings = emptyList()))
+            q.stringPrefixes.forEachIndexed { i, s -> add("stringPrefixes[\"$s\"]" to q.copy(stringPrefixes = q.stringPrefixes.without(i))) }
+            q.stringContains.forEachIndexed { i, s -> add("stringContains[\"$s\"]" to q.copy(stringContains = q.stringContains.without(i))) }
+            q.excludeStrings.forEachIndexed { i, s -> add("excludeStrings[\"$s\"]" to q.copy(excludeStrings = q.excludeStrings.without(i))) }
+            q.excludeMethods.forEachIndexed { i, _ -> add("excludeMethods[$i]" to q.copy(excludeMethods = q.excludeMethods.without(i))) }
+            q.excludeSuperclasses.forEachIndexed { i, t -> add("excludeSuperclasses[${ref(t)}]" to q.copy(excludeSuperclasses = q.excludeSuperclasses.without(i))) }
+            q.excludePackagePrefixes.forEachIndexed { i, p -> add("excludePackagePrefixes[$p]" to q.copy(excludePackagePrefixes = q.excludePackagePrefixes.without(i))) }
             q.fieldTypes.forEachIndexed { i, t -> add("fieldTypes[${ref(t)}]" to q.copy(fieldTypes = q.fieldTypes.without(i))) }
             q.fieldNames.forEachIndexed { i, n -> add("fieldNames[$n]" to q.copy(fieldNames = q.fieldNames.without(i))) }
             q.methods.forEachIndexed { i, m ->
@@ -98,6 +115,8 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             }
             q.isInterface?.let { add("isInterface" to q.copy(isInterface = null)) }
             q.isAbstract?.let { add("isAbstract" to q.copy(isAbstract = null)) }
+            if (q.requiredModifiers != 0) add("requiredModifiers" to q.copy(requiredModifiers = 0))
+            if (q.forbiddenModifiers != 0) add("forbiddenModifiers" to q.copy(forbiddenModifiers = 0))
             q.samePackageAs?.let { add("samePackageAs" to q.copy(samePackageAs = null)) }
             q.fieldOf?.let { add("fieldOf" to q.copy(fieldOf = null)) }
             q.instantiatedIn.forEachIndexed { i, m -> add("instantiatedIn[${m.id}]" to q.copy(instantiatedIn = q.instantiatedIn.without(i))) }
@@ -125,8 +144,14 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             }
             q.calls.forEachIndexed { i, m -> add("calls[${m.id}]" to q.copy(calls = q.calls.without(i))) }
             q.callsExact.forEachIndexed { i, c -> add("callsExact[$c]" to q.copy(callsExact = q.callsExact.without(i))) }
+            q.excludeCalls.forEachIndexed { i, m -> add("excludeCalls[${m.id}]" to q.copy(excludeCalls = q.excludeCalls.without(i))) }
+            q.excludeCallsExact.forEachIndexed { i, c -> add("excludeCallsExact[$c]" to q.copy(excludeCallsExact = q.excludeCallsExact.without(i))) }
+            q.excludeOwnerPrefixes.forEachIndexed { i, p -> add("excludeOwnerPrefixes[$p]" to q.copy(excludeOwnerPrefixes = q.excludeOwnerPrefixes.without(i))) }
             q.usesFields.forEachIndexed { i, f -> add("usesFields[${f.id}]" to q.copy(usesFields = q.usesFields.without(i))) }
+            q.readsFields.forEachIndexed { i, f -> add("readsFields[${f.id}]" to q.copy(readsFields = q.readsFields.without(i))) }
+            q.writesFields.forEachIndexed { i, f -> add("writesFields[${f.id}]" to q.copy(writesFields = q.writesFields.without(i))) }
             if (q.onlyTheseFields) add("onlyTheseFields" to q.copy(onlyTheseFields = false))
+            if (q.noFieldRefs) add("noFieldRefs" to q.copy(noFieldRefs = false))
             q.excludes.forEachIndexed { i, m -> add("excludes[${m.id}]" to q.copy(excludes = q.excludes.without(i))) }
             q.calledBy.forEachIndexed { i, m -> add("calledBy[${m.id}]" to q.copy(calledBy = q.calledBy.without(i))) }
         }
@@ -134,9 +159,22 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
         /** 方法形状逐个去掉一个条件（名字是身份，不去）。 */
         private fun shapeVariants(s: MethodShape): List<Pair<String, MethodShape>> = buildList {
             s.params?.let { add("params" to s.copy(params = null)) }
+            s.paramCount?.let { add("paramCount" to s.copy(paramCount = null)) }
+            s.minParamCount?.let { add("minParamCount" to s.copy(minParamCount = null)) }
+            s.paramsAt.entries.sortedBy { it.key }.forEach { (idx, t) ->
+                add("paramsAt[$idx=${ref(t)}]" to s.copy(paramsAt = s.paramsAt - idx))
+            }
             s.returns?.let { add("returns" to s.copy(returns = null)) }
             s.isStatic?.let { add("isStatic" to s.copy(isStatic = null)) }
+            if (s.requiredModifiers != 0) add("requiredModifiers" to s.copy(requiredModifiers = 0))
+            if (s.forbiddenModifiers != 0) add("forbiddenModifiers" to s.copy(forbiddenModifiers = 0))
+            s.exactModifiers?.let { add("exactModifiers" to s.copy(exactModifiers = null)) }
             s.strings.forEachIndexed { i, str -> add("strings[\"$str\"]" to s.copy(strings = s.strings.without(i))) }
+            if (s.anyStrings.isNotEmpty()) add("anyStrings" to s.copy(anyStrings = emptyList()))
+            s.stringPrefixes.forEachIndexed { i, str -> add("stringPrefixes[\"$str\"]" to s.copy(stringPrefixes = s.stringPrefixes.without(i))) }
+            s.stringContains.forEachIndexed { i, str -> add("stringContains[\"$str\"]" to s.copy(stringContains = s.stringContains.without(i))) }
+            s.excludeStrings.forEachIndexed { i, str -> add("excludeStrings[\"$str\"]" to s.copy(excludeStrings = s.excludeStrings.without(i))) }
+            s.excludeStringContains.forEachIndexed { i, str -> add("excludeStringContains[\"$str\"]" to s.copy(excludeStringContains = s.excludeStringContains.without(i))) }
             s.numbers.forEachIndexed { i, n -> add("numbers[$n]" to s.copy(numbers = s.numbers.without(i))) }
             s.annotations.forEachIndexed { i, a -> add("annotations[\"$a\"]" to s.copy(annotations = s.annotations.without(i))) }
             if (s.opcodes.isNotEmpty()) add("opcodes" to s.copy(opcodes = emptyList()))
@@ -145,6 +183,8 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
         private fun fieldVariants(q: FieldQuery): List<Pair<String, Any>> = buildList {
             q.type?.let { add("type" to q.copy(type = null)) }
             q.isStatic?.let { add("isStatic" to q.copy(isStatic = null)) }
+            if (q.requiredModifiers != 0) add("requiredModifiers" to q.copy(requiredModifiers = 0))
+            if (q.forbiddenModifiers != 0) add("forbiddenModifiers" to q.copy(forbiddenModifiers = 0))
             q.accessedIn.forEachIndexed { i, m -> add("accessedIn[${m.id}]" to q.copy(accessedIn = q.accessedIn.without(i))) }
         }
     }

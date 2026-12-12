@@ -4,6 +4,7 @@ import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.SymbolTable
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -15,7 +16,11 @@ import java.util.concurrent.TimeUnit
 class InstallationReuseTest {
     @get:Rule val temp = TemporaryFolder()
 
+    private fun hasPosixFileAttributes(): Boolean =
+        runCatching { Files.readAttributes(temp.root.toPath(), "unix:size,lastModifiedTime,fileKey,ctime") }.isSuccess
+
     @Test fun privateRecordSurvivesProcessRecreationButNotReplacementOrCorruption() {
+        assumeTrue("requires POSIX unix file attributes (fileKey/ctime)", hasPosixFileAttributes())
         val apk = temp.newFile("host.apk").apply { writeText("a") }
         val store = temp.newFolder("identities")
         var installation = InstalledDexIdentityCache.Installation(1, 100, listOf(apk))
@@ -44,6 +49,7 @@ class InstallationReuseTest {
     }
 
     @Test fun sameInodeRewriteAndSplitReorderCannotUseOldDigest() {
+        assumeTrue("requires POSIX unix file attributes (fileKey/ctime)", hasPosixFileAttributes())
         val first = temp.newFile("first.apk").apply { writeText("a") }
         val second = temp.newFile("second.apk").apply { writeText("b") }
         val store = temp.newFolder("identities")
@@ -66,6 +72,7 @@ class InstallationReuseTest {
     }
 
     @Test fun distinctInstancesMergeConcurrentColdReadsAndUnwritableStoreFallsBack() {
+        assumeTrue("requires POSIX unix file attributes (fileKey/ctime)", hasPosixFileAttributes())
         val apk = temp.newFile("host.apk").apply { writeText("a") }
         val store = temp.newFolder("identities")
         val reads = java.util.concurrent.atomic.AtomicInteger()
@@ -132,5 +139,19 @@ class InstallationReuseTest {
         assertEquals(beforeReady, retry)
         assertEquals(250L shl 1, outbox.complete(retry, RecoveryOutbox.Reply.TEMPORARY))
         assertNull(outbox.next())
+    }
+
+    @Test fun failsClosedSafelyWhenUnixFileAttributesAreUnavailable() {
+        val apk = temp.newFile("win-host.apk").apply { writeText("a") }
+        val store = temp.newFolder("win-identities")
+        var reads = 0
+        val cache = InstalledDexIdentityCache({ InstalledDexIdentityCache.Installation(1, 100, listOf(apk)) }, store) { files ->
+            reads++
+            files.single().readText().repeat(64)
+        }
+        assertEquals("a".repeat(64), cache.current("host")?.dexSha256)
+        apk.writeText("b")
+        assertEquals("b".repeat(64), cache.current("host")?.dexSha256)
+        assertTrue(reads >= 2)
     }
 }

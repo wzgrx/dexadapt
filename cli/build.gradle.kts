@@ -17,6 +17,7 @@ dependencies {
     implementation(libs.jadx.core)
     implementation(libs.jadx.dex.input)
     testImplementation(libs.junit)
+    testImplementation(libs.dexlib2)
 }
 
 application {

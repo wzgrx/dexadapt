@@ -2,33 +2,36 @@ package io.github.wzgrx.dexadapt.dexkit
 
 import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.MethodQuery
+import io.github.wzgrx.dexadapt.MethodShape
 import io.github.wzgrx.dexadapt.TypeRef
+import io.github.wzgrx.dexadapt.resolve.AccessFlag
 import io.github.wzgrx.dexadapt.resolve.AnnotationText
 import io.github.wzgrx.dexadapt.resolve.ClassView
 import io.github.wzgrx.dexadapt.resolve.FieldView
 import io.github.wzgrx.dexadapt.resolve.MethodView
 import io.github.wzgrx.dexadapt.resolve.SymbolSource
+import io.github.wzgrx.dexadapt.resolve.packageOf
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.BatchFindMethodUsingStrings
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.enums.MatchType
 import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.query.enums.UsingType
 import org.luckypray.dexkit.query.matchers.ClassMatcher
+import org.luckypray.dexkit.query.matchers.FieldMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
-import org.luckypray.dexkit.result.ClassData
-import org.luckypray.dexkit.result.FieldData
 import org.luckypray.dexkit.result.AnnotationData
 import org.luckypray.dexkit.result.AnnotationEncodeValue
+import org.luckypray.dexkit.result.ClassData
+import org.luckypray.dexkit.result.FieldData
 import org.luckypray.dexkit.result.MethodData
 
 /**
  * 手机上的符号数据源：用 DexKit（原生、按需读 dex，不把两百多 MB 的 dex 读进 Java 堆）查宿主 APK。
  * 只负责给候选：按类名取类、按字符串找方法、按包列类；没有好入口的类/方法查询把能表达的条件（包、父类、字段、
- * 方法形状、调用）下推给 DexKit 过滤。是否真正匹配由 [io.github.wzgrx.dexadapt.resolve.SymbolResolver]
- * 逐条核对，和电脑上生成内置符号表是同一套逻辑。只在一个后台线程里用。
- *
- * 放在纯 JVM 模块里（不依赖 Android）：模块 App 用它在手机上适配，电脑上的一致性校验（DexKitParityTest）用
- * 同一份代码加桌面版 libdexkit 跑每个内置版本的 APK，保证手机上的本机适配和离线符号表结果一致。
+ * 方法形状、调用、字段读写、修饰符、源文件名、字符串模式）下推给 DexKit 过滤。是否真正匹配由
+ * [io.github.wzgrx.dexadapt.resolve.SymbolResolver] 逐条核对，和电脑上生成内置符号表是同一套逻辑。
  */
 class DexKitSource(
     private val bridge: DexKitBridge,
@@ -46,6 +49,16 @@ class DexKitSource(
     override fun methodsUsingString(s: String): List<MethodView> = byString.getOrPut(s) {
         bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().usingEqStrings(s))).map(::KMethod)
     }
+
+    override fun methodsUsingStringPrefix(prefix: String): List<MethodView> =
+        bridge.findMethod(
+            FindMethod.create().matcher(MethodMatcher.create().addUsingString(prefix, StringMatchType.StartsWith, false)),
+        ).map(::KMethod)
+
+    override fun methodsUsingStringContains(substring: String): List<MethodView> =
+        bridge.findMethod(
+            FindMethod.create().matcher(MethodMatcher.create().addUsingString(substring, StringMatchType.Contains, false)),
+        ).map(::KMethod)
 
     /**
      * 全部查询里的字符串一次批量查（batchFindMethodUsingStrings，DexKit 只扫一遍 dex），以后 [methodsUsingString]
@@ -65,39 +78,32 @@ class DexKitSource(
     }
 
     override fun classesInPackage(packagePrefix: String): Sequence<ClassView> =
-        bridge.findClass(FindClass.create().searchPackages(packagePrefix)).asSequence().map(::view)
+        if (packagePrefix.isEmpty()) {
+            bridge.findClass(FindClass.create()).asSequence().map(::view).filter { packageOf(it.name).isEmpty() }
+        } else {
+            bridge.findClass(FindClass.create().searchPackages(packagePrefix)).asSequence().map(::view)
+        }
 
     override fun classesInExactPackage(pkg: String): Sequence<ClassView> =
-        classesInPackage(pkg).filter { it.name.substringBeforeLast('.') == pkg }
+        classesInPackage(pkg).filter { packageOf(it.name) == pkg }
 
     override fun candidateClasses(q: ClassQuery, typeName: (TypeRef) -> String): Sequence<ClassView> {
-        val m = ClassMatcher.create()
-        q.superclass?.let { m.superClass(typeName(it), StringMatchType.Equals, false) }
-        q.interfaces.forEach { m.addInterface(typeName(it), StringMatchType.Equals, false) }
-        q.fieldNames.forEach { m.addFieldForName(it, StringMatchType.Equals, false) }
-        q.fieldTypes.forEach { m.addFieldForType(typeName(it), StringMatchType.Equals, false) }
-        q.methods.forEach { shape ->
-            val mm = MethodMatcher.create()
-            shape.name?.let { mm.name(it, StringMatchType.Equals, false) }
-            shape.returns?.let { mm.returnType(typeName(it), StringMatchType.Equals, false) }
-            shape.params?.let { p -> if (p.none { it == TypeRef.Any }) mm.paramTypes(p.map(typeName)) else mm.paramCount(p.size) }
-            if (shape.strings.isNotEmpty()) mm.usingEqStrings(shape.strings)
-            m.addMethod(mm)
-        }
-        val find = FindClass.create().matcher(m)
-        q.packagePrefix?.let { find.searchPackages(it) }
+        val find = FindClass.create().matcher(buildClassMatcher(q, typeName))
+        q.packagePrefix?.takeIf { it.isNotEmpty() }?.let { find.searchPackages(it) }
         return bridge.findClass(find).asSequence().map(::view)
     }
 
-    override fun candidateMethodsInPackage(packagePrefix: String, q: MethodQuery, typeName: (TypeRef) -> String, calls: List<String>, fields: List<String>): Sequence<MethodView> {
-        val mm = MethodMatcher.create()
-        val shape = q.shape
-        shape.name?.let { mm.name(it, StringMatchType.Equals, false) }
-        shape.returns?.let { mm.returnType(typeName(it), StringMatchType.Equals, false) }
-        shape.params?.let { p -> if (p.none { it == TypeRef.Any }) mm.paramTypes(p.map(typeName)) else mm.paramCount(p.size) }
-        if (shape.strings.isNotEmpty()) mm.usingEqStrings(shape.strings)
-        calls.forEach { sig -> methodDescriptor(sig)?.let(mm::addInvoke) }
-        return bridge.findMethod(FindMethod.create().searchPackages(packagePrefix).matcher(mm)).asSequence().map(::KMethod)
+    override fun candidateMethodsInPackage(
+        packagePrefix: String,
+        q: MethodQuery,
+        typeName: (TypeRef) -> String,
+        calls: List<String>,
+        fields: List<String>,
+    ): Sequence<MethodView> {
+        val mm = buildMethodMatcher(q, typeName, calls, fields)
+        val find = FindMethod.create().matcher(mm)
+        if (packagePrefix.isNotEmpty()) find.searchPackages(packagePrefix)
+        return bridge.findMethod(find).asSequence().map(::KMethod)
     }
 
     /** 批量候选不进缓存（父类是 Enum 这类查询会给出几千个类，连同懒加载的方法一起留着会撑爆 Java 堆）。 */
@@ -130,6 +136,12 @@ class DexKitSource(
         override val strings: Set<String> by lazy { data.usingStrings.toHashSet() }
         override val calls: Set<String> by lazy { data.invokes.mapTo(HashSet()) { MethodView.signature(it.className, it.name, it.paramTypeNames, it.returnTypeName) } }
         override val fieldRefs: Set<String> by lazy { data.usingFields.mapTo(HashSet()) { "${it.field.className}#${it.field.name}" } }
+        override val fieldReads: Set<String> by lazy {
+            data.usingFields.filter { it.usingType.isRead() }.mapTo(HashSet()) { "${it.field.className}#${it.field.name}" }
+        }
+        override val fieldWrites: Set<String> by lazy {
+            data.usingFields.filter { it.usingType.isWrite() }.mapTo(HashSet()) { "${it.field.className}#${it.field.name}" }
+        }
         override val signature: String = MethodView.signature(owner, name, params, returns)
         // DexKit 把 switch / 数组的数据块报成 nop；nop 不算指令（和 dexlib 那边一致）。
         override val opcodes: List<String> by lazy { data.opNames.filter { it != "nop" } }
@@ -142,6 +154,73 @@ class DexKitSource(
     }
 
     companion object {
+        /** 构建下推到 DexKit 原生层的 [ClassMatcher]（可供纯 JVM 单元测试直接验证下推谓词）。 */
+        internal fun buildClassMatcher(q: ClassQuery, typeName: (TypeRef) -> String): ClassMatcher {
+            val m = ClassMatcher.create()
+            q.superclass?.let { m.superClass(typeName(it), StringMatchType.Equals, false) }
+            q.interfaces.forEach { m.addInterface(typeName(it), StringMatchType.Equals, false) }
+            q.fieldNames.forEach { m.addFieldForName(it, StringMatchType.Equals, false) }
+            q.fieldTypes.forEach { m.addFieldForType(typeName(it), StringMatchType.Equals, false) }
+            q.sourceFile?.let { m.source(it, StringMatchType.Equals, false) }
+            var reqMods = q.requiredModifiers
+            if (q.isInterface == true) reqMods = reqMods or AccessFlag.INTERFACE
+            if (q.isAbstract == true) reqMods = reqMods or AccessFlag.ABSTRACT
+            if (reqMods != 0) m.modifiers(reqMods, MatchType.Contains)
+            q.methods.forEach { shape -> m.addMethod(buildMethodShapeMatcher(shape, typeName)) }
+            return m
+        }
+
+        /** 构建下推到 DexKit 原生层的 [MethodMatcher]（完整下推 `fields`、`calls`、修饰符与字符串模式）。 */
+        internal fun buildMethodMatcher(
+            q: MethodQuery,
+            typeName: (TypeRef) -> String,
+            calls: List<String>,
+            fields: List<String>,
+        ): MethodMatcher {
+            val mm = buildMethodShapeMatcher(q.shape, typeName)
+            calls.forEach { sig -> methodDescriptor(sig)?.let(mm::addInvoke) }
+            fields.forEach { key ->
+                fieldMatcherForKey(key)?.let { fm -> mm.addUsingField(fm, UsingType.Any) }
+            }
+            return mm
+        }
+
+        private fun buildMethodShapeMatcher(shape: MethodShape, typeName: (TypeRef) -> String): MethodMatcher {
+            val mm = MethodMatcher.create()
+            shape.name?.let { mm.name(it, StringMatchType.Equals, false) }
+            shape.returns?.let { mm.returnType(typeName(it), StringMatchType.Equals, false) }
+            shape.params?.let { p ->
+                if (p.none { it == TypeRef.Any }) mm.paramTypes(p.map(typeName))
+                else mm.paramCount(p.size)
+            } ?: run {
+                shape.paramCount?.let { mm.paramCount(it) }
+                    ?: shape.minParamCount?.let { mm.paramCount(it, Int.MAX_VALUE) }
+            }
+            if (shape.strings.isNotEmpty()) mm.usingEqStrings(shape.strings)
+            shape.stringPrefixes.forEach { mm.addUsingString(it, StringMatchType.StartsWith, false) }
+            shape.stringContains.forEach { mm.addUsingString(it, StringMatchType.Contains, false) }
+            val exactMods = shape.exactModifiers
+            if (exactMods != null) {
+                mm.modifiers(exactMods, MatchType.Equals)
+            } else {
+                var reqMods = shape.requiredModifiers
+                if (shape.isStatic == true) reqMods = reqMods or AccessFlag.STATIC
+                if (reqMods != 0) mm.modifiers(reqMods, MatchType.Contains)
+            }
+            return mm
+        }
+
+        /** `owner#name` → DexKit [FieldMatcher]（用于 `candidateMethodsInPackage` 的 `usingFields` 下推）。 */
+        internal fun fieldMatcherForKey(fieldKey: String): FieldMatcher? {
+            val hash = fieldKey.indexOf('#')
+            if (hash <= 0 || hash + 1 >= fieldKey.length) return null
+            val owner = fieldKey.substring(0, hash)
+            val name = fieldKey.substring(hash + 1)
+            return FieldMatcher.create()
+                .declaredClass(owner, StringMatchType.Equals, false)
+                .name(name, StringMatchType.Equals, false)
+        }
+
         /** 注解写成 [AnnotationText]：只保留字符串值（含字符串数组），和 dexlib 那边一致。 */
         private fun annotationText(a: AnnotationData): String =
             AnnotationText.of(a.typeName, a.elements.mapNotNull { e -> encoded(e.value.value)?.let { e.name to it } })

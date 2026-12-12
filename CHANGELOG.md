@@ -1,5 +1,23 @@
 # 更新日志
 
+## 0.15.0 · 声明式负向排斥、全局碰撞硬阻断、诊断漏斗、并行索引、Split-APK、流式 ELF/Flutter 与离线审计 CLI
+
+- **P0 正确性、负向排斥、碰撞硬阻断与诊断漏斗（`dexadapt: 3` 扩展，100% 向后兼容旧版 spec 与使用方）**：
+  - 查询 DSL 一等公民扩展：`excludeStrings`、`excludeStringContains`、`excludeMethods`、`excludeCalls`、`excludeCallsExact`、`excludeSuperclasses`、`excludePackagePrefixes`、`excludeOwnerPrefixes`、`noFieldRefs`、`anyStrings`、`stringPrefixes`、`stringContains`、`paramCount`、`minParamCount`、`paramsAt`、修饰符掩码、`searchHierarchy`、`hasAncestor`、`readsFields`/`writesFields` 及多跳 `TypeRef`（`ReturnOf` / `ParamOf` / `OwnerOf` / `FieldTypeOf`）。
+  - `callsExact` / `excludeCallsExact` 完整支持精确参数与返回值描述符校验（`owner#name(p1,p2)ret`），并保留 R8 member rebinding 子类回退；修复默认包 `samePackageAs` / `classesInExactPackage` 的 `substringBeforeLast('.')` 边界 Bug。
+  - 重构 `Catalog.fingerprint()` 为基于规范化紧凑 JSON 的确定性哈希，彻底脱离 `data class.toString()`，新增可选默认字段不再击穿存量缓存。
+  - 新增一等公民 `AliasSymbol` 与 `ChannelScope`（`channels` / `absentInChannels` / `versionRange`）渠道版本适用矩阵；全局未声明碰撞（无论同组还是跨组）默认硬阻断（除非显式声明 `AliasSymbol` 或 `allowCollisionWith`），`SpecLint` 同步升级为 `ERROR`。
+  - 0 命中与多候选歧义自动输出结构化 `ResolutionFunnel` 过滤漏斗（逐谓词候选收敛数、瓶颈条件、Top-3 近邻候选及多命中差分特征），告别冷冰冰的 `"no match"`。
+- **P1 大包性能飞跃、Split-APK 加固与流式 ELF / Flutter `libapp.so` 引擎**：
+  - `DexIndex` 多 DEX 并行解析（保持严格 `first-definition-wins` 顺序归并），彻底消除冷缓存重复计算两次 `DexDigest`；内置轻量二级索引（精确包、包前缀 Trie、直接父类、直接接口、`SourceFile`），惰性计算方法签名并分离字段读写集合。
+  - `IndexCache` 升级至 FORMAT 3：彻底废除 64MB `ByteArrayOutputStream` 峰值，改用单遍流式 `DigestOutputStream` / `DigestInputStream` 读写与 Windows 安全的 `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)`。
+  - 修复 `DexKitSource.candidateMethodsInPackage` 丢弃 `fields` 下推参数的缺陷，补齐 `sourceFile` / 修饰符 / `paramCount` / 字符串前缀与子串下推及读写字段分离；优化 `SymbolResolver` 最小倒排表先行求交、类字符串池缓存与 `isSubclassOf` 记忆化。
+  - Split-APK 全链路修复：`DexKitScan` 与 `RecyclableScan` 自动过滤无 DEX 资源/ABI 拆分包；`MultiSource.dexSha256` 原生聚合所有代码 split 复合指纹；`ApkInspector` 清晰区分 `splitDex` 与 `extraDex` 并校验拆分包签名与 `base.apk` 一致性；`dexadapt libs` 放开多代码 split 支持。
+  - 重构 `Elf` 为基于 `SeekableByteChannel` 的流式随机访问（APK 内 `STORED` `.so` 零拷贝定位，`DEFLATED` 分块解压），补齐传统 SysV `DT_HASH`（tag `4`）、`st_value` / `st_size` 与 GNU Build-ID；新增 `NativeSymbol` / `NativeSymbolResolver` 与 `FlutterSnapshotInspector`（流式解析 `libapp.so` 四大 Dart AOT 导出段、校验 `0xf5f5dcdc` 魔数、提取 `snapshot_hash` / `features` 及 64KB 滑动窗口字符串池核验）；`NativeDiff` 同步切换流式解析并检测 Flutter 快照漂移。
+- **P2 通用离线 `dexadapt audit` CLI / MCP 与全模块单测覆盖**：
+  - 新增纯 JVM `AuditEngine` 与 `dexadapt audit` 命令（同步注册为 MCP `audit` 工具，支持 `--key=value` 参数）：输出四态守恒、碰撞统计、覆盖率、关键域 100% 门禁、缺失过滤漏斗与 Flutter AOT 指纹（JSON + Markdown）。
+  - 补齐 `:dexkit`、`:android-runtime`、`:hooks` 三个历史 0 单测模块的 JVM 单元测试，并为全部 P0/P1/P2 新特性补全回归测试；修复 Windows 下 `InstalledDexIdentityCache.save` 原子替换兼容性。
+
 ## 0.13.0 · 可信摘要票据与阶段通知
 
 - 通过认证模块通道复用完整安装摘要，合并同快照在途读取；异常回退完整校验。

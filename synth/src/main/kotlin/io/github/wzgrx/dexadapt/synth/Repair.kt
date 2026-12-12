@@ -11,6 +11,8 @@ import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.pin
 import io.github.wzgrx.dexadapt.absentIn
+import io.github.wzgrx.dexadapt.allowCollisionWith
+import io.github.wzgrx.dexadapt.channelScope
 import io.github.wzgrx.dexadapt.resolve.SymbolMargin
 import io.github.wzgrx.dexadapt.resolve.SymbolResolver
 import io.github.wzgrx.dexadapt.resolve.SymbolSource
@@ -116,7 +118,10 @@ class Repair(
         }
     }
     private fun metadata(original: Symbol, replacement: Symbol): Symbol = replacement.apply {
-        original.pins.forEach { (build,position)->pin(build,position) };absentIn(*original.absentIn.toTypedArray())
+        original.pins.forEach { (build, position) -> pin(build, position) }
+        absentIn(*original.absentIn.toTypedArray())
+        if (!original.channelScope.isDefault) channelScope(original.channelScope)
+        if (original.allowCollisionWith.isNotEmpty()) allowCollisionWith(*original.allowCollisionWith.toTypedArray())
     }
     private fun withQuery(s: Symbol, q: Any): Symbol? = when {
         s is ClassSymbol && q is ClassQuery -> metadata(s, ClassSymbol(s.id, q))

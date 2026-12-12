@@ -11,7 +11,9 @@ class FakeSource(private val classes: List<FakeClass>) : SymbolSource {
     override fun classByName(name: String): ClassView? = byName[name]
     override fun methodsUsingString(s: String): List<MethodView> = classes.flatMap { it.methods }.filter { s in it.strings }
     override fun classesInPackage(packagePrefix: String): Sequence<ClassView> = classes.asSequence().filter { it.name.startsWith("$packagePrefix.") }
-    override fun classesInExactPackage(pkg: String): Sequence<ClassView> = classes.asSequence().filter { it.name.substringBeforeLast('.') == pkg }
+    override fun classesInExactPackage(pkg: String): Sequence<ClassView> = classes.asSequence().filter { packageOf(it.name) == pkg }
+    override fun methodsUsingStringPrefix(prefix: String): List<MethodView> = classes.flatMap { it.methods }.filter { m -> m.strings.any { it.startsWith(prefix) } }
+    override fun methodsUsingStringContains(substring: String): List<MethodView> = classes.flatMap { it.methods }.filter { m -> m.strings.any { substring in it } }
     override fun candidateClasses(q: ClassQuery, typeName: (TypeRef) -> String): Sequence<ClassView> = classes.asSequence()
 }
 

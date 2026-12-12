@@ -71,6 +71,18 @@ object Mcp {
             ),
         ),
         Tool(
+            "audit", "离线多版本回归预检：输出四态守恒、碰撞统计、命中率、缺失漏斗与 Markdown/JSON 报告；未达门禁返回 3。",
+            listOf(
+                Param("spec", "string", "spec 文件", true), Param("apk", "array", "安装包路径（可多个）", true),
+                Param("channel", "array", "安装包=渠道"), Param("critical", "array", "必须 100% 命中的关键域符号前缀"),
+                Param("min_coverage", "string", "最低覆盖率百分比（默认 85）"),
+                Param("allow_collisions", "boolean", "允许未声明碰撞"),
+                Param("engine", "string", "dexlib（默认）或 dexkit"),
+                Param("json", "boolean", "标准输出 JSON"), Param("out", "string", "输出目录"),
+            ),
+            report = "audit-report.md", defaultOut = "dexadapt-audit",
+        ),
+        Tool(
             "matrix", "多个版本一起解析：符号表、余量（单点依赖的查询）、版本矩阵（漂移）；parity 时再用 DexKit 解析要求逐条一致。",
             listOf(
                 Param("spec", "string", "spec 文件", true), Param("apk", "array", "安装包路径（多个）", true),
@@ -360,7 +372,9 @@ object Mcp {
         val javaBin = ProcessHandle.current().info().command().orElse("java")
         val classpath = System.getProperty("dexadapt.test.cliClasspath") ?: System.getProperty("java.class.path")
         val cmd = listOf(
-            javaBin, "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m", "--enable-native-access=ALL-UNNAMED",
+            javaBin, "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m",
+            "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
+            "--enable-native-access=ALL-UNNAMED",
             "-cp", classpath, "io.github.wzgrx.dexadapt.cli.MainKt",
         ) + argv
         val p = ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.INHERIT).start()

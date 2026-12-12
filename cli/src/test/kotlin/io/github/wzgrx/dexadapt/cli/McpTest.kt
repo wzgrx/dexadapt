@@ -26,7 +26,7 @@ class McpTest {
                 """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}""",
                 """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
                 """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""",
-                """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export","arguments":{"spec":"${spec.path}","out":"${out.path}"}}}""",
+                """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export","arguments":{"spec":${kotlinx.serialization.json.JsonPrimitive(spec.path)},"out":${kotlinx.serialization.json.JsonPrimitive(out.path)}}}}""",
                 """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"export","arguments":{}}}""",
                 """{"jsonrpc":"2.0","id":5,"method":"nope"}""",
             ).joinToString("\n")

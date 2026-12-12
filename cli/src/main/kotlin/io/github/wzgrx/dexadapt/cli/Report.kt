@@ -42,7 +42,9 @@ object Report {
         i.signers.forEach { appendLine("| 证书 | ${it.subject}，SHA-256 `${it.sha256}` |") }
         appendLine("| 签名文件 | ${i.signatureFiles.joinToString().ifEmpty { "无" }}${if (i.fromPlay) "（Google Play 下发）" else ""} |")
         appendLine("| dex | ${i.dex.size} 个，共 ${size(i.dex.sumOf { it.size })} |")
+        if (i.splitDex.isNotEmpty()) appendLine("| 拆分包 dex | ${i.splitDex.size} 个，共 ${size(i.splitDex.sumOf { it.size })} |")
         if (i.extraDex.isNotEmpty()) appendLine("| 另外的 dex | ${i.extraDex.joinToString { "${it.name}（${size(it.size)}）" }}（运行时另外加载：插件、热修复或加固壳） |")
+        if (!i.splitSignaturesConsistent) appendLine("| 拆分包签名 | **不一致**：${i.splitSignatureErrors.joinToString("；")} |")
         appendLine("| 原生库 | ${i.abis.joinToString("、").ifEmpty { "无" }}：${i.nativeLibs.size} 个，共 ${size(i.nativeLibs.sumOf { it.size })} |")
         appendLine("| 其它文件 | ${i.otherFiles} 个，共 ${size(i.otherBytes)} |")
         val m = i.manifest

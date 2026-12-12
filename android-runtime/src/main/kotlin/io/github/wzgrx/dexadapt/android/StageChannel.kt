@@ -15,8 +15,16 @@ object StageChannel {
     const val CALLBACK = "stageCallback"
     const val EPOCH = "stageServer"
     const val SERVER = "stageServerBinder"
-    private const val DESCRIPTOR = "io.github.wzgrx.dexadapt.StageSignal.v1"
+    internal const val DESCRIPTOR = "io.github.wzgrx.dexadapt.StageSignal.v1"
     private const val NOTICE = IBinder.FIRST_CALL_TRANSACTION
+
+    internal fun acceptNotice(callingUid: Int, trustedUid: Int, raw: String?): StageNotice? {
+        if (callingUid != trustedUid || raw == null) return null
+        return StageNotice.parse(raw)
+    }
+
+    internal fun selectNewer(old: StageNotice?, incoming: StageNotice): StageNotice =
+        if (old == null || old.sequence < incoming.sequence) incoming else old
 
     class Receiver(private val trustedUid: Int, private val receive: (StageNotice) -> Unit) : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -24,7 +32,7 @@ object StageChannel {
             if (getCallingUid() != trustedUid) return false
             data.enforceInterface(DESCRIPTOR)
             val raw = data.readString() ?: return false
-            StageNotice.parse(raw)?.let { runCatching { receive(it) } }
+            acceptNotice(getCallingUid(), trustedUid, raw)?.let { runCatching { receive(it) } }
             return true
         }
     }
@@ -48,7 +56,7 @@ object StageChannel {
         }
         fun publish(pkg: String, version: Long, digest: String, catalog: String, partial: Boolean, at: Long) {
             val notice = StageNotice(epoch, serial.incrementAndGet(), pkg, version, digest, catalog, partial, at)
-            latest.compute(pkg) { _, old -> if (old == null || old.sequence < notice.sequence) notice else old }
+            latest.compute(pkg) { _, old -> selectNewer(old, notice) }
             schedule()
         }
         private fun remove(pkg: String, target: Target) {

@@ -9,11 +9,10 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * DexKit 2.3 的 DexKitCacheBridge（实验性 API，只在这里用，API 变了只改这一个文件）：同一个安装包的桥在几次扫描之间复用
- * （自检完接着全量扫描、定时检查接着手动扫描），空闲一段时间后由 DexKit 自己释放，不用每次重新打开几百 MB 的 dex。
+ * DexKit 2.3 的 DexKitCacheBridge（实验性 API，只在这里用，API 变了只改这一个文件）：同一个安装包的桥在几次扫描之间复用，
+ * 空闲一段时间后由 DexKit 自己释放，不用每次重新打开几百 MB 的 dex。
  *
- * DexKit 的查询结果缓存用不上（DexAdapt 缓存的是整张符号表，按目录指纹和安装包作废），给它一个只在内存里的缓存。
- * 用不了（初始化冲突、API 变了）时退回 [DexKitScan]（每次打开、用完关掉）。调用前同样要先加载原生库。
+ * v0.15.0：自动通过 [DexKitScan.filterCodeApks] 跳过纯资源 / ABI 拆分包，避免无 DEX split 触发原生创建异常。
  */
 @OptIn(org.luckypray.dexkit.annotations.DexKitExperimentalApi::class)
 object RecyclableScan {
@@ -29,19 +28,19 @@ object RecyclableScan {
             runCatching { DexKitCacheBridge.idleTimeoutMillis = value }
         }
 
-    /** 用 [apks]（base 在前）的数据源跑 [block]；[block] 的异常原样抛出。 */
+    /** 用 [apks]（base 在前，自动跳过无 DEX 拆分包）的数据源跑 [block]；[block] 的异常原样抛出。 */
     fun <T> run(tag: String, apks: List<File>, dexSha256: String, warn: (String, Throwable) -> Unit = { _, _ -> }, block: (SymbolSource) -> T): T {
-        require(apks.isNotEmpty()) { "no apk" }
-        val completeDigest = if (apks.count(DexDigest::hasCode) > 1) DexDigest.of(apks) else dexSha256
-        val recyclable = if (init(warn)) runCatching { apks.map { bridgeFor(tag, it) } }.onFailure { warn("DexKitCacheBridge unavailable, falling back", it) }.getOrNull() else null
-        if (recyclable == null) return DexKitScan(apks, completeDigest, warn).use { block(it.source) }
-        // 嵌套 withBridge：每个 APK 的桥在 block 期间都不会被回收
+        val codeApks = DexKitScan.filterCodeApks(apks)
+        val completeDigest = if (codeApks.size > 1) DexDigest.of(codeApks) else dexSha256
+        val recyclable = if (init(warn)) runCatching { codeApks.map { bridgeFor(tag, it) } }.onFailure { warn("DexKitCacheBridge unavailable, falling back", it) }.getOrNull() else null
+        if (recyclable == null) return DexKitScan(codeApks, completeDigest, warn).use { block(it.source) }
+        // 嵌套 withBridge：每个带代码 APK 的桥在 block 期间都不会被回收
         val opened = ArrayList<DexKitBridge>()
         var result: Result<T>? = null
         fun open(i: Int) {
             if (i == recyclable.size) {
                 val sources = opened.mapIndexed { k, b -> DexKitSource(b, if (k == 0) completeDigest else "", warn) }
-                result = runCatching { block(if (sources.size == 1) sources[0] else MultiSource(sources)) }
+                result = runCatching { block(if (sources.size == 1) sources[0] else MultiSource(sources, explicitDexSha256 = completeDigest)) }
                 return
             }
             recyclable[i].withBridge { b: DexKitBridge -> opened += b; open(i + 1) }

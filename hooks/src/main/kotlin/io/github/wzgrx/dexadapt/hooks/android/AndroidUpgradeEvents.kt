@@ -26,13 +26,7 @@ class AndroidUpgradeEvents(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val pkg = intent.data?.schemeSpecificPart ?: return
-            if (pkg !in hosts) return
-            when (intent.action) {
-                Intent.ACTION_PACKAGE_REMOVED -> if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
-                Intent.ACTION_PACKAGE_ADDED -> if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
-                Intent.ACTION_PACKAGE_REPLACED -> Unit
-                else -> return
-            }
+            if (!shouldNotifyPackageEvent(intent.action, pkg, intent.getBooleanExtra(Intent.EXTRA_REPLACING, false), hosts)) return
             enqueue(pkg, UpgradeCoordinator.Trigger.HOST_PACKAGE_CHANGED)
         }
     }
@@ -67,6 +61,21 @@ class AndroidUpgradeEvents(
 
     companion object {
         data class Installed(val versionCode: Long, val apks: List<File>)
+
+        internal const val ACTION_ADDED = "android.intent.action.PACKAGE_ADDED"
+        internal const val ACTION_REPLACED = "android.intent.action.PACKAGE_REPLACED"
+        internal const val ACTION_REMOVED = "android.intent.action.PACKAGE_REMOVED"
+
+        /** 纯逻辑包广播过滤：安装/卸载/替换事件中跳过升级过程中的中间 `EXTRA_REPLACING` 广播，仅对目标宿主生效。 */
+        internal fun shouldNotifyPackageEvent(action: String?, pkg: String?, replacing: Boolean, hosts: Set<String>): Boolean {
+            if (pkg == null || pkg !in hosts) return false
+            return when (action) {
+                ACTION_REMOVED -> !replacing
+                ACTION_ADDED -> !replacing
+                ACTION_REPLACED -> true
+                else -> false
+            }
+        }
 
         /** 在后台读：检查摘要计算期间安装记录有没有变化；找不到或换包时不给出可选表身份。 */
         @Suppress("DEPRECATION")

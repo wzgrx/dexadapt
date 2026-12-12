@@ -20,12 +20,14 @@ class CatalogTest {
         assertEquals(16, base.length)
         assertEquals(base, Catalog(Demo).fingerprint("engine=1\n"))
         assertNotEquals(base, catalog.fingerprint("engine=2\n"))
-        // 定义文字：查询的 toString 加上钉子（按构建标识排序）和“没有”的标注。
-        val pinned = Catalog(listOf(ClassSymbol("x.a", ClassQuery(name = "a.A")).pin("CN_2", Pin.Class("a.A")).pin("CN_1", Pin.Class("a.A")).absentIn("PLAY_1")))
-        val text = "x.a|ClassQuery(name=a.A, packagePrefix=null, superclass=null, interfaces=[], strings=[], fieldTypes=[], fieldNames=[], methods=[], " +
-            "isInterface=null, isAbstract=null, samePackageAs=null, fieldOf=null, instantiatedIn=[], declares=[], sourceFile=null, annotations=[])|[CN_1=Class(name=a.A), CN_2=Class(name=a.A)]|[PLAY_1]"
-        val expected = Hex.of(java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())).take(16)
-        assertEquals(expected, pinned.fingerprint())
+        // 规范化结构哈希：与 pins 写入顺序无关、不依赖 data class.toString()，新增默认值字段不会击穿缓存。
+        val pinnedA = Catalog(listOf(ClassSymbol("x.a", ClassQuery(name = "a.A")).pin("CN_2", Pin.Class("a.A")).pin("CN_1", Pin.Class("a.A")).absentIn("PLAY_2", "PLAY_1")))
+        val pinnedB = Catalog(listOf(ClassSymbol("x.a", ClassQuery(name = "a.A", excludeStrings = emptyList(), anyStrings = emptyList())).pin("CN_1", Pin.Class("a.A")).pin("CN_2", Pin.Class("a.A")).absentIn("PLAY_1", "PLAY_2")))
+        assertEquals(pinnedA.fingerprint(), pinnedB.fingerprint())
+        val changed = Catalog(listOf(ClassSymbol("x.a", ClassQuery(name = "a.A", excludeStrings = listOf("bad"))).pin("CN_1", Pin.Class("a.A")).pin("CN_2", Pin.Class("a.A")).absentIn("PLAY_1", "PLAY_2")))
+        assertNotEquals(pinnedA.fingerprint(), changed.fingerprint())
+        val scoped = Catalog(listOf(ClassSymbol("x.a", ClassQuery(name = "a.A")).pin("CN_1", Pin.Class("a.A")).pin("CN_2", Pin.Class("a.A")).absentIn("PLAY_1", "PLAY_2").absentInChannels("play")))
+        assertNotEquals(pinnedA.fingerprint(), scoped.fingerprint())
     }
 
     @Test

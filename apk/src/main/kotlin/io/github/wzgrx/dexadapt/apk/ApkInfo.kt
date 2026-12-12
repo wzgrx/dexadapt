@@ -4,8 +4,8 @@ import com.android.apksig.ApkVerifier
 import io.github.wzgrx.dexadapt.Hex
 import kotlinx.serialization.Serializable
 import java.io.File
-import java.io.OutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption
@@ -34,13 +34,21 @@ data class ApkInfo(
     /** base 里 META-INF 下的签名文件（v1 签名、Google Play 的 GOOGPLAY.*、镜像站重签留下的 BNDLTOOL.* 等）。 */
     val signatureFiles: List<String> = emptyList(),
     val manifest: Manifest,
+    /** base.apk 根目录的 `classes*.dex`。 */
     val dex: List<FileEntry>,
-    /** classes*.dex 以外的 dex（assets 等处，运行时另外加载的插件 / 加固壳）。 */
+    /** 非标准根目录 `classes*.dex` 的额外 dex（例如 assets/ 下的插件、热修复或加固壳；不再混入代码 split）。 */
     val extraDex: List<FileEntry> = emptyList(),
     val nativeLibs: List<NativeLib>,
     /** assets、res 等其它文件个数和总大小。 */
     val otherFiles: Int,
     val otherBytes: Long,
+    // ---- v0.15.0 Split-APK 区分与签名一致性扩展（均有默认值，兼容旧 JSON） ----
+    /** 代码拆分包（如 `split_delivery.apk!classes.dex`）中的根目录 `classes*.dex`。 */
+    val splitDex: List<FileEntry> = emptyList(),
+    /** 所有拆分包的签名证书是否均校验通过且与 `base.apk` 完全一致。 */
+    val splitSignaturesConsistent: Boolean = true,
+    /** 拆分包签名校验失败或与 `base.apk` 证书不一致的详细原因。 */
+    val splitSignatureErrors: List<String> = emptyList(),
 ) {
     @Serializable
     data class FileEntry(val name: String, val size: Long)
@@ -126,6 +134,8 @@ data class Manifest(
 }
 
 object ApkInspector {
+    private val CLASSES_DEX = Regex("classes\\d*\\.dex")
+
     /** 检查一组安装包文件（[ApkSet.files]，base 在前）。 */
     fun inspect(set: ApkSet): ApkInfo {
         val base = set.files.first()
@@ -133,6 +143,7 @@ object ApkInspector {
         val root = BinaryXml.parse(manifestXml)
         val sdk = root.child("uses-sdk")
         val dex = ArrayList<ApkInfo.FileEntry>()
+        val splitDex = ArrayList<ApkInfo.FileEntry>()
         val extraDex = ArrayList<ApkInfo.FileEntry>()
         val libs = ArrayList<ApkInfo.NativeLib>()
         var otherFiles = 0
@@ -143,7 +154,8 @@ object ApkInspector {
                 if (e.isDirectory) continue
                 val n = e.name
                 when {
-                    f == base && n.matches(Regex("classes\\d*\\.dex")) -> dex += ApkInfo.FileEntry(n, e.size)
+                    f == base && n.matches(CLASSES_DEX) -> dex += ApkInfo.FileEntry(n, e.size)
+                    f != base && n.matches(CLASSES_DEX) -> splitDex += ApkInfo.FileEntry("${f.name}!$n", e.size)
                     n.endsWith(".dex") -> extraDex += ApkInfo.FileEntry(if (f == base) n else "${f.name}!$n", e.size)
                     n.startsWith("lib/") && n.endsWith(".so") -> {
                         val parts = n.split('/')
@@ -165,6 +177,24 @@ object ApkInspector {
             if (sig?.isVerifiedUsingV31Scheme == true) add("v3.1")
             if (sig?.isVerifiedUsingV4Scheme == true) add("v4")
         }
+
+        // 核验所有拆分包的签名与 base.apk 一致性
+        val baseSignerDigests = signers.map { it.sha256 }.toSet()
+        val splitSigErrors = ArrayList<String>()
+        for (split in set.files.drop(1)) {
+            val splitSig = runCatching { ApkVerifier.Builder(split).build().verify() }.getOrNull()
+            if (splitSig == null || !splitSig.isVerified) {
+                splitSigErrors += "${split.name}: 签名校验未通过"
+            } else if (baseSignerDigests.isNotEmpty()) {
+                val splitDigests = splitSig.signerCertificates.orEmpty().map { c ->
+                    Hex.of(MessageDigest.getInstance("SHA-256").digest(c.encoded))
+                }.toSet()
+                if (splitDigests != baseSignerDigests) {
+                    splitSigErrors += "${split.name}: 签名证书与 ${base.name} 不一致"
+                }
+            }
+        }
+
         return ApkInfo(
             packageName = root.attrs["package"].orEmpty(),
             versionCode = root.attrs["versionCode"]?.toLongOrNull() ?: 0,
@@ -180,10 +210,13 @@ object ApkInspector {
             signatureFiles = sigFiles.sorted(),
             manifest = Manifest.of(root),
             dex = dex.sortedWith(compareBy({ it.name.length }, { it.name })),
-            extraDex = extraDex,
+            extraDex = extraDex.sortedBy { it.name },
             nativeLibs = libs.sortedWith(compareBy({ it.abi }, { it.name })),
             otherFiles = otherFiles,
             otherBytes = otherBytes,
+            splitDex = splitDex.sortedWith(compareBy({ it.name.substringBefore('!') }, { it.name.length }, { it.name })),
+            splitSignaturesConsistent = splitSigErrors.isEmpty(),
+            splitSignatureErrors = splitSigErrors,
         )
     }
 }
@@ -219,7 +252,6 @@ class ApkSet private constructor(val source: File, val files: List<File>) {
         private fun extract(zip: ZipFile, entries: List<ZipEntry>, workDir: File): List<File> {
             require(entries.all { e -> e.name.none { it.code in 0..31 || it.code in listOf(34, 42, 58, 60, 62, 63, 92, 124) } }) { "拆包 APK 文件名无效" }
             require(entries.map { it.name.lowercase(Locale.ROOT) }.distinct().size == entries.size) { "拆包包含重名 APK" }
-            // 直接从同一个打开的 ZipFile 计算内容身份；外层文件换名、同名同大小都不影响判断。
             val members = entries.map { e -> Member(e, zip.getInputStream(e).use { digest(it) }) }
             val identity = MessageDigest.getInstance("SHA-256")
             for (m in members) {

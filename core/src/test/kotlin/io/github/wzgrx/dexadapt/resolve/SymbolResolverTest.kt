@@ -50,7 +50,10 @@ class SymbolResolverTest {
         val ambiguous = r.resolve(setSpeedAll)
         assertTrue(ambiguous.exceptionOrNull()!!.message!!.startsWith("2 matches"))
         val none = MethodSymbol("t.none", MethodQuery(owner = TypeRef.Of(playerCls), shape = MethodShape(name = "zzz")))
-        assertEquals("no match", r.resolve(none).exceptionOrNull()!!.message)
+        val noneErr = r.resolve(none).exceptionOrNull() as SymbolResolver.Unresolved
+        assertTrue(noneErr.message!!, noneErr.message!!.startsWith("no match"))
+        assertTrue(noneErr.message!!, noneErr.message!!.contains("name=zzz"))
+        assertEquals("name=zzz", noneErr.funnel?.bottleneckStage)
     }
 
     @Test

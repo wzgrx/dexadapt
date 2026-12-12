@@ -1,6 +1,11 @@
 # DexAdapt
 
-当前版本：[0.13.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.13.0)。
+当前版本：[0.15.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.15.0)。
+
+- **声明式负向排斥与全局碰撞硬阻断**：一等公民 `excludeStrings` / `excludeMethods` / `excludeCalls` / `excludeSuperclasses`、`anyStrings` / 前缀 / 子串匹配、精确描述符 `callsExact`、`AliasSymbol` 与 `ChannelScope`；未声明同组/跨组碰撞默认阻断，0 命中与歧义输出结构化 `ResolutionFunnel` 过滤漏斗。
+- **大包性能与 Split-APK 全链路加固**：`DexIndex` 多 DEX 并行解析 + 轻量二级索引（包前缀 Trie / 父类 / 接口 / SourceFile），`IndexCache` v3 单遍流式哈希与 Windows 安全原子写；`DexKitSource` 补齐 `usingFields` 下推，`DexKitScan` / `RecyclableScan` 自动跳过无 DEX 拆包，`MultiSource` 聚合全部代码 split 指纹，`ApkInspector` 区分 `splitDex` / `extraDex` 并校验拆分包签名一致性。
+- **流式 ELF 与 Flutter `libapp.so` AOT 快照引擎**：`Elf` 基于 `SeekableByteChannel` 流式随机读取（支持 `DT_HASH`、`st_value`/`st_size`、Build-ID）；新增 `NativeSymbol` / `NativeSymbolResolver` 与 `FlutterSnapshotInspector` 校验 `_kDart*Snapshot*`、`snapshot_hash` 与字符串池。
+- **通用离线 `dexadapt audit` CLI / MCP**：一键输出四态守恒、碰撞统计、覆盖率、关键域门禁、缺失漏斗与 JSON/Markdown 报告；全 13 个模块均具备 JVM 单元测试。
 
 已验证完整表可通过宿主桥接直达，缺表才进入后台扫描。
 
@@ -71,6 +76,7 @@ DexAdapt 让 Hook 点只写一次、跟着版本走：升级时告诉你变了�
 ```bash
 dexadapt inspect app.apk                                   # 安装包档案
 dexadapt resolve --spec hooks.yaml --apk app.apk            # 按 spec 解析一个版本
+dexadapt audit --spec hooks.yaml --apk v1.apk --apk v2.apk --critical antiDetect. --out audit/  # 离线多版本回归预检
 dexadapt matrix --spec hooks.yaml --apk v1.apk --apk v2.apk --parity
 dexadapt diff old.apk new.apk --spec hooks.yaml --out report/
 dexadapt suggest --apk new.apk --target 'a.b.C#m(int)void' --other old.apk

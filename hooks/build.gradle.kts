@@ -35,9 +35,14 @@ dependencies {
     aar("${libs.ezxhelper.get()}@aar")
 
     api(project(":runtime"))
-    compileOnly(files(aar.incoming.artifactView { attributes.attribute(artifactType, "aar-classes") }.files))
+    val aarClasses = files(aar.incoming.artifactView { attributes.attribute(artifactType, "aar-classes") }.files)
+    compileOnly(aarClasses)
     compileOnly(libs.xposed.api)
     compileOnly(libs.kavaref.core)
     compileOnly(files(gradle.extra["androidJar"] as String))
     testImplementation(libs.junit)
+    testImplementation(aarClasses)
+    testImplementation(libs.xposed.api)
+    testImplementation(libs.kavaref.core)
+    testImplementation(files(gradle.extra["androidJar"] as String))
 }

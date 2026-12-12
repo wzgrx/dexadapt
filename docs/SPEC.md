@@ -118,6 +118,27 @@ symbols:                 # 符号列表，顺序随意，引用在读入时解�
 
 查询只保证唯一命中，不保证命中的还是“原来那个意思”。方法符号可以写契约：运行时应该看到的参数、this、返回值和线程。
 
+## v0.15.0 扩展语法（`dexadapt: 3`）
+
+当 spec 使用以下增强字段时，顶层格式版本自动升为 `dexadapt: 3`（旧 `dexadapt: 1/2` 文件保持 100% 兼容）：
+
+- **负向排斥约束**：
+  - `class`：`excludeStrings`、`excludeMethods`、`excludeSuperclasses`、`excludePackagePrefixes`
+  - `method`：`excludeStrings`、`excludeStringContains`、`excludeCalls`、`excludeCallsExact`、`excludeOwnerPrefixes`、`noFieldRefs`
+- **灵活字符串与参数/修饰符匹配**：
+  - `anyStrings`（OR）、`stringPrefixes`（前缀）、`stringContains`（子串）
+  - `paramCount`、`minParamCount`、`paramsAt`（按位置约束部分参数类型）
+  - `requiredModifiers`、`forbiddenModifiers`、`exactModifiers`
+- **精确调用描述符与继承链**：
+  - `callsExact` / `excludeCallsExact` 同时支持 `owner#name`、`owner#name(p1,p2)` 与完整描述符 `owner#name(p1,p2)ret`
+  - `searchHierarchy: true`（方法和字段沿父类链向上查找）、`hasAncestor`、读写字段分离（`readsFields` / `writesFields`）
+  - 关系类型引用：`ret($id)`、`param($id, 0)`、`owner($id)`、`fieldType($id)`
+- **显式别名、碰撞阻断与渠道版本矩阵**：
+  - `alias: $target`（`AliasSymbol`）：显式声明合法共享目标，免于全局碰撞硬阻断
+  - `allowCollisionWith: [other.id]`：显式豁免碰撞检测
+  - `channels` / `absentInChannels` / `minVersionCode` / `maxVersionCode`（`ChannelScope`）：按渠道和版本区间自动归类 `absent`
+
+
 ```yaml
   - id: feedAd.videoParse
     method: { name: invoke, params: [java.lang.Object], returns: java.lang.Object, strings: [...] }

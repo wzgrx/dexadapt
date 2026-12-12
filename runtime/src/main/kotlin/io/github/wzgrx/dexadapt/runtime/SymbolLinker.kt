@@ -1,5 +1,6 @@
 package io.github.wzgrx.dexadapt.runtime
 
+import io.github.wzgrx.dexadapt.AliasSymbol
 import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.FieldSymbol
 import io.github.wzgrx.dexadapt.MethodSymbol
@@ -169,6 +170,22 @@ class SymbolLinker(
             is ClassSymbol -> clazz(symbol)
             is MethodSymbol -> method(symbol)
             is FieldSymbol -> field(symbol)
+            is AliasSymbol -> {
+                val target = symbol.canonicalTarget() ?: error("cyclic alias ${symbol.id}")
+                when (target) {
+                    is ClassSymbol -> lookup(symbol) { r: Resolved.Class -> load(r.name) }
+                    is MethodSymbol -> lookup(symbol) { r: Resolved.Method ->
+                        val owner = load(r.owner)
+                        val params = r.params.map(::load).toTypedArray()
+                        if (r.isConstructor) owner.getDeclaredConstructor(*params)
+                        else owner.getDeclaredMethod(r.name, *params).also { m -> check(m.returnType == load(r.returns)) }
+                    }
+                    is FieldSymbol -> lookup(symbol) { r: Resolved.Field ->
+                        load(r.owner).getDeclaredField(r.name).also { f -> check(f.type == load(r.type)) }
+                    }
+                    is AliasSymbol -> error("unreachable")
+                }
+            }
         }
     }.isSuccess
 

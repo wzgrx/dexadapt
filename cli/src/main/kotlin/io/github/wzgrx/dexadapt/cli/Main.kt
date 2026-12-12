@@ -28,6 +28,9 @@ private const val USAGE = """dexadapt <命令> [参数]
   probe --spec <spec.yaml> --apk <安装包> [--baseline <旧spec>] [--build <构建标识>]
       [--id <符号> ...] [--engine dexlib|dexkit] [--json] [--out <报告文件>]
       只解析；指定 --id 时也检查下游依赖。对照旧 spec，退化或目标变化返回 3。
+  audit --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--critical <前缀> ...] [--min-coverage <百分比>] [--allow-collisions] [--engine dexlib|dexkit] [--json] [--out <目录>]
+      离线多版本回归预检：四态守恒、碰撞统计、命中率、关键域 100% 门禁、缺失过滤漏斗与 Flutter AOT 快照指纹，输出 audit-report.json / audit-report.md；未通过返回 3。
+
   matrix --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--parity] [--parity-known-only] [--incremental] [--out <目录>]
       多个版本一起解析：每个版本的符号表、余量（单点依赖）、版本矩阵（漂移）；--parity 再用 DexKit 解析一遍、
       要求和 dexlib 逐条相同。输出 tables/<versionCode>.json、margin.json、matrix.md、manifest.json；--incremental 按符号复用余量，parity 始终新跑。--parity-known-only 跳过未知构建检查。
@@ -110,6 +113,7 @@ fun run(args: List<String>): Int {
         "inspect" -> inspect(opts)
         "resolve" -> resolve(opts)
         "probe" -> probe(opts)
+        "audit" -> audit(opts)
         "matrix" -> matrix(opts)
         "export" -> export(opts)
         "diff" -> diff(opts)
@@ -141,10 +145,16 @@ class Opts(args: List<String>) {
         while (i < args.size) {
             val a = args[i]
             if (a.startsWith("--")) {
-                val key = a.removePrefix("--")
-                if (i + 1 < args.size && !args[i + 1].startsWith("--") && key !in BOOLEAN) {
-                    values.getOrPut(key) { ArrayList() } += args[i + 1]; i += 2
-                } else { flags += key; i++ }
+                val body = a.removePrefix("--")
+                val eq = body.indexOf('=')
+                if (eq > 0) {
+                    val key = body.substring(0, eq)
+                    val value = body.substring(eq + 1)
+                    values.getOrPut(key) { ArrayList() } += value
+                    i++
+                } else if (i + 1 < args.size && !args[i + 1].startsWith("--") && body !in BOOLEAN) {
+                    values.getOrPut(body) { ArrayList() } += args[i + 1]; i += 2
+                } else { flags += body; i++ }
             } else { positional += a; i++ }
         }
     }
@@ -155,7 +165,7 @@ class Opts(args: List<String>) {
     fun flag(key: String): Boolean = key in flags
 
     private companion object {
-        val BOOLEAN = setOf("json", "parity", "incremental", "verify-repairs", "parity-known-only")
+        val BOOLEAN = setOf("json", "parity", "incremental", "verify-repairs", "parity-known-only", "allow-collisions")
     }
 }
 
@@ -497,7 +507,7 @@ private fun libs(opts: Opts): Int {
     val db = libraryDb(opts) ?: error("没有指纹库：用 --db 指定，或先用 libs-db 建一个")
     val out = File(opts.get("out") ?: "dexadapt-libs").apply { mkdirs() }
     Engines.open(path, Engine.DEXLIB).use { o ->
-        val index = o.source as? io.github.wzgrx.dexadapt.dexlib.DexIndex ?: error("拆分包里有多份代码的暂不支持")
+        val index = o.diffIndex()
         val found = io.github.wzgrx.dexadapt.libs.LibraryScanner(db).scan(index)
         File(out, "libs.md").writeText(io.github.wzgrx.dexadapt.libs.LibraryReport.markdown(o.info.label, found))
         File(out, "libs.json").writeText(

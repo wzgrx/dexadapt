@@ -4,4 +4,6 @@ plugins { alias(libs.plugins.kotlin.jvm) }
 dependencies {
     api(project(":runtime"))
     compileOnly(files(gradle.extra["androidJar"] as String))
+    testImplementation(libs.junit)
+    testImplementation(files(gradle.extra["androidJar"] as String))
 }

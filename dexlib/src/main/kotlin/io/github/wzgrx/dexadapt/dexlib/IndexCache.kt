@@ -5,20 +5,33 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.DigestInputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 /**
- * APK 索引记录文件（设计 11.2 第 4 点）：每个 APK 只用 dexlib2 解析一次（小红书约 30 秒），结果写成紧凑的二进制记录，
- * 之后 matrix、diff、suggest 直接读记录（几秒）。按 APK 里 classes*.dex 的实际内容摘要认，
+ * APK 索引记录文件（设计 11.2 第 4 点）：每个 APK 只用 dexlib2 解析一次，结果写成紧凑的二进制记录，
+ * 之后 matrix、diff、suggest、audit 直接读记录。按 APK 里 classes*.dex 的实际内容摘要认，
  * 同样的代码换了路径、改了名也能命中；索引的内容或格式变了加 [FORMAT]。
  *
- * 目录：系统属性 `dexadapt.cache.dir` 或环境变量 `DEXADAPT_CACHE`（设成 `off` 关掉），默认 `~/.cache/dexadapt/index`；条目与字节预算可配置，按最近使用淘汰。
+ * v0.15.0（FORMAT 3）改进：
+ *  - 彻底废除 `ByteArrayOutputStream(64 shl 20)` 整块内存缓冲，改用流式 [DigestOutputStream] 直接落盘；
+ *  - 读/写均为单遍扫盘 + 单遍 SHA-256 校验（I/O 减半）；
+ *  - 使用 Windows 安全的 `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)` 替代易失败的 `File.renameTo`；
+ *  - 持久化 `fieldReads` / `fieldWrites` 读写分离集合。
  */
 internal object IndexCache {
-    /** 记录格式和索引内容的版本：DexIndex 解析的东西变了（多记了什么、过滤规则改了）就加一，旧记录作废。 */
-    private const val FORMAT = 2
+    /** 记录格式和索引内容的版本：DexIndex 解析的东西变了（v3 新增 fieldReads/fieldWrites）就加一，旧记录作废。 */
+    private const val FORMAT = 3
     private const val MAGIC = 0x44584149 // "DXAI"
+    private const val STREAM_BUF = 1 shl 16
     private const val DEFAULT_ENTRIES = 64
     private const val DEFAULT_BYTES = 4L * 1024 * 1024 * 1024
     private val maxEntries get() = System.getProperty("dexadapt.cache.maxEntries")?.toIntOrNull()?.takeIf { it > 0 }
@@ -42,98 +55,172 @@ internal object IndexCache {
 
     fun keyForDigest(digest: String): String = "v$FORMAT-$digest"
 
+    /** 单遍扫盘：边流式反序列化边增量计算 SHA-256，并在末尾一次性核对 32 字节摘要尾部。 */
     fun read(key: String, expectedDigest: String? = null): DexIndex? {
         val f = File(dir ?: return null, "$key.dxi")
         if (!f.isFile) return null
         return runCatching {
-            java.io.FileInputStream(f).use { raw ->
+            FileInputStream(f).use { raw ->
                 val length = raw.channel.size()
-                check(length > 32) { "索引记录不完整" }
-                val hash = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(1 shl 16)
-                var remaining = length - 32
-                while (remaining > 0) {
-                    val n = raw.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                    check(n > 0) { "索引记录被截断" };hash.update(buffer, 0, n);remaining -= n
-                }
-                val expected = ByteArray(32);DataInputStream(raw).readFully(expected)
-                check(MessageDigest.isEqual(hash.digest(), expected)) { "索引校验失败" }
-                raw.channel.position(0)
-                val input = DataInputStream(BufferedInputStream(raw, 1 shl 20))
+                check(length > 32L) { "索引记录不完整" }
+                val payloadLen = length - 32L
+                val sha = MessageDigest.getInstance("SHA-256")
+                val bounded = BoundedInputStream(raw, payloadLen)
+                val digestStream = DigestInputStream(bounded, sha)
+                val input = DataInputStream(BufferedInputStream(digestStream, STREAM_BUF))
                 val index = read(input)
-                val trailer = ByteArray(32);input.readFully(trailer)
-                check(input.read() == -1 && MessageDigest.isEqual(trailer, expected)) { "索引尾部不完整" }
+                // 严格要求载荷刚好读完，不允许尾部夹带多余未消费字节
+                check(input.read() == -1 && bounded.remaining == 0L) { "索引载荷长度异常" }
+                val expectedTrailer = ByteArray(32)
+                DataInputStream(raw).readFully(expectedTrailer)
+                check(raw.read() == -1) { "索引尾部有多余字节" }
+                check(MessageDigest.isEqual(sha.digest(), expectedTrailer)) { "索引校验失败" }
                 check(expectedDigest == null || index.dexSha256 == expectedDigest) { "索引DEX身份不匹配" }
                 index
             }
         }.onFailure { f.delete() }.getOrNull()?.also { f.setLastModified(System.currentTimeMillis()) }
     }
 
+    /** 单遍流式写出 + 增量 SHA-256 + Windows 安全的原子替换。 */
     fun write(key: String, index: DexIndex) {
         val d = dir ?: return
         val tmp = File(d, "$key.${java.util.UUID.randomUUID()}.tmp")
+        val target = File(d, "$key.dxi")
         try {
             d.mkdirs()
-            java.io.FileOutputStream(tmp).use { raw ->
-                val out = DataOutputStream(BufferedOutputStream(raw, 1 shl 20));write(out, index);out.flush();raw.fd.sync()
+            val sha = MessageDigest.getInstance("SHA-256")
+            FileOutputStream(tmp).use { raw ->
+                val digestStream = DigestOutputStream(raw, sha)
+                val out = DataOutputStream(BufferedOutputStream(digestStream, STREAM_BUF))
+                writeStreaming(out, index)
+                out.flush()
+                digestStream.on(false)
+                raw.write(sha.digest())
+                raw.fd.sync()
             }
-            val hash = MessageDigest.getInstance("SHA-256")
-            tmp.inputStream().use { input -> val b = ByteArray(1 shl 16);while(true) { val n=input.read(b);if(n<0)break;hash.update(b,0,n) } }
-            java.io.FileOutputStream(tmp, true).use { it.write(hash.digest());it.fd.sync() }
-            if (!tmp.renameTo(File(d, "$key.dxi"))) return
+            moveReplace(tmp, target)
             val files = d.listFiles { f -> f.name.endsWith(".dxi") }.orEmpty().sortedByDescending { it.lastModified() }
             var bytes = files.sumOf { it.length() }
-            var count=files.size
+            var count = files.size
             for (file in files.asReversed()) {
-                if(count<=maxEntries && bytes<=maxBytes)break
-                val size=file.length();if(file.delete()){bytes-=size;count--}
+                if (count <= maxEntries && bytes <= maxBytes) break
+                val size = file.length()
+                if (file.delete()) {
+                    bytes -= size
+                    count--
+                }
             }
         } catch (_: Exception) {
             // 缓存不可用仍可按实际APK继续，原记录不会被半写文件覆盖。
-        } finally { tmp.delete() }
+        } finally {
+            tmp.delete()
+        }
     }
 
-    // ---- 格式：头、字符串表、操作码名表、类 ----
+    private fun moveReplace(source: File, target: File) {
+        try {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
 
-    private fun write(out: DataOutputStream, index: DexIndex) {
-        val strings = LinkedHashMap<String, Int>()
-        fun id(s: String): Int = strings.getOrPut(s) { strings.size }
-        // 先把所有字符串编号（写类时只写编号）
-        val body = java.io.ByteArrayOutputStream(64 shl 20)
-        val o = DataOutputStream(body)
-        fun ids(list: Collection<String>) { o.varint(list.size); list.forEach { o.varint(id(it)) } }
-        o.varint(index.classes.size)
+    private class BoundedInputStream(private val delegate: InputStream, var remaining: Long) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = delegate.read()
+            if (b >= 0) remaining--
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = delegate.read(b, off, toRead)
+            if (n > 0) remaining -= n
+            return n
+        }
+    }
+
+    // ---- 格式 v3：头、字符串表、操作码名表、类（零 ByteArrayOutputStream 中间拷贝） ----
+
+    private fun writeStreaming(out: DataOutputStream, index: DexIndex) {
+        val strings = LinkedHashMap<String, Int>(maxOf(256, index.classes.size * 4))
+        fun intern(s: String): Int = strings.getOrPut(s) { strings.size }
+
+        // Pass 1：仅收集字符串表编号，零 byte 缓冲分配
         for (c in index.classes.values) {
-            o.varint(id(c.name)); o.varint(c.superName?.let(::id)?.plus(1) ?: 0); ids(c.interfaces); o.varint(c.flags)
-            o.varint(c.sourceFile?.let(::id)?.plus(1) ?: 0); ids(c.annotations)
-            o.varint(c.fields.size)
-            for (f in c.fields) { o.varint(id(f.name)); o.varint(id(f.type)); o.varint(f.flags) }
-            o.varint(c.methods.size)
+            intern(c.name)
+            c.superName?.let(::intern)
+            c.interfaces.forEach(::intern)
+            c.sourceFile?.let(::intern)
+            c.annotations.forEach(::intern)
+            for (f in c.fields) {
+                intern(f.name); intern(f.type)
+            }
             for (m in c.methods) {
-                o.varint(id(m.name)); ids(m.params); o.varint(id(m.returns)); o.varint(m.flags)
-                ids(m.strings); ids(m.calls); ids(m.fieldRefs)
-                val ops = m.opcodeIds
-                o.varint(ops.size); o.write(ops)
-                o.varint(m.numbers.size); m.numbers.forEach(o::writeLong)
-                ids(m.annotations);ids(m.orderedStrings)
+                intern(m.name)
+                m.params.forEach(::intern)
+                intern(m.returns)
+                m.strings.forEach(::intern)
+                m.calls.forEach(::intern)
+                m.fieldRefs.forEach(::intern)
+                m.fieldReads.forEach(::intern)
+                m.fieldWrites.forEach(::intern)
+                m.annotations.forEach(::intern)
+                m.orderedStrings.forEach(::intern)
             }
         }
-        o.flush()
-        out.writeInt(MAGIC); out.writeInt(FORMAT)
+
+        // Pass 2：流式顺序直写磁盘
+        out.writeInt(MAGIC)
+        out.writeInt(FORMAT)
         out.writeUTF(index.dexSha256)
         out.varint(strings.size)
         for (s in strings.keys) out.str(s)
         val opNames = OpcodeNames.snapshot()
-        out.varint(opNames.size); opNames.forEach(out::writeUTF)
-        body.writeTo(out)
+        out.varint(opNames.size)
+        opNames.forEach(out::writeUTF)
+
+        fun id(s: String): Int = strings.getValue(s)
+        fun ids(list: Collection<String>) {
+            out.varint(list.size)
+            list.forEach { out.varint(id(it)) }
+        }
+        out.varint(index.classes.size)
+        for (c in index.classes.values) {
+            out.varint(id(c.name))
+            out.varint(c.superName?.let(::id)?.plus(1) ?: 0)
+            ids(c.interfaces)
+            out.varint(c.flags)
+            out.varint(c.sourceFile?.let(::id)?.plus(1) ?: 0)
+            ids(c.annotations)
+            out.varint(c.fields.size)
+            for (f in c.fields) {
+                out.varint(id(f.name)); out.varint(id(f.type)); out.varint(f.flags)
+            }
+            out.varint(c.methods.size)
+            for (m in c.methods) {
+                out.varint(id(m.name)); ids(m.params); out.varint(id(m.returns)); out.varint(m.flags)
+                ids(m.strings); ids(m.calls); ids(m.fieldRefs)
+                ids(m.fieldReads); ids(m.fieldWrites)
+                val ops = m.opcodeIds
+                out.varint(ops.size); out.write(ops)
+                out.varint(m.numbers.size); m.numbers.forEach(out::writeLong)
+                ids(m.annotations); ids(m.orderedStrings)
+            }
+        }
     }
 
     private fun read(input: DataInputStream): DexIndex {
-        check(input.readInt() == MAGIC && input.readInt() == FORMAT) { "not a DexAdapt index record" }
+        check(input.readInt() == MAGIC && input.readInt() == FORMAT) { "not a DexAdapt v$FORMAT index record" }
         val sha = input.readUTF()
         val strings = Array(input.varint()) { input.str() }
         val opRemap = ByteArray(input.varint()) { OpcodeNames.id(input.readUTF()) }
-        fun idList(): List<String> = List(input.varint()) { strings[input.varint()] }
+        fun idList(): List<String> = when (val n = input.varint()) {
+            0 -> emptyList()
+            else -> List(n) { strings[input.varint()] }
+        }
         fun idSet(): Set<String> = when (val n = input.varint()) {
             0 -> emptySet()
             else -> HashSet<String>(n * 2).apply { repeat(n) { add(strings[input.varint()]) } }
@@ -154,10 +241,11 @@ internal object IndexCache {
                 val ret = strings[input.varint()]
                 val mFlags = input.varint()
                 val ss = idSet(); val calls = idSet(); val refs = idSet()
+                val reads = idSet(); val writes = idSet()
                 val ops = ByteArray(input.varint()).also(input::readFully)
                 for (i in ops.indices) ops[i] = opRemap[ops[i].toInt() and 0xff]
                 val nums = when (val k = input.varint()) { 0 -> emptySet(); else -> HashSet<Long>(k * 2).apply { repeat(k) { add(input.readLong()) } } }
-                c.methods += MethodInfo(name, mName, params, ret, mFlags, ss, calls, refs, ops, nums, idList(), idList())
+                c.methods += MethodInfo(name, mName, params, ret, mFlags, ss, calls, refs, ops, nums, idList(), idList(), reads, writes)
             }
             classes += c
         }

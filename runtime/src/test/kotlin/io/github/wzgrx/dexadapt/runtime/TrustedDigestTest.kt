@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.runtime
 
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -14,7 +15,11 @@ import java.util.concurrent.TimeUnit
 class TrustedDigestTest {
     @get:Rule val temp = TemporaryFolder()
 
+    private fun hasPosixFileAttributes(): Boolean =
+        runCatching { Files.readAttributes(temp.root.toPath(), "unix:size,lastModifiedTime,fileKey,ctime") }.isSuccess
+
     @Test fun separatePrivateCachesReuseOnlyACompleteTicketForTheCurrentInstallation() {
+        assumeTrue("requires POSIX unix file attributes (fileKey/ctime)", hasPosixFileAttributes())
         val apk = temp.newFile("host.apk").apply { writeText("a") }
         var installed = InstalledDexIdentityCache.Installation(1, 10, listOf(apk))
         val channel = ConcurrentHashMap<String, String>()
@@ -40,6 +45,7 @@ class TrustedDigestTest {
     }
 
     @Test fun pendingReadIsMergedAndFailedOrForgedDocumentsCannotProduceIdentity() {
+        assumeTrue("requires POSIX unix file attributes (fileKey/ctime)", hasPosixFileAttributes())
         val apk = temp.newFile("host.apk").apply { writeText("a") }
         val installed = InstalledDexIdentityCache.Installation(1, 10, listOf(apk))
         val channel = ConcurrentHashMap<String, String>()

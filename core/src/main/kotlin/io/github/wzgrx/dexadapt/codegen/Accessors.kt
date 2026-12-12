@@ -1,5 +1,6 @@
 package io.github.wzgrx.dexadapt.codegen
 
+import io.github.wzgrx.dexadapt.AliasSymbol
 import io.github.wzgrx.dexadapt.Catalog
 import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.FieldSymbol
@@ -139,6 +140,29 @@ object Accessors {
                 }
                 appendLine("        val ${raw}Available: Boolean get() = linker.available(ids.getValue(\"$id\"))")
             }
+            is AliasSymbol -> {
+                val target = s.canonicalTarget()
+                when (target) {
+                    is ClassSymbol -> {
+                        appendLine("        /** `$id`（别名 → `${s.target.id}`）：类。 */")
+                        appendLine("        val $name: Class<*> get() = c(\"${target.id}\")")
+                        appendLine("        val ${raw}OrNull: Class<*>? get() = runCatching { c(\"${target.id}\") }.getOrNull()")
+                    }
+                    is FieldSymbol -> {
+                        val t = target.query.type?.let(::kotlinType) ?: "Any?"
+                        val primitive = !t.endsWith("?")
+                        appendLine("        /** `$id`（别名 → `${s.target.id}`）：字段。 */")
+                        appendLine("        fun $name(targetObj: Any?): $t = read(\"${target.id}\", targetObj)${castTo(t)}")
+                        appendLine("        fun ${raw}OrNull(targetObj: Any?): ${if (primitive) "$t?" else t} = readOrNull(\"${target.id}\", targetObj)${castTo(if (primitive) "$t?" else t)}")
+                    }
+                    is MethodSymbol -> {
+                        appendLine("        /** `$id`（别名 → `${s.target.id}`）：方法。 */")
+                        appendLine("        fun $name(receiver: Any?, vararg args: Any?): Any? = call(\"${target.id}\", receiver, args)")
+                        appendLine("        val ${raw}Available: Boolean get() = linker.available(ids.getValue(\"$id\"))")
+                    }
+                    else -> appendLine("        // 别名 $id 目标无法展开")
+                }
+            }
         }
     }
 
@@ -175,6 +199,10 @@ object Accessors {
         is TypeRef.Exact -> t.name
         is TypeRef.Of -> "$" + t.symbol.id
         is TypeRef.SuperOf -> "super($" + t.symbol.id + ")"
+        is TypeRef.ReturnOf -> "ret($" + t.symbol.id + ")"
+        is TypeRef.ParamOf -> "param($" + t.symbol.id + "," + t.index + ")"
+        is TypeRef.OwnerOf -> "owner($" + t.symbol.id + ")"
+        is TypeRef.FieldTypeOf -> "fieldType($" + t.symbol.id + ")"
         TypeRef.Any -> "*"
     }
 

@@ -8,6 +8,11 @@ import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 /**
+ * 提取 JVM 类名的包名；默认包（无 `.`）正确返回空串 `""` 而非类名自身。
+ */
+fun packageOf(className: String): String = className.substringBeforeLast('.', "")
+
+/**
  * [SymbolResolver] 看到的一个宿主 APK。有两种实现：电脑上的 dexlib2 全量索引（dexadapt-dexlib 的 DexIndex，
  * 生成内置符号表），手机上的 DexKit 按需查询（dexadapt-dexkit 的 DexKitSource，给没适配的新版本现场生成符号表）。
  * 两边用同一个 [SymbolResolver]，匹配语义一致；数据源只负责“给出候选”，是否匹配由解析器逐条核对。
@@ -22,10 +27,16 @@ interface SymbolSource {
     /** 方法体里加载了字符串 [s]（完全相等）的方法。 */
     fun methodsUsingString(s: String): List<MethodView>
 
+    /** 方法体里加载了以 [prefix] 开头字符串的方法；数据源不支持快速前缀索引时返回 null，由解析器回退过滤。 */
+    fun methodsUsingStringPrefix(prefix: String): List<MethodView>? = null
+
+    /** 方法体里加载了包含 [substring] 子串字符串的方法；数据源不支持快速子串索引时返回 null，由解析器回退过滤。 */
+    fun methodsUsingStringContains(substring: String): List<MethodView>? = null
+
     /** [packagePrefix] 包及其子包里的类。 */
     fun classesInPackage(packagePrefix: String): Sequence<ClassView>
 
-    /** 正好在 [pkg] 包里（不含子包）的类。 */
+    /** 正好在 [pkg] 包里（不含子包；默认包传 `""`）的类。 */
     fun classesInExactPackage(pkg: String): Sequence<ClassView>
 
     /**
@@ -48,19 +59,45 @@ interface SymbolSource {
 
 /**
  * 几个 APK 合成一个数据源（宿主装成 base.apk + 带代码的拆分包时）：按顺序找类，先找到的为准（和类加载器一样，
- * base.apk 在最前面）；按字符串、按包找的结果合并。摘要用第一个（base.apk）的。
+ * base.apk 在最前面）；按字符串、按包找的结果合并。
+ *
+ * [dexSha256] 自动聚合所有带代码 split 的复合指纹（[DexDigest.combine]），不再只取第一个 base.apk。
  */
-class MultiSource(private val sources: List<SymbolSource>) : SymbolSource {
+class MultiSource(
+    private val sources: List<SymbolSource>,
+    private val explicitDexSha256: String? = null,
+) : SymbolSource {
     init {
         require(sources.isNotEmpty()) { "no sources" }
     }
 
-    override val dexSha256: String get() = sources.first().dexSha256
+    override val dexSha256: String by lazy {
+        explicitDexSha256?.takeIf { it.isNotEmpty() } ?: run {
+            val digests = sources.map { it.dexSha256 }.filter { it.isNotEmpty() }
+            if (digests.isEmpty()) sources.first().dexSha256 else DexDigest.combine(digests)
+        }
+    }
 
     override fun classByName(name: String): ClassView? = sources.firstNotNullOfOrNull { it.classByName(name) }
 
     override fun methodsUsingString(s: String): List<MethodView> =
         sources.flatMap { src -> src.methodsUsingString(s).filter { definedIn(src, it.owner) } }
+
+    override fun methodsUsingStringPrefix(prefix: String): List<MethodView>? {
+        val parts = sources.map { src ->
+            val found = src.methodsUsingStringPrefix(prefix) ?: return null
+            found.filter { definedIn(src, it.owner) }
+        }
+        return parts.flatten()
+    }
+
+    override fun methodsUsingStringContains(substring: String): List<MethodView>? {
+        val parts = sources.map { src ->
+            val found = src.methodsUsingStringContains(substring) ?: return null
+            found.filter { definedIn(src, it.owner) }
+        }
+        return parts.flatten()
+    }
 
     override fun classesInPackage(packagePrefix: String): Sequence<ClassView> = merged { it.classesInPackage(packagePrefix) }
 
@@ -116,6 +153,10 @@ interface MethodView {
     val calls: Set<String>
     /** 读写到的字段，写成 `owner#name`。 */
     val fieldRefs: Set<String>
+    /** 读取（iget/sget）到的字段，写成 `owner#name`；数据源未分离读写时回退为 [fieldRefs]。 */
+    val fieldReads: Set<String> get() = fieldRefs
+    /** 写入（iput/sput）到的字段，写成 `owner#name`；数据源未分离读写时回退为 [fieldRefs]。 */
+    val fieldWrites: Set<String> get() = fieldRefs
     /** 方法体的操作码，按出现顺序，写成 smali 名字（`const-string`、`invoke-virtual`……）。 */
     val opcodes: List<String> get() = emptyList()
     /** 方法体里的数字常量（整数按有符号值，浮点数按位）。 */
@@ -139,13 +180,25 @@ object AnnotationText {
 
 /** dex 访问标志位（和 dexlib2 AccessFlags、DexKit getAccessFlags 同值）。 */
 object AccessFlag {
+    const val PUBLIC = 0x1
+    const val PRIVATE = 0x2
+    const val PROTECTED = 0x4
     const val STATIC = 0x8
+    const val FINAL = 0x10
+    const val SYNCHRONIZED = 0x20
     /** 编译器生成的桥接方法（如泛型擦除后的 `invoke(Object)`）。 */
     const val BRIDGE = 0x40
+    const val VARARGS = 0x80
+    const val NATIVE = 0x100
     const val INTERFACE = 0x200
     const val ABSTRACT = 0x400
+    const val STRICT = 0x800
     /** 编译器合成的成员（`$default`、`access$`、lambda 体等）。 */
     const val SYNTHETIC = 0x1000
+    const val ANNOTATION = 0x2000
+    const val ENUM = 0x4000
+    const val CONSTRUCTOR = 0x10000
+    const val DECLARED_SYNCHRONIZED = 0x20000
 }
 
 object DexDigest {
@@ -182,20 +235,20 @@ object DexDigest {
             }
             val buf = ByteArray(1 shl 16)
             entries.forEach { e ->
-                    zip.getInputStream(e).use { input ->
-                        while (true) {
-                            val r = timing.now(); val rc = timing.cpu()
-                            val n = input.read(buf)
-                            readNanos += timing.now() - r
-                            if (rc != null) readCpu += (timing.cpu() ?: rc) - rc
-                            if (n < 0) break
-                            val h = timing.now(); val hc = timing.cpu()
-                            digest.update(buf, 0, n)
-                            shaNanos += timing.now() - h
-                            if (hc != null) shaCpu += (timing.cpu() ?: hc) - hc
-                        }
+                zip.getInputStream(e).use { input ->
+                    while (true) {
+                        val r = timing.now(); val rc = timing.cpu()
+                        val n = input.read(buf)
+                        readNanos += timing.now() - r
+                        if (rc != null) readCpu += (timing.cpu() ?: rc) - rc
+                        if (n < 0) break
+                        val h = timing.now(); val hc = timing.cpu()
+                        digest.update(buf, 0, n)
+                        shaNanos += timing.now() - h
+                        if (hc != null) shaCpu += (timing.cpu() ?: hc) - hc
                     }
                 }
+            }
         }
         val result = io.github.wzgrx.dexadapt.Hex.of(digest.digest())
         timing.record("zip_read_inflate", readNanos, if (cpuAvailable) readCpu else null)

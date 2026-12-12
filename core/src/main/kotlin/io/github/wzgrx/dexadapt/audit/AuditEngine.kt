@@ -1,0 +1,294 @@
+package io.github.wzgrx.dexadapt.audit
+
+import io.github.wzgrx.dexadapt.Catalog
+import io.github.wzgrx.dexadapt.Collision
+import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.resolve.Confidence
+import io.github.wzgrx.dexadapt.resolve.ResolutionFunnel
+import io.github.wzgrx.dexadapt.spec.SpecLint
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.util.Locale
+
+/** 发布前离线多版本门禁裁决结果。 */
+@Serializable
+enum class AuditVerdict {
+    /** 全部关键域 100% 命中、0 歧义、0 未声明碰撞、签名一致且覆盖率达标。 */
+    SAFE_UPGRADE,
+    /** 关键域 100% 命中、0 歧义、0 未声明碰撞，但整体覆盖率低于安全阈值，可降级运行。 */
+    PARTIAL_DEGRADE,
+    /** 关键域缺失、存在歧义或未声明碰撞、拆分包签名不一致或覆盖率过低，阻断发布。 */
+    HOLD_UPGRADE,
+}
+
+/** 审计门禁策略配置。 */
+@Serializable
+data class AuditPolicy(
+    /** 判定为 SAFE_UPGRADE 所需的最低有效覆盖率（0–100）。 */
+    val minCoveragePct: Int = 85,
+    /** 判定为 PARTIAL_DEGRADE 的底线覆盖率，低于此值直接 HOLD_UPGRADE。 */
+    val holdBelowCoveragePct: Int = 50,
+    /** 允许的最大歧义符号数（默认 0）。 */
+    val maxAmbiguous: Int = 0,
+    /** 是否允许未声明碰撞（默认 false：任何未声明碰撞直接阻断）。 */
+    val allowCollisions: Boolean = false,
+    /** 必须 100% 命中的关键域符号 ID 前缀（如 `antiDetect.`、`core.`）。 */
+    val criticalPrefixes: List<String> = emptyList(),
+)
+
+/** 单个构建/APK 的离线审计结果（含四态守恒统计、碰撞明细与缺失漏斗）。 */
+@Serializable
+data class BuildAuditReport(
+    val label: String,
+    val buildId: String,
+    val channel: String,
+    val packageName: String,
+    val versionCode: Long,
+    val versionName: String,
+    val dexSha256: String,
+    val total: Int,
+    val resolved: Int,
+    /** 0 命中 / 依赖阻断的纯缺失数（不含歧义和碰撞）。 */
+    val missing: Int,
+    /** 多候选歧义数。 */
+    val ambiguous: Int,
+    /** 因未声明目标碰撞被阻断的符号数。 */
+    val collided: Int,
+    /** 因 `absentIn` 或 `ChannelScope` 在本构建不适用的符号数。 */
+    val absent: Int,
+    /** 有效符号命中率：`resolved * 100.0 / (total - absent)`。 */
+    val coveragePct: Double,
+    /** 四态守恒断言：`resolved + missing + ambiguous + collided + absent == total`。 */
+    val fourStateConserved: Boolean,
+    val verdict: AuditVerdict,
+    val verdictReason: String,
+    val collisions: List<Collision> = emptyList(),
+    val criticalMisses: List<String> = emptyList(),
+    val missingFunnels: List<ResolutionFunnel> = emptyList(),
+    val splitSignaturesConsistent: Boolean = true,
+    val splitSignatureErrors: List<String> = emptyList(),
+    val flutterSnapshotHash: String? = null,
+    val elapsedMs: Long = 0,
+) {
+    val applicable: Int get() = (total - absent).coerceAtLeast(0)
+    val passed: Boolean get() = verdict == AuditVerdict.SAFE_UPGRADE
+}
+
+/** 多版本批量回归预检总报告。 */
+@Serializable
+data class AuditReport(
+    val catalogFingerprint: String,
+    val policy: AuditPolicy,
+    val builds: List<BuildAuditReport>,
+    val passed: Boolean,
+    val totalCollisions: Int,
+    val minCoveragePctObserved: Double,
+) {
+    fun toJson(): String = AuditEngine.toJson(this)
+    fun toMarkdown(): String = AuditEngine.toMarkdown(this)
+}
+
+/**
+ * 通用离线多版本回归审计引擎（纯 JVM，桌面 `dexadapt audit` CLI、CI 回归与手机端 Pre-Flight 均可复用）。
+ */
+object AuditEngine {
+    private val json = Json { prettyPrint = true; prettyPrintIndent = "  "; encodeDefaults = true }
+    private val AMBIGUOUS_PREFIX = Regex("^\\d+ matches\\b")
+
+    fun evaluateBuild(
+        catalog: Catalog,
+        table: SymbolTable,
+        label: String,
+        buildId: String,
+        channel: String,
+        packageName: String = table.packageName,
+        versionName: String = table.versionCode.toString(),
+        policy: AuditPolicy = AuditPolicy(),
+        splitSignaturesConsistent: Boolean = true,
+        splitSignatureErrors: List<String> = emptyList(),
+        flutterSnapshotHash: String? = null,
+        elapsedMs: Long = 0,
+    ): BuildAuditReport {
+        val total = catalog.symbols.size
+        val byId = catalog.symbols.associateBy { it.id }
+
+        // 结合 table.collisions 与 entries 二次核查（兼容 strictCollisions = false 生成的表）
+        val collisions = ArrayList(table.collisions)
+        val existingTargets = collisions.mapTo(HashSet()) { it.target }
+        for ((target, ids) in table.entries.entries.groupBy({ it.value }, { it.key })) {
+            if (ids.size < 2 || target in existingTargets) continue
+            val undeclared = SpecLint.undeclaredCollisions(ids, byId)
+            if (undeclared.isEmpty()) continue
+            val sameGroup = undeclared.groupBy { it.substringBefore('.') }.values.any { it.size > 1 }
+            collisions += Collision(target, undeclared.sorted(), sameGroup)
+        }
+
+        var missingCount = 0
+        var ambiguousCount = 0
+        var collidedCount = 0
+        val funnels = ArrayList<ResolutionFunnel>()
+
+        for ((id, reason) in table.missing.entries.sortedBy { it.key }) {
+            val diag = table.diagnostics[id]
+            val kind = when {
+                diag?.status == "collision" || reason.startsWith("collision:") -> "collision"
+                diag?.status == "ambiguous" || AMBIGUOUS_PREFIX.containsMatchIn(reason) -> "ambiguous"
+                else -> "no_match"
+            }
+            when (kind) {
+                "collision" -> collidedCount++
+                "ambiguous" -> ambiguousCount++
+                else -> missingCount++
+            }
+            funnels += diag ?: ResolutionFunnel(
+                symbolId = id,
+                status = kind,
+                confidence = Confidence.UNRESOLVED,
+                summary = reason,
+            )
+        }
+
+        val resolvedCount = table.entries.size
+        val absentCount = table.absent.size
+        val conserved = resolvedCount + missingCount + ambiguousCount + collidedCount + absentCount == total
+        val applicable = (total - absentCount).coerceAtLeast(0)
+        val coverage = if (applicable == 0) 100.0 else (resolvedCount * 10000.0 / applicable).toLong() / 100.0
+
+        val criticalMisses = if (policy.criticalPrefixes.isEmpty()) emptyList() else {
+            catalog.symbols
+                .filter { sym -> policy.criticalPrefixes.any { sym.id.startsWith(it) } }
+                .filter { sym -> sym.id !in table.absent && sym.id !in table.entries }
+                .map { it.id }
+                .sorted()
+        }
+
+        val reasons = ArrayList<String>()
+        if (!conserved) reasons += "四态不守恒($resolvedCount+$missingCount+$ambiguousCount+$collidedCount+$absentCount!=$total)"
+        if (!splitSignaturesConsistent) reasons += "拆分包签名不一致(${splitSignatureErrors.size})"
+        if (criticalMisses.isNotEmpty()) reasons += "关键域缺失 ${criticalMisses.size} 个(${criticalMisses.take(5).joinToString()})"
+        if (!policy.allowCollisions && collisions.isNotEmpty()) reasons += "未声明碰撞 ${collisions.size} 组"
+        if (ambiguousCount > policy.maxAmbiguous) reasons += "歧义符号 $ambiguousCount > ${policy.maxAmbiguous}"
+
+        val verdict = when {
+            reasons.isNotEmpty() || coverage < policy.holdBelowCoveragePct -> AuditVerdict.HOLD_UPGRADE
+            coverage >= policy.minCoveragePct -> AuditVerdict.SAFE_UPGRADE
+            else -> AuditVerdict.PARTIAL_DEGRADE
+        }
+        val verdictReason = when (verdict) {
+            AuditVerdict.SAFE_UPGRADE ->
+                "通过：命中 $resolvedCount/$applicable（${formatPct(coverage)}%），0 歧义，0 未声明碰撞"
+            AuditVerdict.PARTIAL_DEGRADE ->
+                "部分降级：关键域通过且 0 歧义/0 碰撞，但覆盖率 ${formatPct(coverage)}% < ${policy.minCoveragePct}%"
+            AuditVerdict.HOLD_UPGRADE ->
+                "阻断：" + (reasons.ifEmpty { listOf("覆盖率 ${formatPct(coverage)}% < ${policy.holdBelowCoveragePct}%") }).joinToString("；")
+        }
+
+        return BuildAuditReport(
+            label = label,
+            buildId = buildId,
+            channel = channel,
+            packageName = packageName,
+            versionCode = table.versionCode,
+            versionName = versionName,
+            dexSha256 = table.dexSha256,
+            total = total,
+            resolved = resolvedCount,
+            missing = missingCount,
+            ambiguous = ambiguousCount,
+            collided = collidedCount,
+            absent = absentCount,
+            coveragePct = coverage,
+            fourStateConserved = conserved,
+            verdict = verdict,
+            verdictReason = verdictReason,
+            collisions = collisions,
+            criticalMisses = criticalMisses,
+            missingFunnels = funnels,
+            splitSignaturesConsistent = splitSignaturesConsistent,
+            splitSignatureErrors = splitSignatureErrors,
+            flutterSnapshotHash = flutterSnapshotHash,
+            elapsedMs = elapsedMs,
+        )
+    }
+
+    fun summarize(catalog: Catalog, builds: List<BuildAuditReport>, policy: AuditPolicy = AuditPolicy()): AuditReport {
+        val totalCollisions = builds.sumOf { it.collisions.size }
+        val minCoverage = builds.minOfOrNull { it.coveragePct } ?: 100.0
+        val passed = builds.isNotEmpty() && builds.all { it.verdict == AuditVerdict.SAFE_UPGRADE }
+        return AuditReport(
+            catalogFingerprint = catalog.fingerprint(),
+            policy = policy,
+            builds = builds,
+            passed = passed,
+            totalCollisions = totalCollisions,
+            minCoveragePctObserved = minCoverage,
+        )
+    }
+
+    fun toJson(report: AuditReport): String = json.encodeToString(AuditReport.serializer(), report)
+
+    fun toMarkdown(report: AuditReport): String = buildString {
+        appendLine("# DexAdapt 离线多版本审计报告")
+        appendLine()
+        appendLine("- 目录指纹：`${report.catalogFingerprint}`")
+        appendLine("- 总结论：**${if (report.passed) "PASS" else "FAIL"}**（构建数 ${report.builds.size}，总碰撞 ${report.totalCollisions}，最低覆盖率 ${formatPct(report.minCoveragePctObserved)}%）")
+        appendLine("- 门禁阈值：最低覆盖率 `${report.policy.minCoveragePct}%`，最大歧义 `${report.policy.maxAmbiguous}`，允许碰撞 `${report.policy.allowCollisions}`" +
+            if (report.policy.criticalPrefixes.isNotEmpty()) "，关键域 `${report.policy.criticalPrefixes.joinToString()}`" else "")
+        appendLine()
+        appendLine("## 构建总览")
+        appendLine()
+        appendLine("| 构建 | 渠道 | 命中/有效 | 覆盖率 | 缺失 | 歧义 | 碰撞 | 不适用 | 四态守恒 | 结论 | 耗时 |")
+        appendLine("|---|---|---:|---:|---:|---:|---:|---:|---|---|---:|")
+        for (b in report.builds) {
+            appendLine(
+                "| `${b.buildId}` (${b.label}) | ${b.channel} | ${b.resolved}/${b.applicable} | ${formatPct(b.coveragePct)}% | " +
+                    "${b.missing} | ${b.ambiguous} | ${b.collided} | ${b.absent} | ${if (b.fourStateConserved) "✓" else "✗"} | " +
+                    "**${b.verdict}** | ${b.elapsedMs}ms |",
+            )
+        }
+        appendLine()
+
+        val withCollisions = report.builds.filter { it.collisions.isNotEmpty() }
+        if (withCollisions.isNotEmpty()) {
+            appendLine("## 碰撞明细")
+            appendLine()
+            for (b in withCollisions) {
+                appendLine("### ${b.buildId}（${b.collisions.size} 组）")
+                appendLine()
+                for (c in b.collisions) {
+                    appendLine("- ${if (c.sameGroup) "[同组]" else "[跨组]"} `${c.symbolIds.joinToString(" ↔ ")}` → `${c.target}`")
+                }
+                appendLine()
+            }
+        }
+
+        val withFunnels = report.builds.filter { it.missingFunnels.isNotEmpty() }
+        if (withFunnels.isNotEmpty()) {
+            appendLine("## 缺失与歧义诊断漏斗")
+            appendLine()
+            for (b in withFunnels) {
+                appendLine("### ${b.buildId}（${b.missingFunnels.size} 项）")
+                appendLine()
+                appendLine("| 符号 | 状态 | 漏斗 / 原因 |")
+                appendLine("|---|---|---|")
+                for (f in b.missingFunnels) {
+                    val detail = f.compactSummary().ifEmpty { f.summary }.replace("|", "\\|")
+                    appendLine("| `${f.symbolId}` | `${f.status}` | $detail |")
+                }
+                appendLine()
+            }
+        }
+
+        val withFlutter = report.builds.filter { it.flutterSnapshotHash != null }
+        if (withFlutter.isNotEmpty()) {
+            appendLine("## Flutter `libapp.so` AOT 快照指纹")
+            appendLine()
+            for (b in withFlutter) {
+                appendLine("- `${b.buildId}`: `${b.flutterSnapshotHash}`")
+            }
+            appendLine()
+        }
+    }
+
+    private fun formatPct(v: Double): String = String.format(Locale.US, "%.1f", v)
+}

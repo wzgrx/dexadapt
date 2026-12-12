@@ -8,22 +8,25 @@ import java.io.Closeable
 import java.io.File
 
 /**
- * 用 DexKit 打开一个宿主安装包（base.apk 加带代码的拆分包），合成一个数据源：每个 APK 一个桥，类以 base 为准
- * （和类加载器一样）。用完关掉（桥持有原生资源）。调用前要先加载原生库（手机上 `System.loadLibrary("dexkit")`，
- * 电脑上 `DesktopDexKit.load()`）。[dexSha256] 是 base 的 dex 摘要（记进生成的表）。
+ * 用 DexKit 打开一个宿主安装包（base.apk 加带代码的拆分包），合成一个数据源：每个带代码 APK 一个桥，类以 base 为准
+ * （和类加载器一样）；纯资源 / Native ABI split（不含 `classes*.dex`）自动跳过，绝不传给 `DexKitBridge.create`。
  */
-class DexKitScan private constructor(private val bridges: ArrayList<DexKitBridge>, dexSha256: String, warn: (String, Throwable) -> Unit) : Closeable {
+class DexKitScan private constructor(
+    private val bridges: ArrayList<DexKitBridge>,
+    dexSha256: String,
+    warn: (String, Throwable) -> Unit,
+) : Closeable {
     val source: SymbolSource
 
     private data class Input(val apks: List<File>, val digest: String)
     private constructor(input: Input, warn: (String, Throwable) -> Unit) : this(open(input.apks), input.digest, warn)
 
     constructor(apks: List<File>, dexSha256: String, warn: (String, Throwable) -> Unit = { _, _ -> }) :
-        this(Input(apks, if (apks.count(DexDigest::hasCode) > 1) DexDigest.of(apks) else dexSha256), warn)
+        this(prepareInput(apks, dexSha256), warn)
 
     init {
         val sources = bridges.mapIndexed { i, b -> DexKitSource(b, if (i == 0) dexSha256 else "", warn) }
-        source = if (sources.size == 1) sources[0] else MultiSource(sources)
+        source = if (sources.size == 1) sources[0] else MultiSource(sources, explicitDexSha256 = dexSha256)
     }
 
     override fun close() {
@@ -32,9 +35,23 @@ class DexKitScan private constructor(private val bridges: ArrayList<DexKitBridge
     }
 
     companion object {
+        /** 过滤掉无 DEX 的纯资源/ABI 拆分包，并对多代码 split 聚合复合 DEX 摘要。 */
+        internal fun filterCodeApks(apks: List<File>): List<File> {
+            require(apks.isNotEmpty()) { "no apk" }
+            val code = apks.filter(DexDigest::hasCode)
+            require(code.isNotEmpty()) { "安装包没有DEX代码" }
+            return code
+        }
+
+        private fun prepareInput(apks: List<File>, dexSha256: String): Input {
+            val code = filterCodeApks(apks)
+            val digest = if (code.size > 1) DexDigest.of(code) else dexSha256
+            return Input(code, digest)
+        }
+
         /** 运行时严格适配入口：按实际文件验证完整 DEX，不接受未经核验的调用方摘要。 */
         fun verified(apks: List<File>, expectedDexSha256: String, warn: (String, Throwable) -> Unit = { _, _ -> }): DexKitScan {
-            val code = apks.filter(DexDigest::hasCode)
+            val code = filterCodeApks(apks)
             val actual = DexDigest.of(code)
             require(actual == expectedDexSha256) { "DexKit 打开的 APK 与预期 DEX 身份不符" }
             return DexKitScan(Input(code, actual), warn)
@@ -43,7 +60,7 @@ class DexKitScan private constructor(private val bridges: ArrayList<DexKitBridge
         /** 安装快照提供完整摘要；打开前后均重查，避免将旧桥标记为新安装。 */
         fun installed(apks: List<File>, expectedDexSha256: String, currentDigest: () -> String?): DexKitScan {
             require(currentDigest() == expectedDexSha256) { "打开 DexKit 前安装身份已变化" }
-            val scan = DexKitScan(Input(apks.filter(DexDigest::hasCode), expectedDexSha256), { _, _ -> })
+            val scan = DexKitScan(Input(filterCodeApks(apks), expectedDexSha256), { _, _ -> })
             try {
                 require(currentDigest() == expectedDexSha256) { "打开 DexKit 时安装身份已变化" }
                 return scan
@@ -66,9 +83,7 @@ class DexKitScan private constructor(private val bridges: ArrayList<DexKitBridge
         }
 
         /**
-         * 加固 / 动态加载（设计 10.10）：在宿主进程里，从运行中的 [loader] 读代码。加固包的安装包里只有壳，真正的 dex 解密后
-         * 才在内存里；插件、热修复的 dex 也是运行时才加载。[useMemoryDexFile] 为真时读内存里的 dex（加固包要这样），
-         * 否则读 ClassLoader 指向的文件。摘要记成 `classloader`（没有文件可算），按它生成的表只在这个进程里用。
+         * 加固 / 动态加载（设计 10.10）：在宿主进程里，从运行中的 [loader] 读代码。
          */
         fun ofClassLoader(loader: ClassLoader, useMemoryDexFile: Boolean = true, warn: (String, Throwable) -> Unit = { _, _ -> }): DexKitScan =
             DexKitScan(arrayListOf(DexKitBridge.create(loader, useMemoryDexFile)), "classloader", warn)

@@ -200,7 +200,11 @@ class InstalledDexIdentityCache(
             val text = key + "\n" + identity.dexSha256
             val tmp = File(file.path + ".tmp")
             tmp.writeText(text + "\n" + hash(text) + "\n")
-            if (!tmp.renameTo(file)) tmp.delete()
+            try {
+                Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
         }
     }
 

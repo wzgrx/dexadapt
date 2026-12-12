@@ -39,8 +39,10 @@ class SpecLintTest {
     fun `checks against a resolved table`() {
         val c = Resolved.Class("x.Y")
         val table = SymbolTable(1, "", mapOf("g.good" to c, "g.twin" to c), mapOf("g.shape" to "no match"))
-        val issues = SpecLint.check(Catalog(G), table, "1.0")
-        assertEquals(1, issues.count { "同一个成员" in it.message && it.level == SpecLint.Level.WARNING })
-        assertTrue(issues.any { it.id == "g.shape" && it.level == SpecLint.Level.ERROR })
+        val strictIssues = SpecLint.check(Catalog(G), table, "1.0")
+        assertEquals(1, strictIssues.count { "同一个成员" in it.message && it.level == SpecLint.Level.ERROR })
+        assertTrue(strictIssues.any { it.id == "g.shape" && it.level == SpecLint.Level.ERROR })
+        val relaxedIssues = SpecLint.check(Catalog(G), table, "1.0", strictCollisions = false)
+        assertEquals(1, relaxedIssues.count { "同一个成员" in it.message && it.level == SpecLint.Level.WARNING })
     }
 }

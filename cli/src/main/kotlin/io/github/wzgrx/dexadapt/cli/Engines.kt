@@ -62,13 +62,11 @@ object Engines {
         }
     }
 
-    /** 桌面完整拆包身份不能只认base；旧的base-only运行时将拒绝不匹配的表，避免错误复用。 */
-    private fun combineSource(sources:List<SymbolSource>):SymbolSource {
+    /** 桌面完整拆包身份由 [MultiSource] 自动聚合所有带代码 split 的复合摘要。 */
+    private fun combineSource(sources: List<SymbolSource>): SymbolSource {
         require(sources.isNotEmpty()) { "安装包没有代码" }
-        if(sources.size==1)return sources.single()
-        val delegate=MultiSource(sources)
-        val identity=DexDigest.combine(sources.map { it.dexSha256 })
-        return object:SymbolSource by delegate { override val dexSha256=identity }
+        if (sources.size == 1) return sources.single()
+        return MultiSource(sources)
     }
 
     /**

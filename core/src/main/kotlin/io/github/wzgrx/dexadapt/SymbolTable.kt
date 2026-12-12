@@ -1,5 +1,6 @@
 package io.github.wzgrx.dexadapt
 
+import io.github.wzgrx.dexadapt.resolve.ResolutionFunnel
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -8,6 +9,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+
+/** 两个或多个非别名符号命中同一目标的未声明碰撞记录。 */
+@Serializable
+data class Collision(
+    val target: Resolved,
+    val symbolIds: List<String>,
+    val sameGroup: Boolean,
+)
 
 /** 一个宿主构建的解析结果（符号表、名字表）：电脑上生成后随模块打包，或手机上本机适配现场生成。 */
 @Serializable
@@ -19,7 +28,7 @@ data class SymbolTable(
     /** Symbols that could not be resolved, with the reason; their features stay off. */
     val missing: Map<String, String> = emptyMap(),
     /**
-     * 确认这个构建本来就没有的符号（[absentIn]，例如国际版没有的入口）：不解析、不算缺失。
+     * 确认这个构建本来就没有的符号（[absentIn] 或 [ChannelScope]，例如国际版没有的入口）：不解析、不算缺失。
      * 运行时据此把用到它们的功能标成“这个版本没有”，而不是“适配失败”。没有时不写进 JSON。
      */
     val absent: List<String> = emptyList(),
@@ -50,6 +59,11 @@ data class SymbolTable(
     val packageName: String = "",
     /** 仅用于本次宿主交付的随机代际编号；空表示常规内置或历史表。 */
     val recoveryToken: String = "",
+    // ---- v0.15.0 诊断与碰撞扩展（为空时不写入 JSON，保持与旧版表格式 100% 一致） ----
+    /** 未声明目标碰撞列表（除非通过 AliasSymbol 或 allowCollisionWith 显式放行）。 */
+    val collisions: List<Collision> = emptyList(),
+    /** 结构化过滤漏斗诊断（默认仅在 0 命中/多命中/碰撞或显式开启诊断时写入）。 */
+    val diagnostics: Map<String, ResolutionFunnel> = emptyMap(),
 ) {
     /** 推测的位置和推测方法。 */
     @Serializable
