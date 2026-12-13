@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)
@@ -7,4 +9,57 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     implementation(libs.snakeyaml.engine)
     testImplementation(libs.junit)
+}
+
+val generateEngineInfo = tasks.register("generateEngineInfo") {
+    val outDir = layout.buildDirectory.dir("generated/source/engine/kotlin")
+    val engineVersion = project.version.toString()
+    val defaultDexkitVersion = libs.versions.dexkit.get()
+    val resolverFiles = listOf(
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/Queries.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/JointGroup.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolSource.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolGraph.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/ResolutionFunnel.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolResolver.kt",
+        "dexkit/src/main/kotlin/io/github/wzgrx/dexadapt/dexkit/DexKitSource.kt",
+    ).map { it to rootProject.file(it) }
+
+    inputs.property("engineVersion", engineVersion)
+    inputs.property("defaultDexkitVersion", defaultDexkitVersion)
+    inputs.files(resolverFiles.map { it.second }.filter { it.isFile })
+    outputs.dir(outDir)
+
+    doLast {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update("dexadapt-resolver-digest-v1\n".toByteArray(Charsets.UTF_8))
+        for ((relPath, file) in resolverFiles) {
+            if (!file.isFile) continue
+            val normalized = file.readText(Charsets.UTF_8).replace("\r\n", "\n").replace('\r', '\n')
+            md.update(relPath.toByteArray(Charsets.UTF_8))
+            md.update('\n'.code.toByte())
+            md.update(normalized.toByteArray(Charsets.UTF_8))
+            md.update('\n'.code.toByte())
+        }
+        val digest = md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(16)
+        val outFile = outDir.get().file("io/github/wzgrx/dexadapt/DexAdaptBuildInfo.kt").asFile
+        outFile.parentFile.mkdirs()
+        outFile.writeText(
+            """
+            package io.github.wzgrx.dexadapt
+
+            /** 构建期自动生成（core/build.gradle.kts），请勿手动修改。 */
+            internal object DexAdaptBuildInfo {
+                const val VERSION: String = "$engineVersion"
+                const val RESOLVER_DIGEST: String = "$digest"
+                const val DEFAULT_DEXKIT_VERSION: String = "$defaultDexkitVersion"
+            }
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
+kotlin.sourceSets.named("main") {
+    kotlin.srcDir(generateEngineInfo)
 }

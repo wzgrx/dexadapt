@@ -21,8 +21,13 @@ data class VerifiedDigestTicket(
         private val HEX = Regex("[a-f0-9]{64}")
         fun fileName(stamp: String): String { require(stamp.matches(HEX)); return "identity-ticket-v1-$stamp.json" }
         fun pendingName(stamp: String): String { require(stamp.matches(HEX)); return "identity-pending-v1-$stamp.json" }
-        fun parse(raw: String): VerifiedDigestTicket? =
-            raw.takeIf { it.length <= 2048 }?.let { runCatching { Json.decodeFromString<VerifiedDigestTicket>(it) }.getOrNull() }
+        fun parse(raw: String): VerifiedDigestTicket? = raw.takeIf { it.length <= 2048 }?.let { text ->
+            try {
+                Json.decodeFromString<VerifiedDigestTicket>(text)
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }
 
@@ -32,7 +37,12 @@ data class VerifiedDigestTicket(
 data class DigestReadLease(val installation: String, val expiresNanos: Long) {
     fun toJson(): String = Json.encodeToString(this)
     companion object {
-        fun parse(raw: String): DigestReadLease? = raw.takeIf { it.length <= 1024 }
-            ?.let { runCatching { Json.decodeFromString<DigestReadLease>(it) }.getOrNull() }
+        fun parse(raw: String): DigestReadLease? = raw.takeIf { it.length <= 1024 }?.let { text ->
+            try {
+                Json.decodeFromString<DigestReadLease>(text)
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }

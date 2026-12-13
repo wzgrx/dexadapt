@@ -36,7 +36,11 @@ object RemoteSwitches {
     /** 验签并读出配置；签名不对、格式不对返回 null。 */
     fun read(body: ByteArray, signature: String, publicKey: String): Config? {
         if (!TableSignature.verify(body, signature, publicKey)) return null
-        return runCatching { json.decodeFromString(Config.serializer(), String(body, Charsets.UTF_8)) }.getOrNull()
+        return try {
+            json.decodeFromString(Config.serializer(), String(body, Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** 对这个宿主（版本号、代码摘要）停用的功能：功能 id → 原因。 */

@@ -1,18 +1,31 @@
 package io.github.wzgrx.dexadapt.runtime
 
-import io.github.wzgrx.dexadapt.resolve.DexDigest
 import io.github.wzgrx.dexadapt.ScanTiming
+import io.github.wzgrx.dexadapt.io.AtomicFiles
+import io.github.wzgrx.dexadapt.resolve.DexDigest
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
-import java.security.MessageDigest
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
-/** 仅对同一份系统安装记录及同一批未变动的文件复用摘要；私有持久缓存只保留已经完整读取的摘要。 */
+/**
+ * 仅对同一份系统安装记录及同一批未变动的文件复用摘要；私有持久缓存只保留已经完整读取的摘要。
+ *
+ * v0.17.0 增强：
+ * - 新增带 `packageName` 上下文的 [withPackageTickets] 与 [withPackageTicketsChecked] 重载，消除下游 `ThreadLocal` 走私包名与过宽 URI 授权；
+ * - 新增 [awaitTicket]（基于 [CompletableFuture] 事件唤醒，零 `Thread.sleep` 忙等）与 [getOrComputeTicket]；
+ * - 持久化全面切换至 `:core` 的 [AtomicFiles] 唯一临时文件 + `fsync` 原子替换，消除固定 `.tmp` 并发竞争。
+ */
 class InstalledDexIdentityCache(
     private val snapshot: (String) -> Installation?,
     private val directory: File? = null,
@@ -24,207 +37,408 @@ class InstalledDexIdentityCache(
     private data class Entry(val generation: Long, val snapshot: Snapshot, val identity: HostCodeIdentity)
     private class Slot {
         val generation = AtomicLong()
+        @Volatile
         var entry: Entry? = null
     }
 
     private val slots = ConcurrentHashMap<String, Slot>()
+    private val inFlight = ConcurrentHashMap<String, CompletableFuture<VerifiedDigestTicket?>>()
     private var timing = ScanTiming.NONE
-    private var readTicket: (String) -> String? = { null }
+    private var readTicket: (String, String) -> String? = { _, _ -> null }
     private var ticketClock: () -> Long = System::nanoTime
     private var readsTickets = false
     private var publishesTickets = false
-    private var publishTicket: (String, String) -> Boolean = { _, _ -> false }
+    private var publishTicket: (String, String, String) -> Boolean = { _, _, _ -> false }
     private val published = ConcurrentHashMap<String, String>()
 
     /** 在首次查询之前配置。read 必须只读取模块控制的认证通道，不能直接暴露给未认证输入。 */
-    fun withTickets(read: ((String) -> String?)? = null, publish: ((String, String) -> Boolean)? = null, leaseClock: () -> Long = System::nanoTime): InstalledDexIdentityCache {
+    fun withTickets(
+        read: ((String) -> String?)? = null,
+        publish: ((String, String) -> Boolean)? = null,
+        leaseClock: () -> Long = System::nanoTime,
+    ): InstalledDexIdentityCache {
         check(slots.isEmpty())
         ticketClock = leaseClock
-        readsTickets = read != null; publishesTickets = publish != null
-        readTicket = read ?: { null }; publishTicket = publish ?: { _, _ -> false }
+        readsTickets = read != null
+        publishesTickets = publish != null
+        readTicket = if (read != null) { _, name -> read(name) } else { _, _ -> null }
+        publishTicket = if (publish != null) { _, name, payload -> publish(name, payload) } else { _, _, _ -> false }
         return this
     }
-    fun withTiming(value: ScanTiming): InstalledDexIdentityCache { check(slots.isEmpty()); timing = value; return this }
+
+    /**
+     * 带 `packageName` 上下文的票据通道配置（不抛异常视为发布成功），
+     * 允许模块只向当前目标包授予最小 URI/文件权限，彻底消灭 `ThreadLocal` 传参与全量广播授权。
+     */
+    fun withPackageTickets(
+        read: ((packageName: String, name: String) -> String?)? = null,
+        publish: ((packageName: String, name: String, payload: String) -> Unit)? = null,
+        leaseClock: () -> Long = System::nanoTime,
+    ): InstalledDexIdentityCache {
+        check(slots.isEmpty())
+        ticketClock = leaseClock
+        readsTickets = read != null
+        publishesTickets = publish != null
+        readTicket = read ?: { _, _ -> null }
+        publishTicket = if (publish != null) {
+            { pkg, name, payload ->
+                publish(pkg, name, payload)
+                true
+            }
+        } else {
+            { _, _, _ -> false }
+        }
+        return this
+    }
+
+    /** 带 `packageName` 上下文与显式布尔返回结果的票据通道配置。 */
+    fun withPackageTicketsChecked(
+        read: ((packageName: String, name: String) -> String?)? = null,
+        publish: ((packageName: String, name: String, payload: String) -> Boolean)? = null,
+        leaseClock: () -> Long = System::nanoTime,
+    ): InstalledDexIdentityCache {
+        check(slots.isEmpty())
+        ticketClock = leaseClock
+        readsTickets = read != null
+        publishesTickets = publish != null
+        readTicket = read ?: { _, _ -> null }
+        publishTicket = publish ?: { _, _, _ -> false }
+        return this
+    }
+
+    fun withTiming(value: ScanTiming): InstalledDexIdentityCache {
+        check(slots.isEmpty())
+        timing = value
+        return this
+    }
 
     /** 仅取可靠快照的票据名，不计算内容摘要；用于模块清理自身生成的核验文件。 */
     fun ticketName(packageName: String): String? = capture(packageName)?.takeIf {
         it.files.all { file -> file.canReuse(System.currentTimeMillis()) }
     }?.let { VerifiedDigestTicket.fileName(key(packageName, it)) }
 
-    /** 只导出已经由本实例完整核验/从可信通道导入且仍匹配快照的身份，不在此启动读取。 */
+    /** 只导出已经由本实例完整核验/从可信通道导入且仍匹配快照的身份，不在此启动读取（无锁快路径，绝不被在途摘要计算阻塞）。 */
     fun cachedTicket(packageName: String): VerifiedDigestTicket? {
         val slot = slots[packageName] ?: return null
-        return synchronized(slot) {
-            val entry = slot.entry ?: return@synchronized null
-            val current = capture(packageName) ?: return@synchronized null
-            if (entry.generation != slot.generation.get() || entry.snapshot != current ||
-                !current.files.all { it.canReuse(System.currentTimeMillis()) }) return@synchronized null
-            VerifiedDigestTicket(packageName = packageName, versionCode = entry.identity.versionCode,
-                installation = key(packageName, current), dexSha256 = entry.identity.dexSha256)
-        }
+        val entry = slot.entry ?: return null
+        val current = capture(packageName) ?: return null
+        if (entry.generation != slot.generation.get() || entry.snapshot != current ||
+            !current.files.all { it.canReuse(System.currentTimeMillis()) }
+        ) return null
+        return VerifiedDigestTicket(
+            packageName = packageName,
+            versionCode = entry.identity.versionCode,
+            installation = key(packageName, current),
+            dexSha256 = entry.identity.dexSha256,
+        )
     }
 
-    private fun publish(pkg: String, snapshot: Snapshot, identity: HostCodeIdentity) {
-        if (!publishesTickets) return
+    /**
+     * 事件驱动等待正在进行中的票据计算（零 `Thread.sleep` 忙等）：
+     * - 已有缓存有效票据时立即返回；
+     * - 存在同包在途读取时通过 [CompletableFuture.get] 阻塞等待至完成或 [timeoutMs] 超时；
+     * - 若无在途读取且配置了只读票据通道，尝试从通道直接读取并校验一次。
+     */
+    fun awaitTicket(packageName: String, timeoutMs: Long = 3_000L): VerifiedDigestTicket? {
+        require(timeoutMs >= 0L) { "timeoutMs 不能为负" }
+        cachedTicket(packageName)?.let { return it }
+        val pending = inFlight[packageName]
+        if (pending != null) {
+            val waited = try {
+                if (timeoutMs == 0L) pending.getNow(null) else pending.get(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                null
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                null
+            } catch (_: ExecutionException) {
+                null
+            } catch (_: CancellationException) {
+                null
+            }
+            if (waited != null) return waited
+            cachedTicket(packageName)?.let { return it }
+        }
+        if (readsTickets) {
+            val snap = capture(packageName) ?: return null
+            val stamp = key(packageName, snap)
+            val doc = safeReadTicket(packageName, VerifiedDigestTicket.fileName(stamp))?.let(VerifiedDigestTicket::parse)
+            if (doc?.matches(packageName, snap.installation.versionCode, stamp) == true) {
+                return doc
+            }
+        }
+        return null
+    }
+
+    /**
+     * 获取当前有效核验票据；缓存未命中时通过 [current] 单飞计算完整 DEX 摘要并构造票据。
+     * 注意：即便底层文件系统未提供 POSIX `fileKey`/`ctime`（如 Windows 测试环境），只要本次完整计算成功仍会返回有效票据。
+     */
+    fun getOrComputeTicket(packageName: String, onRead: () -> Unit = {}): VerifiedDigestTicket? {
+        cachedTicket(packageName)?.let { return it }
+        val identity = current(packageName, onRead) ?: return null
+        cachedTicket(packageName)?.let { return it }
+        val snap = capture(packageName) ?: return null
+        if (snap.installation.versionCode != identity.versionCode) return null
+        return VerifiedDigestTicket(
+            packageName = packageName,
+            versionCode = identity.versionCode,
+            installation = key(packageName, snap),
+            dexSha256 = identity.dexSha256,
+        )
+    }
+
+    private fun publish(pkg: String, snapshot: Snapshot, identity: HostCodeIdentity): VerifiedDigestTicket {
         val stamp = key(pkg, snapshot)
-        if (published[pkg] == stamp) return
-        val document = VerifiedDigestTicket(packageName = pkg, versionCode = identity.versionCode,
-            installation = stamp, dexSha256 = identity.dexSha256)
+        val document = VerifiedDigestTicket(
+            packageName = pkg,
+            versionCode = identity.versionCode,
+            installation = stamp,
+            dexSha256 = identity.dexSha256,
+        )
+        if (!publishesTickets) return document
+        if (published[pkg] == stamp) return document
         val ok = timing.measure("ticket_publish") {
-            runCatching { publishTicket(VerifiedDigestTicket.fileName(stamp), document.toJson()) }.getOrDefault(false)
+            safePublishTicket(pkg, VerifiedDigestTicket.fileName(stamp), document.toJson())
         }
         if (ok) published[pkg] = stamp
+        return document
     }
 
+    private fun safeReadTicket(pkg: String, name: String): String? = try {
+        readTicket(pkg, name)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun safePublishTicket(pkg: String, name: String, payload: String): Boolean = try {
+        publishTicket(pkg, name, payload)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
 
     fun current(packageName: String): HostCodeIdentity? = current(packageName) {}
 
     /** 每次实际开始完整 DEX 摘要读取仅回调一次；缓存命中不回调。 */
     fun current(packageName: String, onRead: () -> Unit): HostCodeIdentity? {
         val slot = slots.computeIfAbsent(packageName) { Slot() }
-        return synchronized(slot) {
-            locked(packageName) { persistent -> currentLocked(packageName, slot, onRead, persistent) }
+        val future = CompletableFuture<VerifiedDigestTicket?>()
+        val existingFuture = inFlight.putIfAbsent(packageName, future)
+        val ownedFuture = existingFuture == null
+        var producedTicket: VerifiedDigestTicket? = null
+        return try {
+            synchronized(slot) {
+                locked(packageName) { persistent ->
+                    val (identity, ticket) = currentLocked(packageName, slot, onRead, persistent)
+                    producedTicket = ticket
+                    identity
+                }
+            }
+        } finally {
+            if (ownedFuture) {
+                val _ = inFlight.remove(packageName, future)
+                val _ = future.complete(producedTicket)
+            }
         }
     }
 
-    private fun currentLocked(packageName: String, slot: Slot, onRead: () -> Unit, persistent: Boolean): HostCodeIdentity? {
-        return run {
-            val generation = slot.generation.get()
-            val before = capture(packageName)
-            if (before == null || before.installation.files.isEmpty()) {
-                slot.entry = null
-                return@run null
-            }
-            val reusable = before.files.all { it.canReuse(System.currentTimeMillis()) }
-            val prior = slot.entry
-            if (prior?.generation == generation && prior.snapshot == before && reusable) {
-                timing.record("identity_memory_hit", 0)
-                publish(packageName, before, prior.identity)
-                return@run prior.identity.takeIf { slot.generation.get() == generation }
-            }
+    private fun currentLocked(
+        packageName: String,
+        slot: Slot,
+        onRead: () -> Unit,
+        persistent: Boolean,
+    ): Pair<HostCodeIdentity?, VerifiedDigestTicket?> {
+        val generation = slot.generation.get()
+        val before = capture(packageName)
+        if (before == null || before.installation.files.isEmpty()) {
             slot.entry = null
-            val stored = if (reusable && persistent) load(packageName, before) else null
-            if (stored != null && slot.generation.get() == generation && capture(packageName) == before) {
-                slot.entry = Entry(generation, before, stored)
-                timing.record("identity_record_hit", 0)
-                publish(packageName, before, stored)
-                return@run stored
-            }
-            if (reusable && readsTickets) {
-                val stamp = key(packageName, before)
-                val ticket = timing.measure("ticket_read") {
-                    var document = runCatching { readTicket(VerifiedDigestTicket.fileName(stamp)) }
-                        .getOrNull()?.let(VerifiedDigestTicket::parse)
-                    val lease = if (document == null) runCatching { readTicket(VerifiedDigestTicket.pendingName(stamp)) }
-                        .getOrNull()?.let(DigestReadLease::parse) else null
-                    val now = ticketClock()
-                    if (document == null && lease?.installation == stamp && lease.expiresNanos in (now + 1)..(now + 3_000_000_000L)) {
-                        timing.measure("ticket_wait") {
-                            while (ticketClock() < lease.expiresNanos && document == null &&
-                                slot.generation.get() == generation) {
-                                try { Thread.sleep(20) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
-                                document = runCatching { readTicket(VerifiedDigestTicket.fileName(stamp)) }
-                                    .getOrNull()?.let(VerifiedDigestTicket::parse)
+            return null to null
+        }
+        val reusable = before.files.all { it.canReuse(System.currentTimeMillis()) }
+        val prior = slot.entry
+        if (prior?.generation == generation && prior.snapshot == before && reusable) {
+            timing.record("identity_memory_hit", 0)
+            val ticket = publish(packageName, before, prior.identity)
+            val valid = prior.identity.takeIf { slot.generation.get() == generation }
+            return valid to (if (valid != null) ticket else null)
+        }
+        slot.entry = null
+        val stored = if (reusable && persistent) load(packageName, before) else null
+        if (stored != null && slot.generation.get() == generation && capture(packageName) == before) {
+            slot.entry = Entry(generation, before, stored)
+            timing.record("identity_record_hit", 0)
+            val ticket = publish(packageName, before, stored)
+            return stored to ticket
+        }
+        if (reusable && readsTickets) {
+            val stamp = key(packageName, before)
+            val ticket = timing.measure("ticket_read") {
+                var document = safeReadTicket(packageName, VerifiedDigestTicket.fileName(stamp))?.let(VerifiedDigestTicket::parse)
+                val lease = if (document == null) safeReadTicket(packageName, VerifiedDigestTicket.pendingName(stamp))?.let(DigestReadLease::parse) else null
+                val now = ticketClock()
+                if (document == null && lease?.installation == stamp && lease.expiresNanos in (now + 1)..(now + 3_000_000_000L)) {
+                    timing.measure("ticket_wait") {
+                        while (ticketClock() < lease.expiresNanos && document == null &&
+                            slot.generation.get() == generation
+                        ) {
+                            try {
+                                Thread.sleep(20)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                break
                             }
+                            document = safeReadTicket(packageName, VerifiedDigestTicket.fileName(stamp))?.let(VerifiedDigestTicket::parse)
                         }
                     }
-                    document
                 }
-                if (ticket?.matches(packageName, before.installation.versionCode, stamp) == true &&
-                    slot.generation.get() == generation && capture(packageName) == before) {
-                    val imported = HostCodeIdentity(packageName, before.installation.versionCode, ticket.dexSha256)
-                    slot.entry = Entry(generation, before, imported)
-                    if (persistent) save(packageName, before, imported)
-                    timing.record("ticket_hit", 0)
-                    return@run imported.takeIf { slot.generation.get() == generation }
-                }
+                document
             }
-            val identity = try {
-                if (reusable && publishesTickets) {
-                    val stamp = key(packageName, before)
-                    try {
-                        publishTicket(VerifiedDigestTicket.pendingName(stamp),
-                            DigestReadLease(stamp, ticketClock() + 3_000_000_000L).toJson()).let {}
-                    } catch (_: Throwable) {}
-                }
-                onRead()
-                HostCodeIdentity(packageName, before.installation.versionCode,
-                    timing.measure("digest_full") { if (digest === DEFAULT_DIGEST) DexDigest.of(before.installation.files, timing) else digest(before.installation.files) })
-            } catch (_: IOException) {
-                return@run null
-            } catch (_: IllegalArgumentException) {
-                // 例如拆分包尚未完全落盘，安装快照没有可用的 DEX。
-                return@run null
+            if (ticket?.matches(packageName, before.installation.versionCode, stamp) == true &&
+                slot.generation.get() == generation && capture(packageName) == before
+            ) {
+                val imported = HostCodeIdentity(packageName, before.installation.versionCode, ticket.dexSha256)
+                slot.entry = Entry(generation, before, imported)
+                if (persistent) save(packageName, before, imported)
+                timing.record("ticket_hit", 0)
+                val valid = imported.takeIf { slot.generation.get() == generation }
+                return valid to (if (valid != null) ticket else null)
             }
-            if (slot.generation.get() != generation || capture(packageName) != before || slot.generation.get() != generation) {
-                return@run null
-            }
-            // 不把刚好处于文件系统计时粒度内的结果留下，避免时间走过该窗口后反而命中旧摘要。
-            if (reusable) {
-                slot.entry = Entry(generation, before, identity)
-                if (persistent) save(packageName, before, identity)
-                publish(packageName, before, identity)
-                if (slot.generation.get() != generation) {
-                    record(packageName)?.delete()
-                    slot.entry = null
-                    return@run null
-                }
-            }
-            identity
         }
+        val identity = try {
+            if (reusable && publishesTickets) {
+                val stamp = key(packageName, before)
+                val _ = safePublishTicket(
+                    packageName,
+                    VerifiedDigestTicket.pendingName(stamp),
+                    DigestReadLease(stamp, ticketClock() + 3_000_000_000L).toJson(),
+                )
+            }
+            onRead()
+            HostCodeIdentity(
+                packageName,
+                before.installation.versionCode,
+                timing.measure("digest_full") {
+                    if (digest === DEFAULT_DIGEST) DexDigest.of(before.installation.files, timing) else digest(before.installation.files)
+                },
+            )
+        } catch (_: IOException) {
+            return null to null
+        } catch (_: IllegalArgumentException) {
+            // 例如拆分包尚未完全落盘，安装快照没有可用的 DEX。
+            return null to null
+        }
+        if (slot.generation.get() != generation || capture(packageName) != before || slot.generation.get() != generation) {
+            return null to null
+        }
+        val computedTicket = VerifiedDigestTicket(
+            packageName = packageName,
+            versionCode = identity.versionCode,
+            installation = key(packageName, before),
+            dexSha256 = identity.dexSha256,
+        )
+        // 不把刚好处于文件系统计时粒度内的结果留下，避免时间走过该窗口后反而命中旧摘要。
+        if (reusable) {
+            slot.entry = Entry(generation, before, identity)
+            if (persistent) save(packageName, before, identity)
+            val _ = publish(packageName, before, identity)
+            if (slot.generation.get() != generation) {
+                val _ = record(packageName)?.delete()
+                slot.entry = null
+                return null to null
+            }
+        }
+        return identity to computedTicket
     }
 
     /** 不等磁盘读取结束；下一次查询不能复用当前代际的结果。 */
-    fun invalidate(packageName: String) { slots.computeIfAbsent(packageName) { Slot() }.generation.incrementAndGet(); published.remove(packageName); record(packageName)?.delete() }
+    fun invalidate(packageName: String) {
+        val _ = slots.computeIfAbsent(packageName) { Slot() }.generation.incrementAndGet()
+        val _ = published.remove(packageName)
+        val _ = record(packageName)?.delete()
+    }
 
     private fun record(pkg: String): File? = directory?.let { File(it, hash(pkg) + ".identity") }
     private fun hash(value: String): String = io.github.wzgrx.dexadapt.Hex.of(
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)),
+    )
+
     private fun key(pkg: String, value: Snapshot): String {
-        val fields = listOf("identity-v1", pkg, value.installation.versionCode.toString(),
-            value.installation.lastUpdateTime.toString(), value.files.size.toString()) +
-            value.files.flatMap { listOf(it.path, it.bytes.toString(), it.modified.toString(), it.key.orEmpty(), it.changed.toString()) }
+        val fields = listOf(
+            "identity-v1",
+            pkg,
+            value.installation.versionCode.toString(),
+            value.installation.lastUpdateTime.toString(),
+            value.files.size.toString(),
+        ) + value.files.flatMap { listOf(it.path, it.bytes.toString(), it.modified.toString(), it.key.orEmpty(), it.changed.toString()) }
         return hash(fields.joinToString("") { it.length.toString() + ":" + it })
     }
 
-    private fun load(pkg: String, value: Snapshot): HostCodeIdentity? = runCatching {
-        val lines = record(pkg)?.takeIf { it.length() in 1..1024 }?.readLines() ?: return null
-        if (lines.size != 3 || lines[0] != key(pkg, value) || !lines[1].matches(Regex("[a-f0-9]{64}")) ||
-            lines[2] != hash(lines[0] + "\n" + lines[1])) return null
-        HostCodeIdentity(pkg, value.installation.versionCode, lines[1])
-    }.getOrNull()
+    private fun load(pkg: String, value: Snapshot): HostCodeIdentity? = try {
+        val lines = record(pkg)?.takeIf { it.length() in 1..1024 }?.readLines()
+        if (lines == null || lines.size != 3 || lines[0] != key(pkg, value) || !lines[1].matches(Regex("[a-f0-9]{64}")) ||
+            lines[2] != hash(lines[0] + "\n" + lines[1])
+        ) {
+            null
+        } else {
+            HostCodeIdentity(pkg, value.installation.versionCode, lines[1])
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     private fun save(pkg: String, value: Snapshot, identity: HostCodeIdentity) {
         try {
             val file = record(pkg) ?: return
-            file.parentFile?.mkdirs()
-            val key = key(pkg, value)
-            val text = key + "\n" + identity.dexSha256
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(text + "\n" + hash(text) + "\n")
-            try {
-                Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            }
-        } catch (_: Throwable) {}
+            val keyText = key(pkg, value)
+            val text = keyText + "\n" + identity.dexSha256
+            AtomicFiles.writeText(file, text + "\n" + hash(text) + "\n", fsync = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            // 持久化缓存写入失败不阻断本次身份返回
+        }
     }
 
     private fun <T> locked(pkg: String, block: (Boolean) -> T): T {
         val file = record(pkg) ?: return block(false)
         return synchronized(locks.computeIfAbsent(file.absolutePath) { Any() }) {
             val lockFile = try {
-                file.parentFile?.mkdirs()
+                val _ = file.parentFile?.mkdirs()
                 RandomAccessFile(File(file.path + ".lock"), "rw")
-            } catch (_: IOException) { null } catch (_: SecurityException) { null }
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
             if (lockFile == null) block(false) else lockFile.use { channel ->
-                val lock = try { timing.measure("digest_lock_wait") { channel.channel.lock() } } catch (_: IOException) { null }
+                val lock = try {
+                    timing.measure("digest_lock_wait") { channel.channel.lock() }
+                } catch (_: IOException) {
+                    null
+                }
                 if (lock == null) block(false) else lock.use { block(true) }
             }
         }
     }
 
-    private companion object { val locks = ConcurrentHashMap<String, Any>(); val DEFAULT_DIGEST: (List<File>) -> String = DexDigest::of }
+    private companion object {
+        val locks = ConcurrentHashMap<String, Any>()
+        val DEFAULT_DIGEST: (List<File>) -> String = DexDigest::of
+    }
 
     private fun capture(packageName: String): Snapshot? = timing.measure("install_snapshot") { captureSnapshot(packageName) }
 
@@ -257,8 +471,13 @@ class InstalledDexIdentityCache(
             null
         }
         if (unix != null) {
-            return FileState(file.absolutePath, unix.getValue("size") as Long,
-                unix.getValue("lastModifiedTime") as FileTime, unix["fileKey"]?.toString(), unix["ctime"] as? FileTime)
+            return FileState(
+                file.absolutePath,
+                unix.getValue("size") as Long,
+                unix.getValue("lastModifiedTime") as FileTime,
+                unix["fileKey"]?.toString(),
+                unix["ctime"] as? FileTime,
+            )
         }
         val basic = Files.readAttributes(path, BasicFileAttributes::class.java)
         return FileState(file.absolutePath, basic.size(), basic.lastModifiedTime(), basic.fileKey()?.toString(), null)

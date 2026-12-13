@@ -3,6 +3,8 @@ package io.github.wzgrx.dexadapt.cli
 import io.github.wzgrx.dexadapt.apk.ApkInfo
 import io.github.wzgrx.dexadapt.apk.ApkInspector
 import io.github.wzgrx.dexadapt.apk.ApkSet
+import io.github.wzgrx.dexadapt.apk.ArscTable
+import io.github.wzgrx.dexadapt.apk.withArsc
 import io.github.wzgrx.dexadapt.dexkit.DesktopDexKit
 import io.github.wzgrx.dexadapt.dexkit.DexKitSource
 import io.github.wzgrx.dexadapt.dexlib.DexIndex
@@ -13,6 +15,7 @@ import io.github.wzgrx.dexadapt.resolve.SymbolSource
 import org.luckypray.dexkit.DexKitBridge
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.CancellationException
 
 /** 解析引擎：电脑上的全量索引（dexlib2），或和手机上同一套的 DexKit。 */
 enum class Engine { DEXLIB, DEXKIT }
@@ -21,7 +24,8 @@ enum class Engine { DEXLIB, DEXKIT }
 class Opened(val set: ApkSet, val info: ApkInfo, val source: SymbolSource, private val closer: () -> Unit, val indices: List<DexIndex> = emptyList()) : Closeable {
     override fun close() = closer()
     val codeIdentity: String get() = source.dexSha256
-    fun diffIndex():DexIndex = (source as? DexIndex) ?: DexIndex.combine(indices,codeIdentity)
+    fun diffIndex(): DexIndex = (source as? DexIndex)
+        ?: if (indices.size == 1) indices.single() else DexIndex.combine(indices, codeIdentity)
 }
 
 object Engines {
@@ -40,10 +44,21 @@ object Engines {
 
     internal fun open(input: Input, engine: Engine): Opened {
         val (set, info, withCode) = input.let { Triple(it.set, it.info, it.code) }
+        val arsc = try {
+            ArscTable.fromApkSet(set)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         return when (engine) {
             Engine.DEXLIB -> {
                 val sources = withCode.map { (file, digest) -> DexIndex.loadWithIdentity(file, digest) }
-                Opened(set, info, combineSource(sources), {}, sources)
+                val base = combineSource(sources)
+                val effective = if (arsc != null) base.withArsc(arsc) else base
+                Opened(set, info, effective, {}, sources)
             }
             Engine.DEXKIT -> {
                 DesktopDexKit.load()
@@ -53,7 +68,9 @@ object Engines {
                         val bridge = DexKitBridge.create(file.path).also(bridges::add)
                         DexKitSource(bridge, digest)
                     }
-                    Opened(set, info, combineSource(sources), { bridges.forEach { try { it.close() } catch (_: Throwable) {} } })
+                    val base = combineSource(sources)
+                    val effective = if (arsc != null) base.withArsc(arsc) else base
+                    Opened(set, info, effective, { bridges.forEach { try { it.close() } catch (_: Throwable) {} } })
                 } catch (error: Throwable) {
                     bridges.forEach { try { it.close() } catch (_: Throwable) {} }
                     throw error

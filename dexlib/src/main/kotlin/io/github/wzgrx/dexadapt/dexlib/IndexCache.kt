@@ -1,5 +1,6 @@
 package io.github.wzgrx.dexadapt.dexlib
 
+import io.github.wzgrx.dexadapt.io.AtomicFiles
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -8,9 +9,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.DigestInputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
@@ -21,15 +20,14 @@ import java.util.zip.ZipFile
  * 之后 matrix、diff、suggest、audit 直接读记录。按 APK 里 classes*.dex 的实际内容摘要认，
  * 同样的代码换了路径、改了名也能命中；索引的内容或格式变了加 [FORMAT]。
  *
- * v0.15.0（FORMAT 3）改进：
- *  - 彻底废除 `ByteArrayOutputStream(64 shl 20)` 整块内存缓冲，改用流式 [DigestOutputStream] 直接落盘；
- *  - 读/写均为单遍扫盘 + 单遍 SHA-256 校验（I/O 减半）；
- *  - 使用 Windows 安全的 `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)` 替代易失败的 `File.renameTo`；
- *  - 持久化 `fieldReads` / `fieldWrites` 读写分离集合。
+ * v0.17.0（FORMAT 4）改进：
+ *  - 集成 `:core` 统一加固的 [AtomicFiles.moveReplace] 实现跨平台与 Windows 只读目标安全原子替换；
+ *  - 持久化 `FieldInfo.annotations`、`FieldInfo.constantValue` 以及紧凑的 `MethodInfo.instructionAnchors`；
+ *  - 旧 v3 缓存因版本号校验自动安全淘汰重建，零污染。
  */
 internal object IndexCache {
-    /** 记录格式和索引内容的版本：DexIndex 解析的东西变了（v3 新增 fieldReads/fieldWrites）就加一，旧记录作废。 */
-    private const val FORMAT = 3
+    /** 记录格式和索引内容的版本：v4 新增字段注解/常量值、非字符串注解完整值与方法指令锚点流，旧 v3 记录自动淘汰。 */
+    internal const val FORMAT = 4
     private const val MAGIC = 0x44584149 // "DXAI"
     private const val STREAM_BUF = 1 shl 16
     // 即使缓存文件本身很大，也限制单个数组的元素数。超限记录按未命中处理。
@@ -47,13 +45,15 @@ internal object IndexCache {
         return File(env?.takeIf { it.isNotBlank() } ?: (System.getProperty("user.home") + "/.cache/dexadapt/index"))
     }
 
-    /** CRC只用于ZIP本身；缓存身份必须是实际DEX内容摘要，改名/重签不会误失效。 */
-    fun key(apk: File, classesDex: Regex): String? = runCatching {
+    /** CRC 只用于 ZIP 本身；缓存身份必须是实际 DEX 内容摘要，改名/重签不会误失效。 */
+    fun key(apk: File, classesDex: Regex): String? = try {
         ZipFile(apk).use { zip ->
             if (zip.entries().asSequence().none { it.name.matches(classesDex) }) return null
         }
         keyForDigest(io.github.wzgrx.dexadapt.resolve.DexDigest.of(apk))
-    }.getOrNull()
+    } catch (_: Exception) {
+        null
+    }
 
     fun keyForDigest(digest: String): String = "v$FORMAT-$digest"
 
@@ -81,25 +81,27 @@ internal object IndexCache {
                 index
             }
         } catch (_: Exception) {
-            f.delete()
+            val _ = f.delete()
             return null
         } catch (_: OutOfMemoryError) {
-            f.delete()
+            val _ = f.delete()
             return null
         }
-        f.setLastModified(System.currentTimeMillis())
+        val _ = f.setLastModified(System.currentTimeMillis())
         return result
     }
 
-    /** 单遍流式写出 + 增量 SHA-256 + Windows 安全的原子替换。 */
+    /** 单遍流式写出 + 增量 SHA-256 + 经由 [AtomicFiles.moveReplace] 安全原子替换。 */
     fun write(key: String, index: DexIndex) {
         val d = dir ?: return
-        val tmp = File(d, "$key.${java.util.UUID.randomUUID()}.tmp")
+        var tmp: File? = null
         val target = File(d, "$key.dxi")
         try {
-            d.mkdirs()
+            val _ = Files.createDirectories(d.toPath())
+            val created = Files.createTempFile(d.toPath(), ".dxi-", ".tmp").toFile()
+            tmp = created
             val sha = MessageDigest.getInstance("SHA-256")
-            FileOutputStream(tmp).use { raw ->
+            FileOutputStream(created).use { raw ->
                 val digestStream = DigestOutputStream(raw, sha)
                 val out = DataOutputStream(BufferedOutputStream(digestStream, STREAM_BUF))
                 writeStreaming(out, index)
@@ -108,7 +110,9 @@ internal object IndexCache {
                 raw.write(sha.digest())
                 raw.fd.sync()
             }
-            moveReplace(tmp, target)
+            AtomicFiles.moveReplace(created, target)
+            tmp = null
+            // 淘汰超出条数/体积预算的旧记录（顺带清理历史 v3 缓存）
             val files = d.listFiles { f -> f.name.endsWith(".dxi") }.orEmpty().sortedByDescending { it.lastModified() }
             var bytes = files.sumOf { it.length() }
             var count = files.size
@@ -121,17 +125,14 @@ internal object IndexCache {
                 }
             }
         } catch (_: Exception) {
-            // 缓存不可用仍可按实际APK继续，原记录不会被半写文件覆盖。
+            // 缓存不可用仍可按实际 APK 继续，原记录不会被半写文件覆盖。
         } finally {
-            tmp.delete()
-        }
-    }
-
-    private fun moveReplace(source: File, target: File) {
-        try {
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            tmp?.let {
+                try {
+                    val _ = Files.deleteIfExists(it.toPath())
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -155,7 +156,7 @@ internal object IndexCache {
         }
     }
 
-    // ---- 格式 v3：头、字符串表、操作码名表、类（零 ByteArrayOutputStream 中间拷贝） ----
+    // ---- 格式 v4：头、字符串表、操作码名表、类（含字段注解/常量值与方法指令锚点流） ----
 
     private fun writeStreaming(out: DataOutputStream, index: DexIndex) {
         val strings = LinkedHashMap<String, Int>(maxOf(256, index.classes.size * 4))
@@ -163,18 +164,21 @@ internal object IndexCache {
 
         // Pass 1：仅收集字符串表编号，零 byte 缓冲分配
         for (c in index.classes.values) {
-            intern(c.name)
+            val _ = intern(c.name)
             c.superName?.let(::intern)
             c.interfaces.forEach(::intern)
             c.sourceFile?.let(::intern)
             c.annotations.forEach(::intern)
             for (f in c.fields) {
-                intern(f.name); intern(f.type)
+                val _ = intern(f.name)
+                val _ = intern(f.type)
+                f.annotations.forEach(::intern)
+                f.constantValue?.let(::intern)
             }
             for (m in c.methods) {
-                intern(m.name)
+                val _ = intern(m.name)
                 m.params.forEach(::intern)
-                intern(m.returns)
+                val _ = intern(m.returns)
                 m.strings.forEach(::intern)
                 m.calls.forEach(::intern)
                 m.fieldRefs.forEach(::intern)
@@ -182,6 +186,9 @@ internal object IndexCache {
                 m.fieldWrites.forEach(::intern)
                 m.annotations.forEach(::intern)
                 m.orderedStrings.forEach(::intern)
+                for (a in m.instructionAnchors) {
+                    a.text?.let(::intern)
+                }
             }
         }
 
@@ -210,7 +217,11 @@ internal object IndexCache {
             ids(c.annotations)
             out.varint(c.fields.size)
             for (f in c.fields) {
-                out.varint(id(f.name)); out.varint(id(f.type)); out.varint(f.flags)
+                out.varint(id(f.name))
+                out.varint(id(f.type))
+                out.varint(f.flags)
+                ids(f.annotations)
+                out.varint(f.constantValue?.let(::id)?.plus(1) ?: 0)
             }
             out.varint(c.methods.size)
             for (m in c.methods) {
@@ -221,6 +232,17 @@ internal object IndexCache {
                 out.varint(ops.size); out.write(ops)
                 out.varint(m.numbers.size); m.numbers.forEach(out::writeLong)
                 ids(m.annotations); ids(m.orderedStrings)
+                val anchors = m.instructionAnchors
+                out.varint(anchors.size)
+                for (a in anchors) {
+                    out.varint(a.index)
+                    out.writeByte(a.kind.toInt())
+                    if (a.kind == InstructionAnchor.KIND_NUMBER) {
+                        out.writeLong(a.number)
+                    } else {
+                        out.varint(a.text?.let(::id)?.plus(1) ?: 0)
+                    }
+                }
             }
         }
     }
@@ -257,7 +279,7 @@ internal object IndexCache {
             0 -> emptySet()
             else -> HashSet<String>(minOf(n, 1024) * 2).apply { repeat(n) { add(stringAt()) } }
         }
-        // 类、字段、方法的最短编码分别为 8、3、13 个单字节变长整数。
+        // 类、字段、方法的最短编码分别为 8、5、14 个单字节变长整数。
         val n = input.count(minBytes = 8)
         val classes = ArrayList<ClassInfo>(n)
         repeat(n) {
@@ -267,8 +289,15 @@ internal object IndexCache {
             val flags = input.varint()
             val src = optionalString()
             val c = ClassInfo(name, sup, ifaces, flags, src, idList())
-            repeat(input.count(minBytes = 3)) { c.fields += FieldInfo(name, stringAt(), stringAt(), input.varint()) }
-            repeat(input.count(minBytes = 13)) {
+            repeat(input.count(minBytes = 5)) {
+                val fName = stringAt()
+                val fType = stringAt()
+                val fFlags = input.varint()
+                val fAnnos = idList()
+                val fConst = optionalString()
+                c.fields += FieldInfo(name, fName, fType, fFlags, fAnnos, fConst)
+            }
+            repeat(input.count(minBytes = 14)) {
                 val mName = stringAt()
                 val params = idList()
                 val ret = stringAt()
@@ -285,7 +314,23 @@ internal object IndexCache {
                     0 -> emptySet()
                     else -> HashSet<Long>(minOf(k, 1024) * 2).apply { repeat(k) { add(input.readLong()) } }
                 }
-                c.methods += MethodInfo(name, mName, params, ret, mFlags, ss, calls, refs, ops, nums, idList(), idList(), reads, writes)
+                val annos = idList()
+                val ordered = idList()
+                val anchorCount = input.count(minBytes = 3)
+                val anchors = if (anchorCount == 0) {
+                    emptyList()
+                } else {
+                    List(anchorCount) {
+                        val idx = input.varint()
+                        val kind = input.readByte()
+                        if (kind == InstructionAnchor.KIND_NUMBER) {
+                            InstructionAnchor(idx, kind, number = input.readLong())
+                        } else {
+                            InstructionAnchor(idx, kind, text = optionalString())
+                        }
+                    }
+                }
+                c.methods += MethodInfo(name, mName, params, ret, mFlags, ss, calls, refs, ops, nums, annos, ordered, reads, writes, anchors)
             }
             classes += c
         }

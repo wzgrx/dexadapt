@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.runtime
 
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.isStagedPartial
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
@@ -160,7 +161,7 @@ class UpgradeCoordinator(
             if (currentIdentity(request.identity.packageName) != request.identity) throw Cancelled()
         }
         fun deliver(table: SymbolTable, complete: Boolean, save: Boolean, observation: Boolean = true) {
-            require(request.identity.matches(table) && table.catalog == request.catalog && table.partial != complete) {
+            require(request.identity.matches(table) && table.catalog == request.catalog && table.isStagedPartial != complete) {
                 "扫描表身份或阶段无效"
             }
             require(table.entries.keys.none { it in table.absent || it in table.missing }) { "扫描表状态冲突" }

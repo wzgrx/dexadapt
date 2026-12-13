@@ -9,16 +9,19 @@ import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.CancellationException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
  * 流式 / 随机访问 ELF `.so` 解析器（设计 10.10 原生层）：
- * - 通过 [SeekableByteChannel] 按需读取 ELF Header、Program Headers、`PT_DYNAMIC`、`.dynsym`、`.dynstr` 与 `PT_NOTE`，
- *   不再把 80MB–150MB 的 `libapp.so` / `libxwebcore.so` 整文件读入 Java 堆；
+ * - 通过 [SeekableByteChannel] 按需读取 ELF Header、Program Headers、Section Headers（含 `.shstrtab`）、
+ *   `PT_DYNAMIC`、`.dynsym`、`.dynstr`、PLT 重定位表（`.rela.plt`/`.rel.plt` 与 `DT_JMPREL`）及 `PT_NOTE`，
+ *   不将 80MB–150MB 的 `libapp.so` / `libxwebcore.so` 整文件读入 Java 堆；
  * - 支持 32 / 64 位、大 / 小端；
- * - 节头被 strip 掉时依次回退 `DT_GNU_HASH` 与传统 SysV `DT_HASH`（tag `4`）；
- * - 完整导出 `st_value`（虚拟地址）、`st_size`（符号尺寸）、GNU Build-ID 与 `PT_LOAD` 虚址映射。
+ * - 节头被 strip 掉时仍可通过 `.dynamic`（`DT_GNU_HASH`/`DT_HASH`/`DT_JMPREL`）完整还原符号表与 PLT 导入表；
+ * - 导出 `machine` / `machineName`、`sections`、`pltImports`、`LoadSegment.flags`、`fileOffsetToVaddr`
+ *   以及轻量 C++ Itanium ABI Demangler。
  */
 class Elf private constructor(
     val is64: Boolean,
@@ -30,11 +33,54 @@ class Elf private constructor(
     val symbols: List<Sym>,
     /** `.note.gnu.build-id` 十六进制指纹，没有时为 null。 */
     val buildId: String? = null,
-    /** `PT_LOAD` 段映射（用于虚拟地址 → 文件偏移转换）。 */
+    /** `PT_LOAD` 段映射（用于虚拟地址 ↔ 文件偏移转换与权限判定）。 */
     val loads: List<LoadSegment> = emptyList(),
+    /** ELF `e_machine` 架构编号（如 `EM_AARCH64 = 183`、`EM_ARM = 40`、`EM_X86_64 = 62`、`EM_386 = 3`）。 */
+    val machine: Int = 0,
+    /** 节头表（未 strip 时通过 `.shstrtab` 解析出节名与偏移范围）。 */
+    val sections: List<Section> = emptyList(),
+    /** PLT 重定位表（优先通过 `DT_JMPREL` / `.rela.plt` / `.rel.plt` 流式解析）。 */
+    val pltImports: List<PltRelocation> = emptyList(),
+    /** 是否小端字节序。 */
+    val isLittleEndian: Boolean = true,
+    /** `.dynamic` 中发现的 `DT_RELA` 文件偏移与字节大小（供内部重定位辅助扫描使用）。 */
+    internal val relaDynSlice: Pair<Long, Long>? = null,
 ) {
-    /** `PT_LOAD` 程序段映射。 */
-    data class LoadSegment(val vaddr: Long, val offset: Long, val filesz: Long, val memsz: Long)
+    /** `PT_LOAD` 程序段映射（`flags` 默认 0 保持向后兼容，位定义为 `PF_X=1, PF_W=2, PF_R=4`）。 */
+    data class LoadSegment(
+        val vaddr: Long,
+        val offset: Long,
+        val filesz: Long,
+        val memsz: Long,
+        val flags: Int = 0,
+    ) {
+        val isExecutable: Boolean get() = (flags and PF_X) != 0
+        val isWritable: Boolean get() = (flags and PF_W) != 0
+        val isReadable: Boolean get() = (flags and PF_R) != 0
+    }
+
+    /** ELF 节头元数据（识别 `.text` / `.rodata` / `.plt` / `.got` / `.init_array` / `.rela.plt` / `.rel.plt` 等）。 */
+    data class Section(
+        val name: String,
+        val type: Int,
+        val flags: Long,
+        val vaddr: Long,
+        val offset: Long,
+        val size: Long,
+        val entsize: Long = 0L,
+    ) {
+        val isExecutable: Boolean get() = (flags and SHF_EXECINSTR) != 0L
+        val isWritable: Boolean get() = (flags and SHF_WRITE) != 0L
+        val isAlloc: Boolean get() = (flags and SHF_ALLOC) != 0L
+    }
+
+    /** PLT 延迟绑定重定位条目（`symbolName` → GOT 槽位虚拟地址 `offset`）。 */
+    data class PltRelocation(
+        val symbolName: String,
+        val offset: Long,
+        val type: Int,
+        val addend: Long = 0L,
+    )
 
     /**
      * [name] 导出的（本库定义的）函数和变量；[imported] 为真表示引用别的库的符号（UNDEF）；
@@ -52,6 +98,9 @@ class Elf private constructor(
         enum class Binding { LOCAL, GLOBAL, WEAK, OTHER }
     }
 
+    /** 可读架构名称（如 `AARCH64`、`ARM`、`X86_64`、`X86`）。 */
+    val machineName: String get() = machineNameOf(machine)
+
     /** 本库导出的全局 / 弱符号名字（给别的库用的）。 */
     val exported: List<String> get() = symbols.filter { !it.imported && it.binding != Sym.Binding.LOCAL && it.name.isNotEmpty() }.map { it.name }
 
@@ -60,6 +109,9 @@ class Elf private constructor(
 
     /** 从别的库引用的符号名字。 */
     val imported: List<String> get() = symbols.filter { it.imported && it.name.isNotEmpty() }.map { it.name }
+
+    /** 按名称查找节头（例如 `section(".text")`、`section(".rodata")`）。 */
+    fun section(name: String): Section? = sections.firstOrNull { it.name == name }
 
     /** 按名字查找符号（优先返回已定义导出符号）。 */
     fun findSymbol(name: String): Sym? =
@@ -71,6 +123,17 @@ class Elf private constructor(
         for (seg in loads) {
             if (vaddr >= seg.vaddr && vaddr < seg.vaddr + seg.filesz) {
                 return seg.offset + (vaddr - seg.vaddr)
+            }
+        }
+        return null
+    }
+
+    /** 按 `PT_LOAD` 将 ELF 文件内相对偏移转换为虚拟地址；无匹配段时返回 null（无 PT_LOAD 时直接返回 fileOffset）。 */
+    fun fileOffsetToVaddr(fileOffset: Long): Long? {
+        if (loads.isEmpty()) return fileOffset.takeIf { it >= 0 }
+        for (seg in loads) {
+            if (fileOffset >= seg.offset && fileOffset < seg.offset + seg.filesz) {
+                return seg.vaddr + (fileOffset - seg.offset)
             }
         }
         return null
@@ -101,7 +164,7 @@ class Elf private constructor(
             val avail = minOf(length.toLong(), size - offset).toInt()
             val out = ByteArray(avail)
             val buf = ByteBuffer.wrap(out)
-            channel.position(baseOffset + offset)
+            val _ = channel.position(baseOffset + offset)
             var total = 0
             while (total < avail) {
                 val n = channel.read(buf)
@@ -113,11 +176,59 @@ class Elf private constructor(
         override fun close() {}
     }
 
+    private data class RawSection(
+        val nameIdx: Int,
+        val type: Int,
+        val flags: Long,
+        val vaddr: Long,
+        val offset: Long,
+        val size: Long,
+        val entsize: Long,
+    )
+
     companion object {
+        const val EM_386: Int = 3
+        const val EM_MIPS: Int = 8
+        const val EM_ARM: Int = 40
+        const val EM_X86_64: Int = 62
+        const val EM_AARCH64: Int = 183
+        const val EM_RISCV: Int = 243
+
+        const val PF_X: Int = 1
+        const val PF_W: Int = 2
+        const val PF_R: Int = 4
+
+        const val SHF_WRITE: Long = 0x1L
+        const val SHF_ALLOC: Long = 0x2L
+        const val SHF_EXECINSTR: Long = 0x4L
+
+        const val SHT_STRTAB: Int = 3
+        const val SHT_RELA: Int = 4
+        const val SHT_DYNAMIC: Int = 6
+        const val SHT_NOTE: Int = 7
+        const val SHT_REL: Int = 9
+        const val SHT_DYNSYM: Int = 11
+
         private const val MAX_DYNSTR_CHUNK = 16 * 1024 * 1024
         private const val MAX_NOTE_BYTES = 64 * 1024
         private const val MAX_GNU_HASH_ENTRIES = 4_000_000
+        private const val MAX_PLT_RELOCS = 262_144
         private const val SYM_BATCH_COUNT = 2048
+        private const val RELOC_BATCH_COUNT = 2048
+
+        /** 将 ELF `e_machine` 数值映射为标准架构名称。 */
+        fun machineNameOf(machine: Int): String = when (machine) {
+            EM_AARCH64 -> "AARCH64"
+            EM_ARM -> "ARM"
+            EM_X86_64 -> "X86_64"
+            EM_386 -> "X86"
+            EM_RISCV -> "RISCV"
+            EM_MIPS -> "MIPS"
+            else -> "MACHINE_$machine"
+        }
+
+        /** 轻量 C++ Itanium ABI 符号还原（无法识别时原样安全返回）。 */
+        fun demangle(name: String): String = ItaniumDemangler.demangle(name)
 
         /** 兼容旧字节数组入口（轻量场景与单测使用）。 */
         fun parse(bytes: ByteArray): Elf = parseReader(ByteArrayReader(bytes))
@@ -166,12 +277,12 @@ class Elf private constructor(
                     block(ch, 0L, ch.size())
                 }
             } finally {
-                Files.deleteIfExists(tmp)
+                val _ = Files.deleteIfExists(tmp)
             }
         }
 
         /** 解析 ZIP Central Directory，找到未压缩（STORED）条目在文件内的精确数据起始偏移和长度。 */
-        private fun findStoredEntrySlice(zipFile: File, entryName: String): Pair<Long, Long>? = runCatching {
+        private fun findStoredEntrySlice(zipFile: File, entryName: String): Pair<Long, Long>? = try {
             val targetBytes = entryName.toByteArray(Charsets.UTF_8)
             FileChannel.open(zipFile.toPath(), StandardOpenOption.READ).use { ch ->
                 val fileSize = ch.size()
@@ -231,15 +342,28 @@ class Elf private constructor(
                 }
                 null
             }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
         private fun readFully(ch: SeekableByteChannel, offset: Long, dst: ByteArray) {
             val buf = ByteBuffer.wrap(dst)
-            ch.position(offset)
+            val _ = ch.position(offset)
             while (buf.hasRemaining()) {
                 val n = ch.read(buf)
                 if (n < 0) break
             }
+        }
+
+        private fun readNullTermString(bytes: ByteArray, offset: Int): String {
+            if (offset < 0 || offset >= bytes.size) return ""
+            var end = offset
+            while (end < bytes.size && bytes[end].toInt() != 0) end++
+            return String(bytes, offset, end - offset, Charsets.UTF_8)
         }
 
         private fun parseReader(reader: Reader): Elf {
@@ -252,20 +376,24 @@ class Elf private constructor(
 
             val is64 = hdrBytes[4].toInt() == 2
             require(!is64 || hdrBytes.size >= 64) { "truncated ELF64 header" }
-            val order = if (hdrBytes[5].toInt() == 2) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+            val isLittleEndian = hdrBytes[5].toInt() != 2
+            val order = if (isLittleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN
             val hdr = ByteBuffer.wrap(hdrBytes).order(order)
 
+            val machine = hdr.getShort(0x12).toInt() and 0xffff
             val phoff = if (is64) hdr.getLong(0x20) else hdr.getInt(0x1c).toLong() and 0xffffffffL
             val shoff = if (is64) hdr.getLong(0x28) else hdr.getInt(0x20).toLong() and 0xffffffffL
             val phentsize = hdr.getShort(if (is64) 0x36 else 0x2a).toInt() and 0xffff
             val phnum = hdr.getShort(if (is64) 0x38 else 0x2c).toInt() and 0xffff
             val shentsize = hdr.getShort(if (is64) 0x3a else 0x2e).toInt() and 0xffff
             val shnum = hdr.getShort(if (is64) 0x3c else 0x30).toInt() and 0xffff
+            val shstrndx = hdr.getShort(if (is64) 0x3e else 0x32).toInt() and 0xffff
 
-            // 1. 按需读节头表（若存在且未 strip）
+            // 1. 按需读节头表（若存在且未 strip）并解析 `.shstrtab`
             var dynsym: Pair<Long, Long>? = null
             var dynamic: Pair<Long, Long>? = null
             val noteRanges = ArrayList<Pair<Long, Long>>()
+            val rawSections = ArrayList<RawSection>()
             if (shoff > 0 && shnum > 0 && shentsize >= (if (is64) 0x28 else 0x18)) {
                 val shTableSize = shnum.toLong() * shentsize
                 if (shTableSize in 1..(16L * 1024 * 1024) && shoff + shTableSize <= reader.size) {
@@ -274,19 +402,43 @@ class Elf private constructor(
                     for (i in 0 until shnum) {
                         val sh = i * shentsize
                         if (sh + shentsize > shBytes.size) break
+                        val nameIdx = shBuf.getInt(sh)
                         val type = shBuf.getInt(sh + 4)
+                        val flags = if (is64) shBuf.getLong(sh + 0x08) else shBuf.getInt(sh + 0x08).toLong() and 0xffffffffL
+                        val vaddr = if (is64) shBuf.getLong(sh + 0x10) else shBuf.getInt(sh + 0x0c).toLong() and 0xffffffffL
                         val off = if (is64) shBuf.getLong(sh + 0x18) else shBuf.getInt(sh + 0x10).toLong() and 0xffffffffL
                         val size = if (is64) shBuf.getLong(sh + 0x20) else shBuf.getInt(sh + 0x14).toLong() and 0xffffffffL
+                        val entsize = when {
+                            is64 && shentsize >= 0x40 -> shBuf.getLong(sh + 0x38)
+                            !is64 && shentsize >= 0x28 -> shBuf.getInt(sh + 0x24).toLong() and 0xffffffffL
+                            else -> 0L
+                        }
+                        rawSections += RawSection(nameIdx, type, flags, vaddr, off, size, entsize)
                         when (type) {
-                            11 -> dynsym = off to size // SHT_DYNSYM
-                            6 -> dynamic = off to size // SHT_DYNAMIC
-                            7 -> if (size in 12..MAX_NOTE_BYTES) noteRanges += off to size // SHT_NOTE
+                            SHT_DYNSYM -> dynsym = off to size
+                            SHT_DYNAMIC -> dynamic = off to size
+                            SHT_NOTE -> if (size in 12..MAX_NOTE_BYTES) noteRanges += off to size
                         }
                     }
                 }
             }
 
-            // 2. 按需读程序头表（PT_LOAD / PT_DYNAMIC / PT_NOTE）
+            val shstrBytes: ByteArray? = if (shstrndx in 1 until rawSections.size) {
+                val shstr = rawSections[shstrndx]
+                if (shstr.type == SHT_STRTAB && shstr.size in 1..MAX_DYNSTR_CHUNK && shstr.offset in 0 until reader.size) {
+                    reader.readBytes(shstr.offset, minOf(shstr.size, reader.size - shstr.offset).toInt())
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            val sections = rawSections.map { rs ->
+                val secName = if (shstrBytes != null && rs.nameIdx >= 0) readNullTermString(shstrBytes, rs.nameIdx) else ""
+                Section(secName, rs.type, rs.flags, rs.vaddr, rs.offset, rs.size, rs.entsize)
+            }
+
+            // 2. 按需读程序头表（PT_LOAD 含 p_flags / PT_DYNAMIC / PT_NOTE）
             val loads = ArrayList<LoadSegment>()
             if (phoff > 0 && phnum > 0 && phentsize >= (if (is64) 0x30 else 0x20)) {
                 val phTableSize = phnum.toLong() * phentsize
@@ -297,12 +449,13 @@ class Elf private constructor(
                         val ph = i * phentsize
                         if (ph + phentsize > phBytes.size) break
                         val type = phBuf.getInt(ph)
+                        val flags = if (is64) phBuf.getInt(ph + 0x04) else phBuf.getInt(ph + 0x18)
                         val off = if (is64) phBuf.getLong(ph + 0x08) else phBuf.getInt(ph + 0x04).toLong() and 0xffffffffL
                         val vaddr = if (is64) phBuf.getLong(ph + 0x10) else phBuf.getInt(ph + 0x08).toLong() and 0xffffffffL
                         val filesz = if (is64) phBuf.getLong(ph + 0x20) else phBuf.getInt(ph + 0x10).toLong() and 0xffffffffL
                         val memsz = if (is64) phBuf.getLong(ph + 0x28) else phBuf.getInt(ph + 0x14).toLong() and 0xffffffffL
                         when (type) {
-                            1 -> loads += LoadSegment(vaddr, off, filesz, memsz) // PT_LOAD
+                            1 -> loads += LoadSegment(vaddr, off, filesz, memsz, flags) // PT_LOAD
                             2 -> if (dynamic == null) dynamic = off to filesz // PT_DYNAMIC
                             4 -> if (filesz in 12..MAX_NOTE_BYTES) noteRanges += off to filesz // PT_NOTE
                         }
@@ -324,12 +477,17 @@ class Elf private constructor(
                 if (buildId != null) break
             }
 
-            // 4. 按需读 .dynamic（支持 DT_HASH + DT_GNU_HASH + DT_STRTAB/STRSZ + DT_SYMTAB + DT_NEEDED/SONAME）
+            // 4. 按需读 .dynamic（支持 DT_HASH / DT_GNU_HASH / DT_STRTAB / DT_SYMTAB / DT_JMPREL / DT_PLTRELSZ / DT_PLTREL / DT_RELA）
             var strtabVa = 0L
             var symtabVa = 0L
             var gnuHashVa = 0L
             var sysvHashVa = 0L
             var strsz = 0L
+            var jmprelVa = 0L
+            var pltrelsz = 0L
+            var pltrelKind = 0L
+            var relaVa = 0L
+            var relasz = 0L
             val neededOffsets = ArrayList<Long>()
             var sonameOffset = -1L
 
@@ -345,11 +503,16 @@ class Elf private constructor(
                     when (tag) {
                         0L -> break // DT_NULL
                         1L -> neededOffsets += value // DT_NEEDED
-                        4L -> sysvHashVa = value // DT_HASH (SysV hash!)
+                        2L -> pltrelsz = value // DT_PLTRELSZ
+                        4L -> sysvHashVa = value // DT_HASH
                         5L -> strtabVa = value // DT_STRTAB
                         6L -> symtabVa = value // DT_SYMTAB
+                        7L -> relaVa = value // DT_RELA
+                        8L -> relasz = value // DT_RELASZ
                         10L -> strsz = value // DT_STRSZ
                         14L -> sonameOffset = value // DT_SONAME
+                        20L -> pltrelKind = value // DT_PLTREL (7=DT_RELA, 17=DT_REL)
+                        23L -> jmprelVa = value // DT_JMPREL
                         0x6ffffef5L -> gnuHashVa = value // DT_GNU_HASH
                     }
                     p += entSize
@@ -360,7 +523,9 @@ class Elf private constructor(
             val strtabOff = toOffset(strtabVa)
             val strtabBytes: ByteArray? = if (strtabVa != 0L && strsz in 1..MAX_DYNSTR_CHUNK) {
                 reader.readBytes(strtabOff, strsz.toInt())
-            } else null
+            } else {
+                null
+            }
 
             fun readCString(idx: Long): String {
                 if (idx < 0 || (strsz > 0 && idx >= strsz)) return ""
@@ -385,10 +550,11 @@ class Elf private constructor(
             // 6. 符号总数：优先 SHT_DYNSYM，其次 DT_GNU_HASH，再次传统 SysV DT_HASH（nchain）
             val symEntSize = if (is64) 24 else 16
             val symOff = dynsym?.first ?: if (symtabVa != 0L) toOffset(symtabVa) else -1L
-            // 先按切片中的完整条目数限界，再缩窄为 Int。节头和哈希表的计数均不可信。
             val maxSymbols = if (symOff in 0L until reader.size) {
                 minOf((reader.size - symOff) / symEntSize, Int.MAX_VALUE.toLong()).toInt()
-            } else 0
+            } else {
+                0
+            }
             val symCount = when {
                 maxSymbols == 0 -> 0
                 dynsym != null -> (dynsym.second / symEntSize).coerceIn(0L, maxSymbols.toLong()).toInt()
@@ -397,8 +563,9 @@ class Elf private constructor(
                 else -> 0
             }.coerceAtMost(maxSymbols)
 
-            // 7. 分批流式读取 .dynsym，提取 name / type / binding / imported / st_value / st_size
+            // 7. 分批流式读取 .dynsym，同步维护下标 → 符号名映射供 PLT 重定位解析
             val symbols = ArrayList<Sym>(minOf(symCount, 65536))
+            val symNamesByIndex = arrayOfNulls<String>(symCount)
             if (symOff >= 0 && symCount > 0) {
                 var i = 0
                 while (i < symCount) {
@@ -427,6 +594,8 @@ class Elf private constructor(
                             shndx = buf.getShort(s + 14).toInt() and 0xffff
                         }
                         val name = readCString(nameIdx)
+                        val globalIdx = i + j
+                        if (globalIdx in symNamesByIndex.indices) symNamesByIndex[globalIdx] = name
                         if (name.isEmpty()) continue
                         val type = when (info and 0xf) {
                             0 -> Sym.Type.NOTYPE; 1 -> Sym.Type.OBJECT; 2 -> Sym.Type.FUNC; 3 -> Sym.Type.SECTION
@@ -442,7 +611,127 @@ class Elf private constructor(
                 }
             }
 
-            return Elf(is64, soname, needed, symbols, buildId, loads)
+            fun resolveSymNameByIndex(symIdx: Int): String {
+                if (symIdx <= 0) return ""
+                if (symIdx in symNamesByIndex.indices) return symNamesByIndex[symIdx].orEmpty()
+                if (symOff < 0 || symIdx >= maxSymbols) return ""
+                val entryOff = symOff + symIdx.toLong() * symEntSize
+                val raw = reader.readBytes(entryOff, 4)
+                if (raw.size < 4) return ""
+                val nameIdx = ByteBuffer.wrap(raw).order(order).getInt(0).toLong() and 0xffffffffL
+                return readCString(nameIdx)
+            }
+
+            // 8. 流式解析 PLT 重定位表（优先 .dynamic 的 DT_JMPREL/DT_PLTRELSZ/DT_PLTREL，回退 .rela.plt / .rel.plt 节）
+            val pltSection = sections.firstOrNull { it.name == ".rela.plt" || it.name == ".rel.plt" }
+            val pltOff: Long
+            val pltSize: Long
+            val pltIsRela: Boolean
+            if (jmprelVa != 0L && pltrelsz > 0L) {
+                pltOff = toOffset(jmprelVa)
+                pltSize = pltrelsz
+                pltIsRela = when (pltrelKind) {
+                    7L -> true // DT_RELA
+                    17L -> false // DT_REL
+                    else -> pltSection?.type == SHT_RELA || is64
+                }
+            } else if (pltSection != null && pltSection.size > 0L) {
+                pltOff = pltSection.offset
+                pltSize = pltSection.size
+                pltIsRela = pltSection.type == SHT_RELA || pltSection.name == ".rela.plt"
+            } else {
+                pltOff = -1L
+                pltSize = 0L
+                pltIsRela = is64
+            }
+
+            val pltImports = parsePltRelocations(
+                reader = reader,
+                offset = pltOff,
+                size = pltSize,
+                is64 = is64,
+                isRela = pltIsRela,
+                order = order,
+                symName = ::resolveSymNameByIndex,
+            )
+
+            val relaDynSlice = if (relaVa != 0L && relasz > 0L) {
+                toOffset(relaVa) to relasz
+            } else {
+                sections.firstOrNull { it.name == ".rela.dyn" && it.size > 0L }?.let { it.offset to it.size }
+            }
+
+            return Elf(
+                is64 = is64,
+                soname = soname,
+                needed = needed,
+                symbols = symbols,
+                buildId = buildId,
+                loads = loads,
+                machine = machine,
+                sections = sections,
+                pltImports = pltImports,
+                isLittleEndian = isLittleEndian,
+                relaDynSlice = relaDynSlice,
+            )
+        }
+
+        private fun parsePltRelocations(
+            reader: Reader,
+            offset: Long,
+            size: Long,
+            is64: Boolean,
+            isRela: Boolean,
+            order: ByteOrder,
+            symName: (Int) -> String,
+        ): List<PltRelocation> {
+            if (offset < 0 || size <= 0 || offset >= reader.size) return emptyList()
+            val entSize = when {
+                is64 && isRela -> 24
+                is64 -> 16
+                isRela -> 12
+                else -> 8
+            }
+            val availBytes = minOf(size, reader.size - offset)
+            val count = minOf(availBytes / entSize, MAX_PLT_RELOCS.toLong()).toInt()
+            if (count <= 0) return emptyList()
+
+            val out = ArrayList<PltRelocation>(minOf(count, 4096))
+            var i = 0
+            while (i < count) {
+                val batch = minOf(RELOC_BATCH_COUNT, count - i)
+                val batchBytes = reader.readBytes(offset + i.toLong() * entSize, batch * entSize)
+                if (batchBytes.size < entSize) break
+                val buf = ByteBuffer.wrap(batchBytes).order(order)
+                val actual = batchBytes.size / entSize
+                for (j in 0 until actual) {
+                    val p = j * entSize
+                    val rOffset: Long
+                    val symIdx: Int
+                    val rType: Int
+                    val rAddend: Long
+                    if (is64) {
+                        rOffset = buf.getLong(p)
+                        val rInfo = buf.getLong(p + 8)
+                        symIdx = (rInfo ushr 32).toInt()
+                        rType = (rInfo and 0xffffffffL).toInt()
+                        rAddend = if (isRela) buf.getLong(p + 16) else 0L
+                    } else {
+                        rOffset = buf.getInt(p).toLong() and 0xffffffffL
+                        val rInfo = buf.getInt(p + 4).toLong() and 0xffffffffL
+                        symIdx = (rInfo ushr 8).toInt()
+                        rType = (rInfo and 0xffL).toInt()
+                        rAddend = if (isRela) buf.getInt(p + 8).toLong() else 0L
+                    }
+                    val name = symName(symIdx)
+                    if (name.isNotEmpty()) {
+                        out += PltRelocation(name, rOffset, rType, rAddend)
+                    }
+                }
+                i += actual
+                if (actual < batch) break
+            }
+            return out
         }
 
         private fun parseBuildId(bytes: ByteArray, order: ByteOrder): String? {
@@ -516,6 +805,293 @@ class Elf private constructor(
                 }
             }
             return idx
+        }
+    }
+}
+
+/**
+ * 轻量 C++ Itanium ABI Demangler：
+ * - 支持 `_Z` 前缀、嵌套命名空间/类 `N...E`、简单长度前缀名、构造/析构（`C1/C2/C3/D0/D1/D2`）、
+ *   标准缩写（`St`/`Sa`/`Sb`/`Ss`/`Si`/`So`/`Sd`）、替换回引（`S_`/`S<n>_`）、简单模板 `I...E`
+ *   以及常见内置类型与指针/引用/const 修饰符（`i`/`l`/`j`/`m`/`b`/`c`/`v`/`PKc`/`RKSs` 等）；
+ * - 遇到无法识别的符号或超深嵌套时零异常安全原样返回。
+ */
+object ItaniumDemangler {
+    private const val MAX_DEPTH = 32
+
+    /** 尝试将 Itanium ABI 修饰名还原为可读 C++ 签名；无法识别时返回原串 [name]。 */
+    fun demangle(name: String): String {
+        val start = when {
+            name.startsWith("_Z") -> 2
+            name.startsWith("__Z") -> 3
+            else -> return name
+        }
+        if (start >= name.length) return name
+        val parser = Parser(name, start)
+        return parser.parseRoot() ?: name
+    }
+
+    private class Parser(private val src: String, start: Int) {
+        private var pos: Int = start
+        private val subs = ArrayList<String>()
+
+        fun parseRoot(): String? {
+            if (pos >= src.length) return null
+            // 虚表/类型信息等特殊前缀（TV / TI / TS）
+            if (src[pos] == 'T' && pos + 1 < src.length) {
+                val prefix = when (src[pos + 1]) {
+                    'V' -> "vtable for "
+                    'I' -> "typeinfo for "
+                    'S' -> "typeinfo name for "
+                    else -> null
+                }
+                if (prefix != null) {
+                    pos += 2
+                    val typeName = parseType(0) ?: return null
+                    return if (pos == src.length) prefix + typeName else null
+                }
+            }
+            val parsedName = parseName(0) ?: return null
+            if (pos == src.length) return parsedName.full
+            // 若函数名是模板，先消耗返回类型仅当标准规则需要时（此处主流常规函数直接跟参数列表）
+            val params = ArrayList<String>()
+            while (pos < src.length) {
+                val t = parseType(0) ?: return null
+                params += t
+            }
+            val paramText = if (params.size == 1 && params[0] == "void") "" else params.joinToString(", ")
+            return "${parsedName.full}($paramText)${parsedName.cvSuffix}"
+        }
+
+        private data class ParsedName(val full: String, val cvSuffix: String = "")
+
+        private fun parseName(depth: Int): ParsedName? {
+            if (depth > MAX_DEPTH || pos >= src.length) return null
+            return when (src[pos]) {
+                'N' -> parseNestedName(depth + 1)
+                'S' -> {
+                    if (pos + 1 < src.length && src[pos + 1] == 't') {
+                        pos += 2
+                        val id = parseUnqualifiedName(null, depth + 1) ?: return null
+                        ParsedName("std::$id")
+                    } else {
+                        val sub = parseSubstitution() ?: return null
+                        ParsedName(sub)
+                    }
+                }
+                else -> {
+                    val id = parseUnqualifiedName(null, depth + 1) ?: return null
+                    val withTpl = maybeTemplateArgs(id, depth + 1) ?: return null
+                    ParsedName(withTpl)
+                }
+            }
+        }
+
+        private fun parseNestedName(depth: Int): ParsedName? {
+            if (depth > MAX_DEPTH || pos >= src.length || src[pos] != 'N') return null
+            pos++ // 跳过 'N'
+            val cv = StringBuilder()
+            while (pos < src.length) {
+                when (src[pos]) {
+                    'K' -> { cv.append(" const"); pos++ }
+                    'V' -> { cv.append(" volatile"); pos++ }
+                    'r' -> { cv.append(" restrict"); pos++ }
+                    else -> break
+                }
+            }
+            val parts = ArrayList<String>()
+            var lastClass: String? = null
+            var prefixAccum = ""
+            while (pos < src.length && src[pos] != 'E') {
+                val seg = when {
+                    src[pos] == 'S' -> parseSubstitution() ?: return null
+                    src[pos] == 'I' -> {
+                        if (parts.isEmpty()) return null
+                        val tpl = parseTemplateArgs(depth + 1) ?: return null
+                        parts[parts.lastIndex] = parts.last() + tpl
+                        prefixAccum = parts.joinToString("::")
+                        addSub(prefixAccum)
+                        continue
+                    }
+                    else -> parseUnqualifiedName(lastClass, depth + 1) ?: return null
+                }
+                parts += seg
+                if (!seg.startsWith("~") && seg != lastClass) {
+                    lastClass = seg
+                }
+                prefixAccum = parts.joinToString("::")
+                // 记录除最后一个限定段外的前缀替换表（嵌套名标准替换规则）
+                if (pos < src.length && src[pos] != 'E') {
+                    addSub(prefixAccum)
+                }
+            }
+            if (pos >= src.length || src[pos] != 'E' || parts.isEmpty()) return null
+            pos++ // 跳过 'E'
+            return ParsedName(parts.joinToString("::"), cv.toString())
+        }
+
+        private fun parseUnqualifiedName(className: String?, depth: Int): String? {
+            if (depth > MAX_DEPTH || pos >= src.length) return null
+            val ch = src[pos]
+            if (ch in '0'..'9') {
+                return parseLengthPrefixed()
+            }
+            if (ch == 'C' && pos + 1 < src.length && src[pos + 1] in '1'..'3' && className != null) {
+                pos += 2
+                return className
+            }
+            if (ch == 'D' && pos + 1 < src.length && src[pos + 1] in '0'..'2' && className != null) {
+                pos += 2
+                return "~$className"
+            }
+            return null
+        }
+
+        private fun parseLengthPrefixed(): String? {
+            var len = 0
+            val startDigits = pos
+            while (pos < src.length && src[pos] in '0'..'9') {
+                len = len * 10 + (src[pos] - '0')
+                if (len > 4096) return null
+                pos++
+            }
+            if (pos == startDigits || len <= 0 || pos + len > src.length) return null
+            val ident = src.substring(pos, pos + len)
+            pos += len
+            return ident
+        }
+
+        private fun maybeTemplateArgs(base: String, depth: Int): String? {
+            if (pos >= src.length || src[pos] != 'I') return base
+            val tpl = parseTemplateArgs(depth + 1) ?: return null
+            val combined = base + tpl
+            addSub(combined)
+            return combined
+        }
+
+        private fun parseTemplateArgs(depth: Int): String? {
+            if (depth > MAX_DEPTH || pos >= src.length || src[pos] != 'I') return null
+            pos++ // 跳过 'I'
+            val args = ArrayList<String>()
+            while (pos < src.length && src[pos] != 'E') {
+                val arg = parseType(depth + 1) ?: return null
+                args += arg
+            }
+            if (pos >= src.length || src[pos] != 'E' || args.isEmpty()) return null
+            pos++ // 跳过 'E'
+            return "<${args.joinToString(", ")}>"
+        }
+
+        private fun parseType(depth: Int): String? {
+            if (depth > MAX_DEPTH || pos >= src.length) return null
+            return when (src[pos]) {
+                'v' -> { pos++; "void" }
+                'b' -> { pos++; "bool" }
+                'c' -> { pos++; "char" }
+                'a' -> { pos++; "signed char" }
+                'h' -> { pos++; "unsigned char" }
+                's' -> { pos++; "short" }
+                't' -> { pos++; "unsigned short" }
+                'i' -> { pos++; "int" }
+                'j' -> { pos++; "unsigned int" }
+                'l' -> { pos++; "long" }
+                'm' -> { pos++; "unsigned long" }
+                'x' -> { pos++; "long long" }
+                'y' -> { pos++; "unsigned long long" }
+                'f' -> { pos++; "float" }
+                'd' -> { pos++; "double" }
+                'e' -> { pos++; "long double" }
+                'w' -> { pos++; "wchar_t" }
+                'z' -> { pos++; "..." }
+                'K' -> {
+                    pos++
+                    val inner = parseType(depth + 1) ?: return null
+                    val res = "const $inner"
+                    addSub(res)
+                    res
+                }
+                'V' -> {
+                    pos++
+                    val inner = parseType(depth + 1) ?: return null
+                    val res = "volatile $inner"
+                    addSub(res)
+                    res
+                }
+                'P' -> {
+                    pos++
+                    val inner = parseType(depth + 1) ?: return null
+                    val res = "$inner*"
+                    addSub(res)
+                    res
+                }
+                'R' -> {
+                    pos++
+                    val inner = parseType(depth + 1) ?: return null
+                    val res = "$inner&"
+                    addSub(res)
+                    res
+                }
+                'O' -> {
+                    pos++
+                    val inner = parseType(depth + 1) ?: return null
+                    val res = "$inner&&"
+                    addSub(res)
+                    res
+                }
+                'N' -> {
+                    val nested = parseNestedName(depth + 1) ?: return null
+                    addSub(nested.full)
+                    nested.full
+                }
+                'S' -> parseSubstitution()
+                in '0'..'9' -> {
+                    val ident = parseLengthPrefixed() ?: return null
+                    val full = maybeTemplateArgs(ident, depth + 1) ?: return null
+                    addSub(full)
+                    full
+                }
+                else -> null
+            }
+        }
+
+        private fun parseSubstitution(): String? {
+            if (pos >= src.length || src[pos] != 'S') return null
+            if (pos + 1 >= src.length) return null
+            when (src[pos + 1]) {
+                't' -> { pos += 2; return "std" }
+                'a' -> { pos += 2; return "std::allocator" }
+                'b' -> { pos += 2; return "std::basic_string" }
+                's' -> { pos += 2; return "std::string" }
+                'i' -> { pos += 2; return "std::istream" }
+                'o' -> { pos += 2; return "std::ostream" }
+                'd' -> { pos += 2; return "std::iostream" }
+                '_' -> {
+                    pos += 2
+                    return subs.getOrNull(0)
+                }
+            }
+            // S<base36>_：下标 = base36 + 1
+            var p = pos + 1
+            var idx = 0
+            while (p < src.length && src[p] != '_') {
+                val d = when (val c = src[p]) {
+                    in '0'..'9' -> c - '0'
+                    in 'A'..'Z' -> c - 'A' + 10
+                    else -> return null
+                }
+                idx = idx * 36 + d
+                if (idx > 65536) return null
+                p++
+            }
+            if (p >= src.length || src[p] != '_') return null
+            pos = p + 1
+            return subs.getOrNull(idx + 1)
+        }
+
+        private fun addSub(value: String) {
+            if (value.isNotEmpty() && subs.size < 512) {
+                subs += value
+            }
         }
     }
 }

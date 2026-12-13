@@ -97,7 +97,8 @@ class FingerprintImportTest {
         val q = Fingerprints.import(qa, Fingerprints.Format.QAUXILIARY, "qq")
         val s: MethodSymbol = q.symbols.single()
         assertEquals("qq.nBaseChatPie_init", s.id)
-        assertEquals(listOf("input set error"), s.query.shape.strings)
+        assertEquals(emptyList<String>(), s.query.shape.strings)
+        assertEquals(listOf("input set error", "Q.aio.BaseChatPie"), s.query.shape.anyStrings)
         assertEquals(TypeRef.Exact("com.tencent.mobileqq.activity.aio.core.BaseChatPie"), s.query.owner)
         assertTrue(q.notes.single().contains("或"))
     }

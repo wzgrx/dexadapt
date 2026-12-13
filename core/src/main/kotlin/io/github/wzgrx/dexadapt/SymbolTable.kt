@@ -4,8 +4,10 @@ import io.github.wzgrx.dexadapt.resolve.ResolutionFunnel
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -18,14 +20,28 @@ data class Collision(
     val sameGroup: Boolean,
 )
 
+/** 单个符号对应的 DEX 条目级精准证明（用于区分同名类落盘来源及跨版本校验）。 */
+@Serializable
+data class DexProof(
+    val dexEntry: String,
+    val dexSha256: String,
+)
+
+/**
+ * 显式判断该表是否属于分阶段优先扫出的半成品部分表：
+ * 优先读取 v0.17.0 新增的显式 [SymbolTable.staged] 字段；旧版表回落到历史 [SymbolTable.partial] 字段，
+ * 避免“全量扫完但存在可选符号缺失”与“分阶段扫描未完成”语义混淆。
+ */
+val SymbolTable.isStagedPartial: Boolean get() = staged ?: partial
+
 /** 一个宿主构建的解析结果（符号表、名字表）：电脑上生成后随模块打包，或手机上本机适配现场生成。 */
 @Serializable
 data class SymbolTable(
     val versionCode: Long,
-    /** SHA-256 of the concatenated classes*.dex the table was generated from. */
+    /** 宿主安装包全部 classes*.dex 拼接后的 SHA-256 摘要。 */
     val dexSha256: String,
     val entries: Map<String, Resolved>,
-    /** Symbols that could not be resolved, with the reason; their features stay off. */
+    /** 无法解析的符号及其失败原因；依赖它们的功能保持关闭。 */
     val missing: Map<String, String> = emptyMap(),
     /**
      * 确认这个构建本来就没有的符号（[absentIn] 或 [ChannelScope]，例如国际版没有的入口）：不解析、不算缺失。
@@ -33,7 +49,7 @@ data class SymbolTable(
      */
     val absent: List<String> = emptyList(),
     // ---- 以下只有本机适配生成的表才有（内置表不写，JSON 保持原样） ----
-    /** 生成时的符号定义指纹（[Catalog.fingerprint]）；模块更新改了查询后，本机表要重扫。 */
+    /** 生成时的符号定义指纹（[Catalog.fingerprint] / [Catalog.engineFingerprint]）；模块更新改了查询后，本机表要重扫。 */
     val catalog: String = "",
     /** 生成方式：`dexkit`（手机上本机适配）。 */
     val generator: String = "",
@@ -64,6 +80,19 @@ data class SymbolTable(
     val collisions: List<Collision> = emptyList(),
     /** 结构化过滤漏斗诊断（默认仅在 0 命中/多命中/碰撞或显式开启诊断时写入）。 */
     val diagnostics: Map<String, ResolutionFunnel> = emptyMap(),
+    // ---- v0.17.0 增量扩展（全部默认空/null，未启用时 JSON 字节级不变） ----
+    /** 显式区分分阶段部分表（true=分阶段未完，false=全量完成，null=沿用 partial 语义）。 */
+    val staged: Boolean? = null,
+    /** 按渠道/版本规则不适用当前构建的符号集合（便于有效覆盖率从分母剔除）。 */
+    val notApplicable: Set<String> = emptySet(),
+    /** 逐符号 DEX 来源与摘要证明。 */
+    val dexProofs: Map<String, DexProof> = emptyMap(),
+    /** 多命中符号（[MultiClassSymbol] / [MultiMethodSymbol]）解析出的有序目标列表。 */
+    val multiEntries: Map<String, List<Resolved>> = emptyMap(),
+    /** 按符号 ID 记录的量化置信度评分（0.0–1.0）。 */
+    val confidenceScores: Map<String, Double> = emptyMap(),
+    /** 生成该表时的解析器纪元（[DexAdaptEngine.RESOLVER_EPOCH]）。 */
+    val engineEpoch: Int? = null,
 ) {
     /** 推测的位置和推测方法。 */
     @Serializable
@@ -79,26 +108,62 @@ data class SymbolTable(
         /** 认识的条目种类（[Resolved] 各子类的 SerialName）。 */
         private val KINDS = setOf("class", "method", "field")
 
+        private fun isReadableResolved(element: kotlinx.serialization.json.JsonElement): Boolean {
+            val kind = ((element as? JsonObject)?.get("kind") as? JsonPrimitive)?.contentOrNull
+            if (kind !in KINDS) return false
+            return try {
+                val _ = reader.decodeFromJsonElement(Resolved.serializer(), element)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         /**
          * 读表。条目的 `kind` 认不出（新版模块写的表、旧版读）或格式坏了时，只把这一条挪进 [missing]（R11），
          * 不让整张表解析失败、所有功能都显示“未适配”。
          */
         fun fromJson(text: String): SymbolTable {
             val root = reader.parseToJsonElement(text).jsonObject
-            val entries = root["entries"] as? JsonObject ?: return reader.decodeFromJsonElement(serializer(), root)
-            val bad = LinkedHashMap<String, String>()
-            val good = buildJsonObject {
-                for ((id, e) in entries) {
-                    val kind = ((e as? JsonObject)?.get("kind") as? JsonPrimitive)?.contentOrNull
-                    val ok = kind in KINDS && runCatching { reader.decodeFromJsonElement(Resolved.serializer(), e) }.isSuccess
-                    if (ok) put(id, e) else bad[id] = "unreadable table entry (kind=$kind)"
-                }
+            val entries = root["entries"] as? JsonObject
+            val multiRaw = root["multiEntries"] as? JsonObject
+            if (entries == null && multiRaw == null) {
+                return reader.decodeFromJsonElement(serializer(), root)
             }
-            val table = reader.decodeFromJsonElement(serializer(), JsonObject(root + ("entries" to good)))
+            val bad = LinkedHashMap<String, String>()
+            val patched = LinkedHashMap(root)
+            if (entries != null) {
+                val good = buildJsonObject {
+                    for ((id, e) in entries) {
+                        val kind = ((e as? JsonObject)?.get("kind") as? JsonPrimitive)?.contentOrNull
+                        if (isReadableResolved(e)) put(id, e) else bad[id] = "unreadable table entry (kind=$kind)"
+                    }
+                }
+                patched["entries"] = good
+            }
+            if (multiRaw != null) {
+                val goodMulti = buildJsonObject {
+                    for ((id, arr) in multiRaw) {
+                        val items = arr as? JsonArray
+                        if (items == null) {
+                            bad[id] = "unreadable multiEntries value"
+                            continue
+                        }
+                        val validItems = items.filter(::isReadableResolved)
+                        if (validItems.size == items.size) {
+                            put(id, buildJsonArray { validItems.forEach(::add) })
+                        } else {
+                            bad[id] = "unreadable multiEntries item(s)"
+                        }
+                    }
+                }
+                patched["multiEntries"] = goodMulti
+            }
+            val table = reader.decodeFromJsonElement(serializer(), JsonObject(patched))
             return if (bad.isEmpty()) table else table.copy(missing = table.missing + bad)
         }
 
-        /** Resource path inside the module APK / core:symbols jar. */
+        /** 模块 APK / core:symbols jar 内的内置表资源路径。 */
         fun resourcePath(versionCode: Long) = "symbols/$versionCode.json"
 
         /** 本机适配生成的表在 LSPosed 远程文件里的名字（模块 App 写，宿主进程读）。 */
@@ -115,7 +180,7 @@ sealed interface Resolved {
     @SerialName("class")
     data class Class(val name: String) : Resolved
 
-    /** [params] and [returns] use JVM names (`int`, `java.lang.String`, `a.b.C[]`). */
+    /** [params] 与 [returns] 使用 JVM 类型名（`int`、`java.lang.String`、`a.b.C[]`）。 */
     @Serializable
     @SerialName("method")
     data class Method(val owner: String, val name: String, val params: List<String>, val returns: String) : Resolved {

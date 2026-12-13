@@ -27,7 +27,7 @@ data class CandidateDiff(
 /** 符号解析置信度分级。 */
 @Serializable
 enum class Confidence {
-    /** 具备强锚点（字符串、注解、源文件名、非混淆名、数字常量或固定 API 调用）。 */
+    /** 具备强锚点（字符串、注解、源文件名、非混淆名、数字常量、指令流或固定 API 调用）。 */
     ANCHORED,
     /** 通过强关系依赖推导（owner/calls/calledBy/usesFields/fieldOf/instantiatedIn/declares）。 */
     RELATIONAL,
@@ -37,7 +37,7 @@ enum class Confidence {
     PINNED,
     /** 显式别名（AliasSymbol），继承目标符号的解析结果。 */
     ALIAS,
-    /** 未解析、缺失、歧义或碰撞阻断。 */
+    /** 未解析、缺失、歧义、碰撞或耦合回滚。 */
     UNRESOLVED,
 }
 
@@ -47,7 +47,7 @@ enum class Confidence {
 @Serializable
 data class ResolutionFunnel(
     val symbolId: String,
-    /** `resolved` / `no_match` / `ambiguous` / `collision` / `absent` / `blocked` / `error` */
+    /** `resolved` / `no_match` / `ambiguous` / `collision` / `collision_cascade` / `coupled_incomplete` / `absent` / `blocked` / `error` */
     val status: String,
     val confidence: Confidence,
     /** 逐谓词候选收敛轨迹（如 `pool=120 -> packagePrefix=42 -> strings["foo"]=0`）。 */
@@ -58,6 +58,11 @@ data class ResolutionFunnel(
     val ambiguityDiffs: List<CandidateDiff> = emptyList(),
     val elapsedMicros: Long = 0,
     val summary: String = "",
+    // ---- v0.17.0 量化置信分与 R8 合并标记（默认 null/false 不破坏旧 JSON） ----
+    /** 0.0–1.0 量化置信分；null 表示未计算。 */
+    val score: Double? = null,
+    /** 目标类是否包含 R8 水平类合并特征字段（`$r8$classId`）。 */
+    val r8Merged: Boolean = false,
 ) {
     /** 把候选降到 0 的瓶颈谓词名称（仅 0 命中时非空）。 */
     val bottleneckStage: String?

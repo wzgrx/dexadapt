@@ -1,11 +1,11 @@
 # DexAdapt
 
-当前版本：[0.15.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.15.0)。
+当前版本：[0.17.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.17.0)。
 
-- **声明式负向排斥与全局碰撞硬阻断**：一等公民 `excludeStrings` / `excludeMethods` / `excludeCalls` / `excludeSuperclasses`、`anyStrings` / 前缀 / 子串匹配、精确描述符 `callsExact`、`AliasSymbol` 与 `ChannelScope`；未声明同组/跨组碰撞默认阻断，0 命中与歧义输出结构化 `ResolutionFunnel` 过滤漏斗。
-- **大包性能与 Split-APK 全链路加固**：`DexIndex` 多 DEX 并行解析 + 轻量二级索引（包前缀 Trie / 父类 / 接口 / SourceFile），`IndexCache` v3 单遍流式哈希与 Windows 安全原子写；`DexKitSource` 补齐 `usingFields` 下推，`DexKitScan` / `RecyclableScan` 自动跳过无 DEX 拆包，`MultiSource` 聚合全部代码 split 指纹，`ApkInspector` 区分 `splitDex` / `extraDex` 并校验拆分包签名一致性。
-- **流式 ELF 与 Flutter `libapp.so` AOT 快照引擎**：`Elf` 基于 `SeekableByteChannel` 流式随机读取（支持 `DT_HASH`、`st_value`/`st_size`、Build-ID）；新增 `NativeSymbol` / `NativeSymbolResolver` 与 `FlutterSnapshotInspector` 校验 `_kDart*Snapshot*`、`snapshot_hash` 与字符串池。
-- **通用离线 `dexadapt audit` CLI / MCP**：一键输出四态守恒、碰撞统计、覆盖率、关键域门禁、缺失漏斗与 JSON/Markdown 报告；全 13 个模块均具备 JVM 单元测试。
+- **双引擎解析与规格引擎强化（`:core` / `:dexlib` / `:dexkit` / `:dexkit-desktop`）**：新增统一原子写 `AtomicFiles` 与统一版本/摘要门面 `DexAdaptEngine`；扩展 `SymbolTable`（`isStagedPartial`、`notApplicable`、`dexProofs`、`multiEntries`）、`SymbolResolver.isAbsentInBuild`、`MarginReport.forBuild`/`ofBuilds`、`Spec.apps`、`MultiSymbol`（多目标批量绑定）、`InstructionStep` 与 `MethodShape.usesResources`；`DexIndex` 新增字段/指令缓存与注解/反调用索引；`DexKitSource` 补齐 `notApplicable`、`usesResources`、精确描述符与注解下推，`RecyclableScan` 支持可配置内存预算与分片扫描。
+- **宿主运行时熔断、防崩溃隔离与 libxposed API 102（`:runtime` / `:android-runtime` / `:hooks`）**：新增 `HookCircuitBreaker`、`DynamicDexObserver`、`SymbolLinker` 多 `ClassLoader` 优先级链与热叠加 `mergeOverlay` + 线程局部 `MissRecorder`、`InstalledDexIdentityCache` 包上下文票据与零忙等 `awaitTicket`、`AdaptPolicy` `equivalentDelivery` 等价表退出观察模式；修复 `StageChannel` 多进程宿主覆盖 Bug 与 `DigestChannel` Single-Flight 合并，内置 `SafeNativeLibraryLoader` / `DynamicDexAdapter` / `FileContractStore` / `RemoteFileTableChannel` / `IsolatedScanPolicy` / `PreFlightScanner` / `HostRuntimeAdapterClient`；`:hooks` 沉入 `SafeHook`、`ActiveHookStack` + `CrashGuard` + `FeatureQuarantineStore`、`LibXposedHooks`（API 102 `setId`/`withSnapshot`/`hookClassInitializer`/`deoptimize`/`invoker`/`replaceHook`）、修复 `YukiHooks` 栈泄漏并补齐 `KavaRefBridge`。
+- **流式 ELF / ARM64 Xref / Flutter 引擎与 ARSC 解析（`:apk` / `:diff` / `:synth` / `:libs`）**：`ApkSet` 支持 `bundletool` `splits/*.apk`，新增 `ArscTable` 贯通 `MethodShape.usesResources`；`Elf` 补齐 `machine`、节头表、`pltImports`、C++ Itanium Demangler，新增 `ElfPatternScanner`（128KB 滑窗 AOB + `ByteAhoCorasick`）与 `Arm64XrefScanner`（ARM64 `ADRP+ADD/LDR` 交叉引用与 `RegisterNatives` 候选表）；`FlutterSnapshotInspector` 新增 `libflutter.so` 引擎/Dart SDK 版本扫描与指令段 AOB 偏移锚定；`NativeDiff` 消除双重 ELF 解析、`ClassMatcher` 宽容分桶与 R8 `$r8$classId` 合并类识别；`Suggester`/`Repair` 接入 `ResolutionFunnel` 自动生成负向排斥与 `MethodVariant`；`LibraryDb`/`LibraryScanner` 切换 `BitSet` 破除 64 版本硬上限。
+- **CLI / MCP / JADX 插件全面升级（`:cli` / `:jadx-plugin`）**：新增 `dexadapt diagnose`（单符号漏斗直查）、`dexadapt native-inspect`（ELF/PLT/Flutter/AOB/ARM64 Xref 探查，同步暴露为 MCP `diagnose` / `native_inspect`）与 `dexadapt align-dex`（运行态 Dump DEX 4 字节尾对齐与校验和修复）；`resolve`/`probe`/`lint` 支持 `--channel`，增量 `matrix` 修复渠道 `absent` 判定，`audit` 强化 `--max-shape-only` / `--baseline` / `--max-drift-pct` / `--parity` 门禁；`jadx-plugin` 支持 YAML / Kotlin DSL 双格式导出与 Split-APK 提示。
 
 已验证完整表可通过宿主桥接直达，缺表才进入后台扫描。
 
@@ -59,13 +59,14 @@ DexAdapt 让 Hook 点只写一次、跟着版本走：升级时告诉你变了�
 | `dexlib` | dexlib2 全量索引（电脑） |
 | `dexkit` | DexKit 数据源和 `DexKitScan`（手机；电脑上配 `dexkit-desktop`） |
 | `dexkit-desktop` | 电脑上用 DexKit：JVM 类 + 桌面原生库加载 |
-| `runtime` | 手机运行时：`SymbolLinker`（表 → 反射对象，热替换）、`AdaptPolicy`（选表、要不要扫、本机表的身份、自检） |
-| `diff` | 升级分析：包和清单、代码、网络接口、字符串、混淆映射、模块视角、方法体相似度、Hook 风险、原生库导出符号 |
-| `synth` | `suggest`（自动写查询）、`repair`（自动修查询） |
-| `libs` | 开源库识别：Maven 上官方构件的指纹库、版本判断、类对应 |
-| `hooks` | Hook 框架适配：libxposed、传统 Xposed API、YukiHookAPI、EzXHelper（框架 compileOnly，不打包） |
-| `cli` | 命令行和 MCP 服务 |
-| `jadx-plugin` | jadx 插件：右键类 / 方法 / 字段生成查询 |
+| `runtime` | 手机运行时：`SymbolLinker`（多 `ClassLoader` 链、热叠加、线程局部 `MissRecorder`）、`HookCircuitBreaker`（熔断）、`DynamicDexObserver`、`AdaptPolicy`（选表/等价交付）、`InstalledDexIdentityCache` |
+| `android-runtime` | Android 宿主适配层：`StageChannel`（多进程隔离）、`DigestChannel`（Single-Flight）、`SafeNativeLibraryLoader`、`DynamicDexAdapter`、`FileContractStore`、`RemoteFileTableChannel`、`IsolatedScanPolicy`、`PreFlightScanner`、`HostRuntimeAdapterClient` |
+| `diff` | 升级分析：包和清单、代码、网络接口、字符串、混淆映射（含宽容分桶与 R8 合并类）、模块视角、方法体相似度、Hook 风险、原生库 ELF/Build-ID/符号大小/Flutter 漂移 |
+| `synth` | `suggest`（自动写查询与漏斗消歧）、`repair`（瓶颈导向放宽、`MethodVariant` 与负向排斥修查询） |
+| `libs` | 开源库识别：Maven 官方构件 `BitSet` 无上限版本指纹库、版本判断、类对应 |
+| `hooks` | 生产级 Hook 框架适配：`SafeHook`、`ActiveHookStack` + `CrashGuard` + `FeatureQuarantineStore`、libxposed API 102、传统 Xposed API、YukiHookAPI、EzXHelper、`KavaRefBridge`（框架 compileOnly，不打包） |
+| `cli` | 命令行和 MCP 服务（含 `diagnose`、`native-inspect`、`align-dex`、`audit` 等） |
+| `jadx-plugin` | jadx 插件：右键类 / 方法 / 字段生成 YAML 或 Kotlin DSL 查询，支持 Split-APK 提示 |
 
 ## 命令行
 
@@ -75,8 +76,11 @@ DexAdapt 让 Hook 点只写一次、跟着版本走：升级时告诉你变了�
 
 ```bash
 dexadapt inspect app.apk                                   # 安装包档案
-dexadapt resolve --spec hooks.yaml --apk app.apk            # 按 spec 解析一个版本
-dexadapt audit --spec hooks.yaml --apk v1.apk --apk v2.apk --critical antiDetect. --out audit/  # 离线多版本回归预检
+dexadapt resolve --spec hooks.yaml --apk app.apk --channel cn          # 按 spec 与渠道解析
+dexadapt diagnose --spec hooks.yaml --apk app.apk --id feat.a --json   # 单符号过滤漏斗直查
+dexadapt native-inspect app.apk --lib libapp.so --xref anchor --json   # 原生 ELF / PLT / Flutter / ARM64 Xref 探查
+dexadapt align-dex dump.dex --out aligned.dex                          # 运行态 Dump DEX 4 字节尾对齐与校验和修复
+dexadapt audit --spec hooks.yaml --apk v1.apk --apk v2.apk --critical antiDetect. --max-shape-only 0 --out audit/
 dexadapt matrix --spec hooks.yaml --apk v1.apk --apk v2.apk --parity
 dexadapt diff old.apk new.apk --spec hooks.yaml --out report/
 dexadapt suggest --apk new.apk --target 'a.b.C#m(int)void' --other old.apk
@@ -119,7 +123,7 @@ tool_timeout_sec = 900
 { "mcpServers": { "dexadapt": { "command": "/path/to/dexadapt/cli/build/install/dexadapt/bin/dexadapt", "args": ["mcp"] } } }
 ```
 
-最后这种写法用于 Cursor、Gemini CLI、Cline 等。工具有 inspect、resolve、matrix、diff、suggest、repair、upgrade、libs、decompile、lint、export；
+最后这种写法用于 Cursor、Gemini CLI、Cline 等。工具有 inspect、resolve、diagnose、native_inspect、probe、audit、matrix、diff、suggest、repair、upgrade、libs、decompile、lint、export；
 每次调用在子进程里跑（原生库的日志不会混进通道），客户端带进度令牌时长任务每 10 秒报一次进度。给 AI 的使用说明见
 [AGENTS.md](AGENTS.md)。
 

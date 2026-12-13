@@ -82,7 +82,11 @@ object SharedTables {
     fun check(body: ByteArray, signature: String, versionCode: Long, dexSha256: String, catalog: String, publicKey: String): Result {
         if (!TableSignature.verify(body, signature, publicKey)) return Result.Rejected("签名不对")
         val text = String(body, Charsets.UTF_8)
-        val table = runCatching { SymbolTable.fromJson(text) }.getOrElse { return Result.Rejected("表格式不对：${it.message}") }
+        val table = try {
+            SymbolTable.fromJson(text)
+        } catch (e: Exception) {
+            return Result.Rejected("表格式不对：${e.message}")
+        }
         return when {
             table.versionCode != versionCode -> Result.Rejected("版本号对不上（表是 ${table.versionCode}）")
             !table.dexSha256.equals(dexSha256, ignoreCase = true) -> Result.Rejected("安装包代码对不上（表是 ${table.dexSha256.take(16)}）")

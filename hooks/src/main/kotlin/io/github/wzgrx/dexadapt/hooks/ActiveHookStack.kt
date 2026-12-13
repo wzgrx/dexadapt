@@ -1,0 +1,178 @@
+package io.github.wzgrx.dexadapt.hooks
+
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * R8 混淆免疫的零分配固定深度活跃 Hook 调用栈（Seqlock 无锁读 + `definingClassLoader` 归因）：
+ * - 热路径 `push`/`pop` 直接写入每线程固定长度 16 的槽位数组，0 堆对象分配；
+ * - 使用偶/奇 Seqlock 序列号保护读写，崩溃黑匣子或 ANR 看门狗线程可无锁安全快照任意线程当前活跃的 Hook 帧；
+ * - 提供 [isModuleClass]：在 R8 Release 将模块类名压平为 `ma1`/`na1` 后，不再依赖包名字符串匹配，
+ *   而是通过 `Class.forName(name, false, moduleClassLoader).classLoader === moduleClassLoader`（带缓存、`initialize = false`）
+ *   实现 100% 抗混淆的模块代码归因。
+ */
+class ActiveHookStack {
+    /** 一帧活跃 Hook 的只读快照。 */
+    data class Frame(
+        val featureId: String,
+        val symbolId: String,
+        val enteredAtMs: Long,
+    )
+
+    private class ThreadSlot(thread: Thread) {
+        val threadRef: WeakReference<Thread> = WeakReference(thread)
+        @Volatile
+        var detached: Boolean = false
+        @Volatile
+        var seq: Long = 0L
+        var depth: Int = 0
+        val features = arrayOfNulls<String>(MAX_DEPTH)
+        val symbols = arrayOfNulls<String>(MAX_DEPTH)
+        val enteredAt = LongArray(MAX_DEPTH)
+    }
+
+    private val slotsByThreadId = ConcurrentHashMap<Long, ThreadSlot>()
+    private val localSlot = ThreadLocal<ThreadSlot>()
+
+    private fun currentSlot(): ThreadSlot {
+        val existing = localSlot.get()
+        if (existing != null && !existing.detached) return existing
+        val current = Thread.currentThread()
+        val tid = threadIdOf(current)
+        if (slotsByThreadId.size >= DEAD_THREAD_PRUNE_THRESHOLD) {
+            pruneDeadThreads()
+        }
+        val created = slotsByThreadId.compute(tid) { _, prev ->
+            if (prev != null && !prev.detached) prev else ThreadSlot(current)
+        } ?: ThreadSlot(current)
+        localSlot.set(created)
+        return created
+    }
+
+    private fun pruneDeadThreads() {
+        for ((tid, slot) in slotsByThreadId) {
+            val thread = slot.threadRef.get()
+            if (thread == null || !thread.isAlive) {
+                if (slotsByThreadId.remove(tid, slot)) {
+                    slot.detached = true
+                }
+            }
+        }
+    }
+
+    /**
+     * 压入一层活跃 Hook 帧（热路径零分配）；返回压入深度令牌，必须在 `finally` 中原样交给 [pop]。
+     * 超过 [MAX_DEPTH] 时返回 `-1`（仍安全放行，不抛异常）。
+     */
+    fun push(featureId: String, symbolId: String, nowMs: Long = System.currentTimeMillis()): Int {
+        val slot = currentSlot()
+        val d = slot.depth
+        if (d >= MAX_DEPTH) return -1
+        slot.seq = slot.seq + 1L // 奇数：写开始
+        slot.features[d] = featureId
+        slot.symbols[d] = symbolId
+        slot.enteredAt[d] = nowMs
+        slot.depth = d + 1
+        slot.seq = slot.seq + 1L // 偶数：写完成
+        return d
+    }
+
+    /** 弹出与 [token] 对应的活跃 Hook 帧（热路径零分配）。 */
+    fun pop(token: Int) {
+        if (token < 0) return
+        val slot = localSlot.get() ?: return
+        val currentDepth = slot.depth
+        if (currentDepth <= 0) return
+        val targetDepth = token.coerceAtMost(currentDepth - 1)
+        slot.seq = slot.seq + 1L
+        for (i in currentDepth - 1 downTo targetDepth) {
+            slot.features[i] = null
+            slot.symbols[i] = null
+            slot.enteredAt[i] = 0L
+        }
+        slot.depth = targetDepth
+        slot.seq = slot.seq + 1L
+    }
+
+    /** 在当前线程上以活跃 Hook 帧包裹执行 [block]。 */
+    inline fun <T> withFrame(featureId: String, symbolId: String, block: () -> T): T {
+        val token = push(featureId, symbolId)
+        return try {
+            block()
+        } finally {
+            pop(token)
+        }
+    }
+
+    /** 无锁 Seqlock 快照指定线程 [threadId] 当前正在执行中的活跃 Hook 栈（顶层在最后）。 */
+    fun snapshot(threadId: Long): List<Frame> {
+        val slot = slotsByThreadId[threadId] ?: return emptyList()
+        for (attempt in 0 until SEQLOCK_MAX_RETRIES) {
+            val s1 = slot.seq
+            if ((s1 and 1L) != 0L) continue
+            val d = slot.depth.coerceIn(0, MAX_DEPTH)
+            if (d == 0) {
+                if (slot.seq == s1) return emptyList()
+                continue
+            }
+            val copy = ArrayList<Frame>(d)
+            for (i in 0 until d) {
+                val f = slot.features[i] ?: continue
+                val sym = slot.symbols[i] ?: ""
+                val ts = slot.enteredAt[i]
+                copy.add(Frame(f, sym, ts))
+            }
+            val s2 = slot.seq
+            if (s1 == s2) return copy
+        }
+        return emptyList()
+    }
+
+    /** 无锁快照指定线程对象当前活跃 Hook 栈。 */
+    fun snapshot(thread: Thread = Thread.currentThread()): List<Frame> = snapshot(threadIdOf(thread))
+
+    /** 清理已退出线程的残留槽位引用。 */
+    fun removeThread(threadId: Long) {
+        slotsByThreadId.remove(threadId)?.let { it.detached = true }
+    }
+
+    companion object {
+        const val MAX_DEPTH: Int = 16
+        private const val SEQLOCK_MAX_RETRIES = 6
+        private const val DEAD_THREAD_PRUNE_THRESHOLD = 128
+        private const val MAX_CLASSLOADER_CACHE = 4096
+
+        private val loaderClassCaches = java.util.Collections.synchronizedMap(
+            java.util.WeakHashMap<ClassLoader, ConcurrentHashMap<String, Boolean>>(),
+        )
+
+        /** 兼容 JDK 17+ 获取线程 ID。 */
+        @Suppress("DEPRECATION")
+        internal fun threadIdOf(thread: Thread): Long = thread.id
+
+        /**
+         * R8 混淆免疫的模块类归因判定：
+         * 通过 `Class.forName(className, false, moduleClassLoader)`（绝不触发 `<clinit>` 静态初始化！）
+         * 严格核验 `loaded.classLoader === moduleClassLoader`，即使类名被混淆成 `ma1`/`na1` 也能 100% 准确归因。
+         */
+        fun isModuleClass(className: String, moduleClassLoader: ClassLoader): Boolean {
+            if (className.isBlank()) return false
+            val cache = synchronized(loaderClassCaches) {
+                loaderClassCaches.getOrPut(moduleClassLoader) { ConcurrentHashMap() }
+            }
+            cache[className]?.let { return it }
+            val result = try {
+                val cls = Class.forName(className, false, moduleClassLoader)
+                cls.classLoader === moduleClassLoader
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (_: Throwable) {
+                false
+            }
+            if (cache.size < MAX_CLASSLOADER_CACHE) {
+                cache[className] = result
+            }
+            return result
+        }
+    }
+}

@@ -82,7 +82,14 @@ object BindingTransaction {
                 if (failed.isEmpty()) failed += "binding:${e.javaClass.simpleName}"
                 hot.asReversed().forEach { try { it.uninstall() } catch (t: Throwable) { failed += "uninstall:${t.javaClass.simpleName}" } }
                 try { replace(old) } catch (t: Throwable) { failed += "restore-table:${t.javaClass.simpleName}" }
-                hot.forEach { node -> if (!runCatching { node.install() }.getOrDefault(false)) failed += "restore:${node.id}" }
+                hot.forEach { node ->
+                    val ok = try {
+                        node.install()
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!ok) failed += "restore:${node.id}"
+                }
                 return Result(false, failed = failed)
             }
             live.filter { it.id in restart }.forEach { it.requireRestart() }

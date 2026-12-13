@@ -11,6 +11,8 @@ import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.MethodVariant
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.TypeRef
+import io.github.wzgrx.dexadapt.matrix.Build
+import kotlinx.serialization.Serializable
 
 /**
  * 一条查询的“余量”：逐个去掉一个条件，看还剩几个候选。去掉某个条件后不再唯一，说明唯一性只靠这一个条件撑着
@@ -43,13 +45,14 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
         const val UNBOUNDED = Int.MAX_VALUE
         const val UNKNOWN = -1
 
-        /** 算作“锚”的条件（字符串、负向排斥、调用 / 被调用、创建、字段读写、Gson 字段名、所属关系）。 */
+        /** 算作“锚”的条件（字符串、负向排斥、调用 / 被调用、创建、字段读写、Gson 字段名、所属关系、指令步骤、资源名）。 */
         private val ANCHORS = listOf(
-            "strings[", "anyStrings", "stringPrefixes[", "stringContains[",
+            "strings[", "anyStrings", "stringPrefixes[", "stringContains[", "stringEndsWith[",
             "excludeStrings[", "excludeStringContains[", "excludeMethods[", "excludeCalls[", "excludeCallsExact[", "excludeSuperclasses[",
-            "calls[", "callsExact[", "calledBy[", "instantiatedIn[", "declares[", "accessedIn[",
+            "calls[", "callsExact[", "calledBy[", "instantiatedIn[", "declares[", "accessedIn[", "readIn[", "writeIn[",
             "usesFields[", "readsFields[", "writesFields[",
             "fieldNames[", "fieldOf", "samePackageAs", "excludes[", "sourceFile", "annotations[", "numbers[",
+            "instructionSteps", "usesResources[", "constantValue",
         )
 
         /** 类查询里第 i 个方法条件的子条件前缀，例如 `methods[0].strings["x"]`。 */
@@ -88,6 +91,10 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             is TypeRef.ParamOf -> "param(${t.symbol.id},${t.index})"
             is TypeRef.OwnerOf -> "owner(${t.symbol.id})"
             is TypeRef.FieldTypeOf -> "fieldType(${t.symbol.id})"
+            is TypeRef.OneOf -> "oneOf(${t.options.joinToString("|", transform = ::ref)})"
+            is TypeRef.SubtypeOf -> "subtype(${ref(t.base)})"
+            is TypeRef.OuterOf -> "outer(${t.symbol.id})"
+            is TypeRef.HierarchyOf -> "hierarchy(${t.symbol.id})"
         }
 
         private fun <T> List<T>.without(i: Int): List<T> = filterIndexed { j, _ -> j != i }
@@ -102,7 +109,9 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             if (q.anyStrings.isNotEmpty()) add("anyStrings" to q.copy(anyStrings = emptyList()))
             q.stringPrefixes.forEachIndexed { i, s -> add("stringPrefixes[\"$s\"]" to q.copy(stringPrefixes = q.stringPrefixes.without(i))) }
             q.stringContains.forEachIndexed { i, s -> add("stringContains[\"$s\"]" to q.copy(stringContains = q.stringContains.without(i))) }
+            q.stringEndsWith.forEachIndexed { i, s -> add("stringEndsWith[\"$s\"]" to q.copy(stringEndsWith = q.stringEndsWith.without(i))) }
             q.excludeStrings.forEachIndexed { i, s -> add("excludeStrings[\"$s\"]" to q.copy(excludeStrings = q.excludeStrings.without(i))) }
+            q.excludeStringContains.forEachIndexed { i, s -> add("excludeStringContains[\"$s\"]" to q.copy(excludeStringContains = q.excludeStringContains.without(i))) }
             q.excludeMethods.forEachIndexed { i, _ -> add("excludeMethods[$i]" to q.copy(excludeMethods = q.excludeMethods.without(i))) }
             q.excludeSuperclasses.forEachIndexed { i, t -> add("excludeSuperclasses[${ref(t)}]" to q.copy(excludeSuperclasses = q.excludeSuperclasses.without(i))) }
             q.excludePackagePrefixes.forEachIndexed { i, p -> add("excludePackagePrefixes[$p]" to q.copy(excludePackagePrefixes = q.excludePackagePrefixes.without(i))) }
@@ -117,6 +126,10 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             q.isAbstract?.let { add("isAbstract" to q.copy(isAbstract = null)) }
             if (q.requiredModifiers != 0) add("requiredModifiers" to q.copy(requiredModifiers = 0))
             if (q.forbiddenModifiers != 0) add("forbiddenModifiers" to q.copy(forbiddenModifiers = 0))
+            q.minMethods?.let { add("minMethods" to q.copy(minMethods = null)) }
+            q.maxMethods?.let { add("maxMethods" to q.copy(maxMethods = null)) }
+            q.minFields?.let { add("minFields" to q.copy(minFields = null)) }
+            q.maxFields?.let { add("maxFields" to q.copy(maxFields = null)) }
             q.samePackageAs?.let { add("samePackageAs" to q.copy(samePackageAs = null)) }
             q.fieldOf?.let { add("fieldOf" to q.copy(fieldOf = null)) }
             q.instantiatedIn.forEachIndexed { i, m -> add("instantiatedIn[${m.id}]" to q.copy(instantiatedIn = q.instantiatedIn.without(i))) }
@@ -178,6 +191,10 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             s.numbers.forEachIndexed { i, n -> add("numbers[$n]" to s.copy(numbers = s.numbers.without(i))) }
             s.annotations.forEachIndexed { i, a -> add("annotations[\"$a\"]" to s.copy(annotations = s.annotations.without(i))) }
             if (s.opcodes.isNotEmpty()) add("opcodes" to s.copy(opcodes = emptyList()))
+            if (s.instructionSteps.isNotEmpty()) add("instructionSteps" to s.copy(instructionSteps = emptyList()))
+            s.minOpcodes?.let { add("minOpcodes" to s.copy(minOpcodes = null)) }
+            s.maxOpcodes?.let { add("maxOpcodes" to s.copy(maxOpcodes = null)) }
+            s.usesResources.forEachIndexed { i, r -> add("usesResources[\"$r\"]" to s.copy(usesResources = s.usesResources.without(i))) }
         }
 
         private fun fieldVariants(q: FieldQuery): List<Pair<String, Any>> = buildList {
@@ -186,37 +203,94 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
             if (q.requiredModifiers != 0) add("requiredModifiers" to q.copy(requiredModifiers = 0))
             if (q.forbiddenModifiers != 0) add("forbiddenModifiers" to q.copy(forbiddenModifiers = 0))
             q.accessedIn.forEachIndexed { i, m -> add("accessedIn[${m.id}]" to q.copy(accessedIn = q.accessedIn.without(i))) }
+            q.readIn.forEachIndexed { i, m -> add("readIn[${m.id}]" to q.copy(readIn = q.readIn.without(i))) }
+            q.writeIn.forEachIndexed { i, m -> add("writeIn[${m.id}]" to q.copy(writeIn = q.writeIn.without(i))) }
+            q.annotations.forEachIndexed { i, a -> add("annotations[\"$a\"]" to q.copy(annotations = q.annotations.without(i))) }
+            q.constantValue?.let { add("constantValue" to q.copy(constantValue = null)) }
         }
     }
 }
 
 /**
- * 已知版本的余量报告（例如生成成 `symbols/margin.json`）：每个版本里单点依赖的查询和它的关键条件。
+ * 已知版本的余量报告（例如生成成 `symbols/margin.json`）：每个版本/构建里单点依赖的查询和它的关键条件。
  * 只是提示，不影响解析；新版本缺符号时，先看是不是这些查询先坏。
+ *
+ * v0.17.0：新增 [ofBuilds] 与可选 [buildMeta]，支持按 [Build] 维度索引，彻底解决多渠道同 `versionCode` 冲突。
  */
-@kotlinx.serialization.Serializable
+@Serializable
 data class MarginReport(
     /** 生成时的目录指纹（[io.github.wzgrx.dexadapt.Catalog.fingerprint]）。 */
     val catalog: String,
-    /** 版本号 → (符号 id → 去掉后不再唯一的条件，形如 `type→7`)。 */
+    /** 构建标识或版本号 → (符号 id → 去掉后不再唯一的条件，形如 `type→7`)。 */
     val builds: Map<String, Map<String, List<String>>>,
+    /** 按 [Build] 维度生成时的构建元数据（默认空，使用旧 [of] 构造时不写入 JSON）。 */
+    val buildMeta: Map<String, BuildSummary> = emptyMap(),
 ) {
+    /** 构建元数据摘要（区分同 versionCode 的不同渠道/包名/代码身份）。 */
+    @Serializable
+    data class BuildSummary(
+        val id: String,
+        val channel: String,
+        val versionCode: Long,
+        val versionName: String,
+        val packageName: String = "",
+        val codeIdentity: String = "",
+    )
+
     /** 任一内置版本里单点依赖的查询。 */
     val singlePoint: Set<String> get() = builds.values.flatMapTo(sortedSetOf()) { it.keys }
+
+    /** 查找指定 [Build] 的单点依赖条目（优先精确按构建键匹配，回退到 versionCode 兼容旧报告）。 */
+    fun forBuild(build: Build): Map<String, List<String>> =
+        builds[buildKey(build)] ?: builds[build.versionCode.toString()].orEmpty()
 
     fun toJson(): String = json.encodeToString(serializer(), this)
 
     companion object {
         const val RESOURCE = "symbols/margin.json"
-        private val json = kotlinx.serialization.json.Json { prettyPrint = true; prettyPrintIndent = "  "; ignoreUnknownKeys = true }
+        private val json = kotlinx.serialization.json.Json {
+            prettyPrint = true
+            prettyPrintIndent = "  "
+            encodeDefaults = false
+            ignoreUnknownKeys = true
+        }
 
         fun fromJson(text: String): MarginReport = json.decodeFromString(serializer(), text)
 
+        /** 兼容既有按 `versionCode` 索引的构造方式（适合单渠道或版本码互不冲突场景）。 */
         fun of(catalog: String, margins: Map<Long, List<SymbolMargin>>) = MarginReport(
-            catalog,
-            margins.entries.sortedBy { it.key }.associate { (vc, list) ->
+            catalog = catalog,
+            builds = margins.entries.sortedBy { it.key }.associate { (vc, list) ->
                 vc.toString() to list.filter { it.singlePoint }.sortedBy { it.id }.associate { m -> m.id to m.critical.map { it.toString() } }
             },
         )
+
+        /** 按完整 [Build] 维度索引，无损区分同 `versionCode` 的不同渠道（如 CN 与 Play）或多包名构建。 */
+        fun ofBuilds(catalog: String, margins: Map<Build, List<SymbolMargin>>): MarginReport {
+            val sorted = margins.entries.sortedWith(
+                compareBy<Map.Entry<Build, List<SymbolMargin>>>({ it.key.channel }, { it.key.versionCode }, { it.key.packageName }, { it.key.id }, { it.key.codeIdentity }),
+            )
+            val usedKeys = HashMap<String, Int>()
+            val buildMap = LinkedHashMap<String, Map<String, List<String>>>()
+            val metaMap = LinkedHashMap<String, BuildSummary>()
+            for ((b, list) in sorted) {
+                val baseKey = buildKey(b)
+                val count = usedKeys.merge(baseKey, 1, Int::plus) ?: 1
+                val uniqueKey = if (count == 1) baseKey else "$baseKey#$count"
+                buildMap[uniqueKey] = list.filter { it.singlePoint }.sortedBy { it.id }.associate { m -> m.id to m.critical.map { it.toString() } }
+                metaMap[uniqueKey] = BuildSummary(
+                    id = b.id,
+                    channel = b.channel,
+                    versionCode = b.versionCode,
+                    versionName = b.versionName,
+                    packageName = b.packageName,
+                    codeIdentity = b.codeIdentity,
+                )
+            }
+            return MarginReport(catalog = catalog, builds = buildMap, buildMeta = metaMap)
+        }
+
+        internal fun buildKey(b: Build): String =
+            b.id.takeIf { it.isNotBlank() } ?: "${b.channel}_${b.versionCode}"
     }
 }

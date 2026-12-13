@@ -11,8 +11,13 @@ data class StageNotice(val server: String, val sequence: Long, val packageName: 
                        val partial: Boolean, val publishedNanos: Long) {
     fun toJson(): String = Json.encodeToString(this)
     companion object {
-        fun parse(raw: String): StageNotice? = raw.takeIf { it.length <= 4096 }
-            ?.let { runCatching { Json.decodeFromString<StageNotice>(it) }.getOrNull() }
+        fun parse(raw: String): StageNotice? = raw.takeIf { it.length <= 4096 }?.let { text ->
+            try {
+                Json.decodeFromString<StageNotice>(text)
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }
 
@@ -33,9 +38,15 @@ class StageNoticeGate(private val identity: HostCodeIdentity, private val catalo
 data class StageRegistration(val packageName: String, val versionCode: Long, val dexSha256: String, val catalog: String) {
     fun toJson(): String = Json.encodeToString(this)
     companion object {
-        fun parse(raw: String): StageRegistration? = raw.takeIf { it.length <= 4096 }
-            ?.let { runCatching { Json.decodeFromString<StageRegistration>(it) }.getOrNull() }
-            ?.takeIf { it.packageName.isNotBlank() && it.versionCode > 0 &&
-                it.dexSha256.matches(Regex("[a-f0-9]{64}")) && it.catalog.isNotBlank() }
+        fun parse(raw: String): StageRegistration? = raw.takeIf { it.length <= 4096 }?.let { text ->
+            try {
+                Json.decodeFromString<StageRegistration>(text)
+            } catch (_: Exception) {
+                null
+            }
+        }?.takeIf {
+            it.packageName.isNotBlank() && it.versionCode > 0 &&
+                it.dexSha256.matches(Regex("[a-f0-9]{64}")) && it.catalog.isNotBlank()
+        }
     }
 }

@@ -1,12 +1,19 @@
 package io.github.wzgrx.dexadapt.runtime
 
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.isStagedPartial
 
 /**
  * 三层适配的决策（纯函数，模块 App 和宿主进程各用一半）：内置表 → 本机适配的表 → 降级。
  *
  * 本机表的“身份”：[SymbolTable.catalog]（生成时的目录指纹，模块更新改了查询就变）和 [SymbolTable.apk]
  * （生成时对着的宿主安装包，同版本号换了灰度包 / 渠道包就变）。
+ *
+ * v0.17.0 升级：
+ * - 基于 [SymbolTable.isStagedPartial] 精准区分“分阶段未完成部分表”与“全量扫完但含可选缺失符号的表”，
+ *   彻底杜绝可选符号缺失被误判为不可缓存的 `partial` 表；
+ * - 新增 [canonicalDelivery] 与 [equivalentDelivery]：当模块新版补齐了与本机表等价的内置表时，
+ *   宿主可在 [chooseVerified] 中安全退出观察模式切换至内置表。
  */
 object AdaptPolicy {
     /** 宿主进程选表的结果。 */
@@ -19,6 +26,51 @@ object AdaptPolicy {
     }
 
     enum class Source { LOCAL, BUNDLED, STALE_LOCAL, NONE }
+
+    /**
+     * 规范化交付表内容（剥离仅属于单次交付的临时元数据：`recoveryToken`、`generatedAt`、`seconds`、`reason`、
+     * `module`、`apk`、`generator`，并对集合排序），用于判断两份交付表是否携带完全等价的符号解析结果。
+     */
+    fun canonicalDelivery(table: SymbolTable): SymbolTable = table.copy(
+        entries = table.entries.toSortedMap(),
+        missing = table.missing.toSortedMap(),
+        absent = table.absent.sorted(),
+        guesses = table.guesses.toSortedMap(),
+        notApplicable = table.notApplicable.toSortedSet(),
+        multiEntries = table.multiEntries.toSortedMap(),
+        dexProofs = table.dexProofs.toSortedMap(),
+        confidenceScores = table.confidenceScores.toSortedMap(),
+        partial = table.isStagedPartial,
+        staged = null,
+        generator = "",
+        generatedAt = 0L,
+        module = "",
+        apk = "",
+        seconds = 0L,
+        reason = "",
+        recoveryToken = "",
+        diagnostics = emptyMap(),
+    )
+
+    /**
+     * 判断两张符号表的实际交付内容是否等价（忽略临时交付元数据；当任意一方 `catalog` 为空如内置表时放行目录比对，
+     * 包名若一方为空也按同包兼容），常用于判断内置表是否已经追平旧本机表从而安全退出观察模式或跳过冗余重发。
+     */
+    fun equivalentDelivery(a: SymbolTable?, b: SymbolTable?): Boolean {
+        if (a == null || b == null) return false
+        if (a.versionCode != b.versionCode || a.dexSha256 != b.dexSha256) return false
+        if (a.packageName.isNotEmpty() && b.packageName.isNotEmpty() && a.packageName != b.packageName) return false
+        if (a.catalog.isNotEmpty() && b.catalog.isNotEmpty() && a.catalog != b.catalog) return false
+        val ca = canonicalDelivery(a).copy(packageName = "", catalog = "")
+        val cb = canonicalDelivery(b).copy(packageName = "", catalog = "")
+        return ca == cb
+    }
+
+    /**
+     * 判断一张表是否可持久化缓存及被冷启恢复：只有非分阶段部分表（`!table.isStagedPartial`）才可缓存；
+     * 全量扫完后哪怕存在可选符号 `missing.isNotEmpty()`，只要 `staged == false`（或旧表 `partial == false`）仍可安全缓存！
+     */
+    fun isCacheableComplete(table: SymbolTable): Boolean = !table.isStagedPartial
 
     /**
      * 宿主进程启动时用哪张表：
@@ -42,24 +94,51 @@ object AdaptPolicy {
 
     /** 新表严格核对包名；旧内置表的空包名由调用方按资源路径隔离后兼容。 */
     fun chooseForPackage(packageName: String, local: SymbolTable?, bundled: SymbolTable?, catalog: String, apkIdentity: String?): Choice =
-        choose(local?.takeIf { it.packageName.isEmpty() || it.packageName == packageName },
-            bundled?.takeIf { it.packageName.isEmpty() || it.packageName == packageName }, catalog, apkIdentity)
+        choose(
+            local?.takeIf { it.packageName.isEmpty() || it.packageName == packageName },
+            bundled?.takeIf { it.packageName.isEmpty() || it.packageName == packageName },
+            catalog,
+            apkIdentity,
+        )
 
-    /** 未得到完整 DEX 身份时不选表。部分表只能由本次扫描交给活动进程，不能从磁盘恢复。 */
+    /**
+     * 严格身份选表：未得到完整 DEX 身份时不选表；分阶段部分表（[SymbolTable.isStagedPartial]）只能由本次扫描交给活动进程，
+     * 不能从磁盘恢复。若同时存在与当前有效本机表等价的内置表，非 CI 共享表（[SharedTables.GENERATOR]）优先切换至内置表以安全退出观察模式；
+     * 已签名的 CI 共享表本身不处于观察模式，保持 [Source.LOCAL] 选择规则不变。
+     */
     fun chooseVerified(identity: HostCodeIdentity?, local: SymbolTable?, bundled: SymbolTable?, catalog: String): Choice {
         if (identity == null) return Choice(null, Source.NONE, true)
-        if (local != null && !local.partial && local.catalog == catalog && identity.matches(local)) {
+        val localReady = local != null && !local.isStagedPartial && local.catalog == catalog && identity.matches(local)
+        val bundledReady = bundled != null && !bundled.isStagedPartial &&
+            (bundled.catalog.isEmpty() || bundled.catalog == catalog) && identity.matches(bundled)
+        if (localReady) {
+            if (bundledReady && local.generator != SharedTables.GENERATOR && equivalentDelivery(local, bundled)) {
+                return Choice(bundled, Source.BUNDLED, false)
+            }
             return Choice(local, Source.LOCAL, false)
         }
-        if (bundled != null && !bundled.partial && (bundled.catalog.isEmpty() || bundled.catalog == catalog) && identity.matches(bundled)) {
+        if (bundledReady) {
             return Choice(bundled, Source.BUNDLED, false)
         }
         return Choice(null, Source.NONE, true)
     }
 
-    fun decideForPackage(packageName: String, host: String, bundled: SymbolTable?, local: SymbolTable?, catalog: String, apkIdentity: String, dexDigest: () -> String?): Decision =
-        decide(host, bundled?.takeIf { it.packageName.isEmpty() || it.packageName == packageName },
-            local?.takeIf { it.packageName.isEmpty() || it.packageName == packageName }, catalog, apkIdentity, dexDigest)
+    fun decideForPackage(
+        packageName: String,
+        host: String,
+        bundled: SymbolTable?,
+        local: SymbolTable?,
+        catalog: String,
+        apkIdentity: String,
+        dexDigest: () -> String?,
+    ): Decision = decide(
+        host,
+        bundled?.takeIf { it.packageName.isEmpty() || it.packageName == packageName },
+        local?.takeIf { it.packageName.isEmpty() || it.packageName == packageName },
+        catalog,
+        apkIdentity,
+        dexDigest,
+    )
 
     /** 模块 App 侧要不要扫描。 */
     sealed interface Decision {
@@ -70,17 +149,17 @@ object AdaptPolicy {
 
     /**
      * App 侧判断：有内置表时核对安装包的 dex 摘要（[dexDigest] 只在需要时才算，比较慢），一致就用内置表；
-     * 不一致（灰度包、渠道包）或没有内置表时，看本机表是否还能用（目录指纹、安装包身份）。
+     * 不一致（灰度包、渠道包）或没有内置表时，看本机表是否还能用（目录指纹、安装包身份、是否分阶段未完）。
      */
     fun decide(host: String, bundled: SymbolTable?, local: SymbolTable?, catalog: String, apkIdentity: String, dexDigest: () -> String?): Decision {
-        val localOk = local != null && !local.partial && local.catalog == catalog && local.apk == apkIdentity
+        val localOk = local != null && !local.isStagedPartial && local.catalog == catalog && local.apk == apkIdentity
         if (bundled != null) {
             if (dexDigest() == bundled.dexSha256) return Decision.Skip(clearLocal = true)
             return if (localOk) Decision.Skip(false) else Decision.Scan("$host 的代码和内置适配不一致（可能是灰度或渠道包），用本机适配覆盖")
         }
         return when {
             local == null -> Decision.Scan("$host 没有内置适配")
-            local.partial -> Decision.Scan("上次本机适配没做完，重新适配")
+            local.isStagedPartial -> Decision.Scan("上次本机适配没做完，重新适配")
             local.catalog != catalog -> Decision.Scan("模块更新后符号定义变了，重新适配")
             local.apk != apkIdentity -> Decision.Scan("宿主安装包变了，重新适配")
             else -> Decision.Skip(false)

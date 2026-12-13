@@ -41,7 +41,8 @@ object SpecLint {
     /**
      * 加上解析结果（某个版本的表）才能查的：两个非别名符号命中同一个成员（默认直接阻断为 [Level.ERROR]）、契约和位置对不上、解析不到。
      *
-     * [strictCollisions] 为 true（默认）时，无论同组还是跨组，凡未通过 [AliasSymbol] 或 `allowCollisionWith` 显式声明的碰撞均报 [Level.ERROR]。
+     * [strictCollisions] 为 true（默认）时，无论同组还是跨组，凡未通过 [AliasSymbol]、`allowCollisionWith` 或
+     * `mergedClassHint` 显式声明的碰撞均报 [Level.ERROR]。
      */
     fun check(catalog: Catalog, table: SymbolTable, label: String = "这个版本", strictCollisions: Boolean = true): List<Issue> = buildList {
         val byId = catalog.symbols.associateBy { it.id }
@@ -92,7 +93,7 @@ object SpecLint {
         val canonicalGroups = ids.groupBy(::canonical)
         if (canonicalGroups.size <= 1) return emptyList() // 全都是同一个主符号及其显式 AliasSymbol
 
-        // 在不同 canonical 组之间检查是否互相 allowCollisionWith
+        // 在不同 canonical 组之间检查是否互相 allowCollisionWith，或双方均为声明了 mergedClassHint 的 R8 合并类
         val canonicalKeys = canonicalGroups.keys.toList()
         val colliding = LinkedHashSet<String>()
         for (i in canonicalKeys.indices) {
@@ -101,8 +102,9 @@ object SpecLint {
                 val b = canonicalKeys[j]
                 val sa = byId[a]
                 val sb = byId[b]
-                val allowed = (sa != null && b in sa.allowCollisionWith) || (sb != null && a in sb.allowCollisionWith)
-                if (!allowed) {
+                val explicitAllow = (sa != null && b in sa.allowCollisionWith) || (sb != null && a in sb.allowCollisionWith)
+                val r8MergedAllow = sa is ClassSymbol && sb is ClassSymbol && sa.query.mergedClassHint && sb.query.mergedClassHint
+                if (!explicitAllow && !r8MergedAllow) {
                     colliding += a
                     colliding += b
                 }
@@ -138,13 +140,16 @@ object SpecLint {
                         add(Issue(Level.ERROR, s.id, branch + "备用签名不能没有形状条件"))
                     }
                     val hasStringAnchor = sh.strings.isNotEmpty() || sh.anyStrings.isNotEmpty() ||
-                        sh.stringPrefixes.isNotEmpty() || sh.stringContains.isNotEmpty()
+                        sh.stringPrefixes.isNotEmpty() || sh.stringContains.isNotEmpty() ||
+                        sh.instructionSteps.any { it.string != null || it.stringContains != null }
                     if (q.owner == null && q.packagePrefix == null && !hasStringAnchor && q.calledBy.isEmpty()) {
                         add(Issue(if (q.variants.isEmpty()) Level.WARNING else Level.ERROR, s.id, branch + "没有所属类、包、字符串或调用者做起点：手机上要扫全部方法，又慢又容易多命中"))
                     }
                     val anchors = hasStringAnchor || q.calls.isNotEmpty() || q.callsExact.isNotEmpty() || q.calledBy.isNotEmpty() ||
                         q.usesFields.isNotEmpty() || q.readsFields.isNotEmpty() || q.writesFields.isNotEmpty() ||
-                        sh.numbers.isNotEmpty() || sh.annotations.isNotEmpty() || (sh.name != null && !OBFUSCATED_MEMBER.matches(sh.name))
+                        sh.numbers.isNotEmpty() || sh.annotations.isNotEmpty() ||
+                        sh.instructionSteps.isNotEmpty() || sh.usesResources.isNotEmpty() ||
+                        (sh.name != null && !OBFUSCATED_MEMBER.matches(sh.name))
                     if (!anchors && q.owner != null) add(Issue(Level.HINT, s.id, branch + "只靠所属类里的方法形状：类里加一个同形状的方法就会多命中"))
                     if (sh.name != null && OBFUSCATED_MEMBER.matches(sh.name)) {
                         add(Issue(Level.WARNING, s.id, branch + "按混淆的方法名 ${sh.name} 找：下个版本多半会变"))
@@ -156,7 +161,11 @@ object SpecLint {
             }
             is FieldSymbol -> {
                 val q = s.query
-                if (q.name == null && q.type == null && q.accessedIn.isEmpty()) add(Issue(Level.ERROR, s.id, "字段查询只有所属类，类里有多个字段时不可能唯一"))
+                if (q.name == null && q.type == null && q.accessedIn.isEmpty() && q.readIn.isEmpty() &&
+                    q.writeIn.isEmpty() && q.annotations.isEmpty() && q.constantValue == null
+                ) {
+                    add(Issue(Level.ERROR, s.id, "字段查询只有所属类，类里有多个字段时不可能唯一"))
+                }
                 if (q.name != null && OBFUSCATED_MEMBER.matches(q.name)) {
                     add(Issue(Level.WARNING, s.id, "按混淆的字段名 ${q.name} 找：下个版本多半会变，改用类型或 accessedIn"))
                 }
@@ -170,12 +179,16 @@ object SpecLint {
     }
 
     private fun anchorsOf(q: ClassQuery): List<String> = buildList {
-        addAll(q.strings); addAll(q.anyStrings); addAll(q.stringPrefixes); addAll(q.stringContains)
+        addAll(q.strings); addAll(q.anyStrings); addAll(q.stringPrefixes); addAll(q.stringContains); addAll(q.stringEndsWith)
         addAll(q.fieldNames); addAll(q.annotations)
         q.sourceFile?.let { add(it) }
         q.instantiatedIn.forEach { add(it.id) }; q.declares.forEach { add(it.id) }
         q.fieldOf?.let { add("fieldOf") }; q.samePackageAs?.let { add("samePackageAs") }
         q.packagePrefix?.let { add(it) }
+        q.methods.forEach { m ->
+            addAll(m.strings); addAll(m.anyStrings); addAll(m.annotations); addAll(m.usesResources)
+            if (m.instructionSteps.isNotEmpty()) add("instructionSteps")
+        }
     }
 
     private fun queryKey(s: Symbol): String = when (s) {

@@ -17,14 +17,19 @@ import io.github.wzgrx.dexadapt.TypeRef
  * 就生成带类型的签名；宿主自己的类、混淆的类一律 `Any?`。生成的类按组分成内部类：`access.<组>.<成员>`。
  */
 object Accessors {
-    data class Options(
+    data class Options @JvmOverloads constructor(
         val packageName: String,
         val className: String = "HostAccess",
         /** 文件头注释里说明怎么重新生成。 */
         val regenerate: String = "dexadapt codegen",
+        /** 为显式标记 `isStatic == true` 的方法省略多余的 `receiver: Any?` 参数（默认 false 以保持既有生成签名兼容）。 */
+        val omitStaticReceiver: Boolean = false,
+        /** 生成的 `OrNull` 访问器使用显式 `try / catch (_: Exception)` 替代默认模板（默认 false 以保持既有生成文件兼容）。 */
+        val explicitExceptionCatch: Boolean = false,
     )
 
     fun kotlin(catalog: Catalog, options: Options): String = buildString {
+        val visibleSymbols = catalog.publicSymbols
         appendLine("// 由 DexAdapt 生成（${options.regenerate}），不要手改。")
         appendLine("@file:Suppress(\"unused\", \"RedundantSuppression\", \"UNCHECKED_CAST\", \"FunctionName\", \"PropertyName\")")
         appendLine()
@@ -41,7 +46,7 @@ object Accessors {
         appendLine("import java.lang.reflect.Modifier")
         appendLine()
         appendLine("/**")
-        appendLine(" * 目录里 ${catalog.symbols.size} 个符号的类型化访问器。用不了的符号抛 SymbolUnavailable（原因同 SymbolLinker），")
+        appendLine(" * 目录里 ${visibleSymbols.size} 个符号的类型化访问器。用不了的符号抛 SymbolUnavailable（原因同 SymbolLinker），")
         appendLine(" * `OrNull` 版本返回 null；字段的 `OrNull` 版本在对象不是字段所在类的实例时也返回 null（模型对象可能是别的类）。")
         appendLine(" */")
         appendLine("class ${options.className}(private val linker: SymbolLinker, catalog: Catalog) {")
@@ -54,9 +59,15 @@ object Accessors {
         appendLine("    private fun read(id: String, target: Any?): Any? = f(id).get(target)")
         appendLine()
         appendLine("    private fun readOrNull(id: String, target: Any?): Any? {")
-        appendLine("        val field = runCatching { f(id) }.getOrNull() ?: return null")
-        appendLine("        if (!Modifier.isStatic(field.modifiers) && !field.declaringClass.isInstance(target)) return null")
-        appendLine("        return runCatching { field.get(target) }.getOrNull()")
+        if (options.explicitExceptionCatch) {
+            appendLine("        val field = try { f(id) } catch (_: Exception) { return null }")
+            appendLine("        if (!Modifier.isStatic(field.modifiers) && !field.declaringClass.isInstance(target)) return null")
+            appendLine("        return try { field.get(target) } catch (_: Exception) { null }")
+        } else {
+            appendLine("        val field = runCatching { f(id) }.getOrNull() ?: return null")
+            appendLine("        if (!Modifier.isStatic(field.modifiers) && !field.declaringClass.isInstance(target)) return null")
+            appendLine("        return runCatching { field.get(target) }.getOrNull()")
+        }
         appendLine("    }")
         appendLine()
         appendLine("    private fun call(id: String, receiver: Any?, args: Array<out Any?>): Any? = when (val e = m(id)) {")
@@ -64,7 +75,7 @@ object Accessors {
         appendLine("        is Constructor<*> -> try { e.newInstance(*args) } catch (t: java.lang.reflect.InvocationTargetException) { throw t.targetException }")
         appendLine("        else -> error(\"\$id: \$e\")")
         appendLine("    }")
-        val groups = catalog.symbols.groupBy { it.id.substringBefore('.') }
+        val groups = visibleSymbols.groupBy { it.id.substringBefore('.') }
         for ((group, symbols) in groups) {
             appendLine()
             appendLine("    val ${ident(group)}: ${typeName(group)} = ${typeName(group)}()")
@@ -76,7 +87,7 @@ object Accessors {
                 if (i > 0) appendLine()
                 // “class” 做属性名时 getter 是 getClass()，和 Object.getClass 冲突
                 val base = ident(memberName(s.id.substringAfter('.', s.id))).trim('`').let { if (it == "class") "clazz" else it }
-                member(s, unique(base, used))
+                member(s, unique(base, used), options)
             }
             appendLine("    }")
         }
@@ -87,98 +98,137 @@ object Accessors {
     private fun castTo(type: String) = if (type == "Any?") "" else " as $type"
 
     /** [raw] 是不带反引号的基名：自身是关键字时加反引号，派生的名字（xxxOrNull、setXxx）不是关键字。 */
-    private fun StringBuilder.member(s: Symbol, raw: String) {
+    private fun StringBuilder.member(s: Symbol, raw: String, options: Options) {
         val id = s.id
         val name = if (raw in KEYWORDS) "`$raw`" else raw
         when (s) {
             is ClassSymbol -> {
                 appendLine("        /** `$id`：类。 */")
                 appendLine("        val $name: Class<*> get() = c(\"$id\")")
-                appendLine("        val ${raw}OrNull: Class<*>? get() = runCatching { c(\"$id\") }.getOrNull()")
-            }
-            is FieldSymbol -> {
-                val t = s.query.type?.let(::kotlinType) ?: "Any?"
-                val primitive = !t.endsWith("?")
-                val desc = s.query.type?.let(::describe)?.let { "（$it）" } ?: ""
-                appendLine("        /** `$id`：字段$desc。 */")
-                appendLine("        fun $name(target: Any?): $t = read(\"$id\", target)${castTo(t)}")
-                appendLine("        fun ${raw}OrNull(target: Any?): ${if (primitive) "$t?" else t} = readOrNull(\"$id\", target)${castTo(if (primitive) "$t?" else t)}")
-                appendLine("        fun set${raw.replaceFirstChar(Char::uppercaseChar)}(target: Any?, value: $t) = f(\"$id\").set(target, value)")
-            }
-            is MethodSymbol -> {
-                if (s.query.variants.isNotEmpty()) {
-                    multiMethod(s, raw, name)
-                    return
-                }
-                val shape = s.query.shape
-                val ret = shape.returns?.let(::kotlinType) ?: "Any?"
-                val ctor = shape.name == "<init>"
-                val result = if (ctor) "Any" else if (ret == "Unit") "Unit" else ret
-                val params = shape.params
-                val desc = buildString {
-                    append(if (ctor) "构造方法" else "方法")
-                    params?.let { p -> append("（").append(p.joinToString(", ", transform = ::describe)).append("）") }
-                    if (!ctor) shape.returns?.let { append(" → ").append(describe(it)) }
-                }
-                appendLine("        /** `$id`：$desc。${if (ctor) "" else "静态方法 receiver 传 null。"} */")
-                val receiver = if (ctor) "" else "receiver: Any?, "
-                val recv = if (ctor) "null" else "receiver"
-                val cast = if (result == "Unit") "" else castTo(result)
-                if (params != null) {
-                    val decl = params.mapIndexed { i, p -> "a$i: ${kotlinType(p).let { if (it == "Unit") "Any?" else it }}" }.joinToString(", ")
-                    val pass = params.indices.joinToString(", ") { "a$it" }
-                    val sig = (receiver + decl).trimEnd(',', ' ')
-                    if (result == "Unit") {
-                        appendLine("        fun $name($sig) { call(\"$id\", $recv, arrayOf<Any?>($pass)) }")
-                    } else {
-                        appendLine("        fun $name($sig): $result = call(\"$id\", $recv, arrayOf<Any?>($pass))$cast")
-                    }
+                if (options.explicitExceptionCatch) {
+                    appendLine("        val ${raw}OrNull: Class<*>? get() = try { c(\"$id\") } catch (_: Exception) { null }")
                 } else {
-                    val sig = "${receiver}vararg args: Any?"
-                    if (result == "Unit") appendLine("        fun $name($sig) { call(\"$id\", $recv, args) }")
-                    else appendLine("        fun $name($sig): $result = call(\"$id\", $recv, args)$cast")
+                    appendLine("        val ${raw}OrNull: Class<*>? get() = runCatching { c(\"$id\") }.getOrNull()")
                 }
-                appendLine("        val ${raw}Available: Boolean get() = linker.available(ids.getValue(\"$id\"))")
             }
+            is FieldSymbol -> emitFieldAccessor(id, id, s, raw, name, aliasNote = null)
+            is MethodSymbol -> emitMethodAccessor(id, id, s, raw, name, aliasNote = null, options = options)
             is AliasSymbol -> {
                 val target = s.canonicalTarget()
+                val note = "别名 → `${s.target.id}`"
                 when (target) {
                     is ClassSymbol -> {
-                        appendLine("        /** `$id`（别名 → `${s.target.id}`）：类。 */")
+                        appendLine("        /** `$id`（$note）：类。 */")
                         appendLine("        val $name: Class<*> get() = c(\"${target.id}\")")
-                        appendLine("        val ${raw}OrNull: Class<*>? get() = runCatching { c(\"${target.id}\") }.getOrNull()")
+                        if (options.explicitExceptionCatch) {
+                            appendLine("        val ${raw}OrNull: Class<*>? get() = try { c(\"${target.id}\") } catch (_: Exception) { null }")
+                        } else {
+                            appendLine("        val ${raw}OrNull: Class<*>? get() = runCatching { c(\"${target.id}\") }.getOrNull()")
+                        }
                     }
-                    is FieldSymbol -> {
-                        val t = target.query.type?.let(::kotlinType) ?: "Any?"
-                        val primitive = !t.endsWith("?")
-                        appendLine("        /** `$id`（别名 → `${s.target.id}`）：字段。 */")
-                        appendLine("        fun $name(targetObj: Any?): $t = read(\"${target.id}\", targetObj)${castTo(t)}")
-                        appendLine("        fun ${raw}OrNull(targetObj: Any?): ${if (primitive) "$t?" else t} = readOrNull(\"${target.id}\", targetObj)${castTo(if (primitive) "$t?" else t)}")
-                    }
-                    is MethodSymbol -> {
-                        appendLine("        /** `$id`（别名 → `${s.target.id}`）：方法。 */")
-                        appendLine("        fun $name(receiver: Any?, vararg args: Any?): Any? = call(\"${target.id}\", receiver, args)")
-                        appendLine("        val ${raw}Available: Boolean get() = linker.available(ids.getValue(\"$id\"))")
-                    }
+                    is FieldSymbol -> emitFieldAccessor(id, target.id, target, raw, name, aliasNote = note)
+                    is MethodSymbol -> emitMethodAccessor(id, target.id, target, raw, name, aliasNote = note, options = options)
                     else -> appendLine("        // 别名 $id 目标无法展开")
                 }
             }
         }
     }
 
-    private fun StringBuilder.multiMethod(symbol: MethodSymbol, raw: String, name: String) {
-        val id = symbol.id
+    private fun StringBuilder.emitFieldAccessor(
+        displayId: String,
+        targetId: String,
+        target: FieldSymbol,
+        raw: String,
+        name: String,
+        aliasNote: String?,
+    ) {
+        val t = target.query.type?.let(::kotlinType) ?: "Any?"
+        val primitive = !t.endsWith("?")
+        val desc = target.query.type?.let(::describe)?.let { "（$it）" } ?: ""
+        val prefix = if (aliasNote == null) "`$displayId`" else "`$displayId`（$aliasNote）"
+        appendLine("        /** $prefix：字段$desc。 */")
+        appendLine("        fun $name(target: Any?): $t = read(\"$targetId\", target)${castTo(t)}")
+        appendLine("        fun ${raw}OrNull(target: Any?): ${if (primitive) "$t?" else t} = readOrNull(\"$targetId\", target)${castTo(if (primitive) "$t?" else t)}")
+        appendLine("        fun set${raw.replaceFirstChar(Char::uppercaseChar)}(target: Any?, value: $t) = f(\"$targetId\").set(target, value)")
+    }
+
+    private fun StringBuilder.emitMethodAccessor(
+        displayId: String,
+        targetId: String,
+        target: MethodSymbol,
+        raw: String,
+        name: String,
+        aliasNote: String?,
+        options: Options,
+    ) {
+        if (target.query.variants.isNotEmpty()) {
+            multiMethod(displayId, targetId, target, raw, name, aliasNote, options)
+            return
+        }
+        val shape = target.query.shape
+        val ret = shape.returns?.let(::kotlinType) ?: "Any?"
+        val ctor = shape.name == "<init>"
+        val isStatic = !ctor && shape.isStatic == true
+        val omitReceiver = ctor || (options.omitStaticReceiver && isStatic)
+        val result = if (ctor) "Any" else if (ret == "Unit") "Unit" else ret
+        val params = shape.params
+        val desc = buildString {
+            append(
+                when {
+                    ctor -> "构造方法"
+                    options.omitStaticReceiver && isStatic -> "静态方法"
+                    else -> "方法"
+                },
+            )
+            params?.let { p -> append("（").append(p.joinToString(", ", transform = ::describe)).append("）") }
+            if (!ctor) shape.returns?.let { append(" → ").append(describe(it)) }
+        }
+        val prefix = if (aliasNote == null) "`$displayId`" else "`$displayId`（$aliasNote）"
+        val hint = if (omitReceiver) "" else "静态方法 receiver 传 null。"
+        appendLine("        /** $prefix：$desc。$hint */")
+        val receiver = if (omitReceiver) "" else "receiver: Any?, "
+        val recv = if (omitReceiver) "null" else "receiver"
+        val cast = if (result == "Unit") "" else castTo(result)
+        if (params != null) {
+            val decl = params.mapIndexed { i, p -> "a$i: ${kotlinType(p).let { if (it == "Unit") "Any?" else it }}" }.joinToString(", ")
+            val pass = params.indices.joinToString(", ") { "a$it" }
+            val sig = (receiver + decl).trimEnd(',', ' ')
+            if (result == "Unit") {
+                appendLine("        fun $name($sig) { call(\"$targetId\", $recv, arrayOf<Any?>($pass)) }")
+            } else {
+                appendLine("        fun $name($sig): $result = call(\"$targetId\", $recv, arrayOf<Any?>($pass))$cast")
+            }
+        } else {
+            val sig = "${receiver}vararg args: Any?"
+            if (result == "Unit") appendLine("        fun $name($sig) { call(\"$targetId\", $recv, args) }")
+            else appendLine("        fun $name($sig): $result = call(\"$targetId\", $recv, args)$cast")
+        }
+        appendLine("        val ${raw}Available: Boolean get() = linker.available(ids.getValue(\"$displayId\"))")
+    }
+
+    private fun StringBuilder.multiMethod(
+        displayId: String,
+        targetId: String,
+        symbol: MethodSymbol,
+        raw: String,
+        name: String,
+        aliasNote: String?,
+        options: Options,
+    ) {
         val shapes = symbol.query.shapesFor(null, "").map { it.second }
         val ctor = shapes.all { it.name == "<init>" }
-        require(ctor || shapes.none { it.name == "<init>" }) { "$id: cannot generate one accessor for constructors and methods" }
+        require(ctor || shapes.none { it.name == "<init>" }) { "$displayId: cannot generate one accessor for constructors and methods" }
+        val allStatic = !ctor && shapes.all { it.isStatic == true }
+        val omitReceiver = ctor || (options.omitStaticReceiver && allStatic)
         val ret = if (ctor) "Any" else shapes.map { it.returns }.distinct().singleOrNull()?.let(::kotlinType) ?: "Any?"
-        val signature = if (ctor) "vararg args: Any?" else "receiver: Any?, vararg args: Any?"
-        val receiver = if (ctor) "null" else "receiver"
-        val call = "linker.invokeChecked(ids.getValue(\"$id\") as MethodSymbol, $receiver, args)"
-        appendLine("        /** `$id`：多签名。传入当前宿主签名的参数。 */")
+        val signature = if (omitReceiver) "vararg args: Any?" else "receiver: Any?, vararg args: Any?"
+        val receiver = if (omitReceiver) "null" else "receiver"
+        val call = "linker.invokeChecked(ids.getValue(\"$targetId\") as MethodSymbol, $receiver, args)"
+        val prefix = if (aliasNote == null) "`$displayId`" else "`$displayId`（$aliasNote）"
+        appendLine("        /** $prefix：多签名。传入当前宿主签名的参数。 */")
         if (ret == "Unit") appendLine("        fun $name($signature) { $call }")
         else appendLine("        fun $name($signature): $ret = $call${castTo(ret)}")
-        appendLine("        val ${raw}Available: Boolean get() = linker.available(ids.getValue(\"$id\"))")
+        appendLine("        val ${raw}Available: Boolean get() = linker.available(ids.getValue(\"$displayId\"))")
     }
 
     /** 查询里的类型 → Kotlin 类型（写不出来的一律 Any?）。 */
@@ -203,6 +253,10 @@ object Accessors {
         is TypeRef.ParamOf -> "param($" + t.symbol.id + "," + t.index + ")"
         is TypeRef.OwnerOf -> "owner($" + t.symbol.id + ")"
         is TypeRef.FieldTypeOf -> "fieldType($" + t.symbol.id + ")"
+        is TypeRef.OneOf -> "oneOf(" + t.options.joinToString("|", transform = ::describe) + ")"
+        is TypeRef.SubtypeOf -> "subtype(" + describe(t.base) + ")"
+        is TypeRef.OuterOf -> "outer($" + t.symbol.id + ")"
+        is TypeRef.HierarchyOf -> "hierarchy($" + t.symbol.id + ")"
         TypeRef.Any -> "*"
     }
 

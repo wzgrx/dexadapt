@@ -1,36 +1,106 @@
 package io.github.wzgrx.dexadapt
 
+import kotlinx.serialization.Serializable
+
 /**
- * A type in a query: either a fixed JVM name (`java.lang.String`, `int`, `java.util.List`)
- * or another symbol that is resolved first.
+ * 查询中的类型引用：可以是固定 JVM 类型名（`java.lang.String`、`int`、`java.util.List`），
+ * 也可以是先解析的另一个符号、多跳关系推导或抗 R8 复合类型约束。
  */
 sealed interface TypeRef {
     data class Exact(val name: String) : TypeRef
     data class Of(val symbol: ClassSymbol) : TypeRef
-    /** Matches any type; for obfuscated parameters next to a stable one. */
+
+    /** 匹配任意类型；常用于混淆参数与稳定参数混排的方法签名。 */
     data object Any : TypeRef
 
-    /** The direct superclass of another class symbol (for members declared on an obfuscated base). */
+    /** 另一个类符号的直接父类（用于查找声明在混淆基类上的成员）。 */
     data class SuperOf(val symbol: ClassSymbol) : TypeRef
 
-    /** Resolved return type of another method symbol. */
+    /** 另一个方法符号解析出的返回类型。 */
     data class ReturnOf(val symbol: MethodSymbol) : TypeRef
 
-    /** Resolved parameter type at [index] of another method symbol. */
+    /** 另一个方法符号在 [index] 位置解析出的参数类型。 */
     data class ParamOf(val symbol: MethodSymbol, val index: Int) : TypeRef {
         init {
             require(index >= 0) { "ParamOf index must be >= 0: $index" }
         }
     }
 
-    /** Resolved declaring owner class of a method/field symbol (or the class itself for a ClassSymbol). */
+    /** 另一个方法/字段符号解析出的所属类（或类符号自身）。 */
     data class OwnerOf(val symbol: Symbol) : TypeRef
 
-    /** Resolved field type of another field symbol. */
+    /** 另一个字段符号解析出的字段类型。 */
     data class FieldTypeOf(val symbol: FieldSymbol) : TypeRef
+
+    // ---- v0.17.0 抗 R8 / 继承链扩展 ----
+
+    /** 匹配候选类型列表中的任意一个（例如抗 R8 枚举拆箱：`OneOf(listOf(Of(myEnum), type("int")))`）。 */
+    data class OneOf(val options: List<TypeRef>) : TypeRef {
+        init {
+            require(options.isNotEmpty()) { "TypeRef.OneOf options 不能为空" }
+        }
+    }
+
+    /** 匹配 [base] 自身或其任意子类/实现类（抗参数接口化/抽象化漂移）。 */
+    data class SubtypeOf(val base: TypeRef) : TypeRef
+
+    /** 由内部类/协程状态机/Lambda 类符号反推外部宿主类（沿 `$` 嵌套剥离）。 */
+    data class OuterOf(val symbol: ClassSymbol) : TypeRef
+
+    /**
+     * 沿 [symbol] 的完整继承链（本类 + 多层父类）查找成员或匹配祖先类型。
+     * 用作 [MethodQuery.owner] / [FieldQuery.owner] 时自动展开整个继承链。
+     */
+    data class HierarchyOf(val symbol: ClassSymbol) : TypeRef
 }
 
 fun type(name: String): TypeRef = TypeRef.Exact(name)
+
+/** 指令级字段访问方向约束（服务 [InstructionStep] 与 [JointConstraint.UsesField]）。 */
+@Serializable
+enum class FieldAccess {
+    /** 仅读取（iget/sget）。 */
+    READ,
+    /** 仅写入（iput/sput）。 */
+    WRITE,
+    /** 读写均可。 */
+    ANY,
+}
+
+/**
+ * ReVanced / Morphe 级结构化指令过滤器步骤：把操作码、常量、方法调用、字段访问与相对指令距离绑定在同一步。
+ *
+ * [maxGap] 控制与上一步匹配指令之间的最大间距（去除了 nop/payload 后的线性指令索引差）：
+ * - `null`：任意距离（子序列匹配，对应 `MatchAfterAnywhere`）；
+ * - `0`：紧邻下一条指令（`curIndex - prevIndex == 1`，对应 `MatchAfterImmediately`）；
+ * - `N > 0`：中间最多隔 N 条其他指令（`curIndex - prevIndex <= N + 1`，对应 `MatchAfterWithin(N)`）。
+ */
+data class InstructionStep(
+    /** 精确操作码或前缀（例如 `const-string`、`invoke-`、`iget`）。 */
+    val opcode: String? = null,
+    /** const-string 精确匹配的字符串常量。 */
+    val string: String? = null,
+    /** const-string 包含的子串。 */
+    val stringContains: String? = null,
+    /** const* 指令加载的整型/长整型字面量。 */
+    val number: Long? = null,
+    /** 固定调用目标（支持 `owner#name`、`owner#name(p1,p2)`、`owner#name(p1,p2)ret`）。 */
+    val callExact: String? = null,
+    /** 调用已解析的方法符号。 */
+    val callSymbol: MethodSymbol? = null,
+    /** 读写已解析的字段符号。 */
+    val fieldSymbol: FieldSymbol? = null,
+    /** 字段访问方向（需配合 [fieldSymbol] 或独立约束当前指令为字段读/写）。 */
+    val fieldAccess: FieldAccess? = null,
+    /** 与前一步指令之间允许间隔的最大指令条数（null 不限，0 紧邻，N 表示最多隔 N 条）。 */
+    val maxGap: Int? = null,
+) {
+    init {
+        if (maxGap != null) {
+            require(maxGap >= 0) { "InstructionStep.maxGap 不能为负数: $maxGap" }
+        }
+    }
+}
 
 /**
  * 渠道与版本适用范围（多渠道一等建模）：声明符号仅存在于特定渠道或特定版本区间，
@@ -72,21 +142,21 @@ data class ChannelScope(
     }
 }
 
-/** Description of a class by features that survive R8 renaming between builds. */
+/** 用跨版本抗 R8 混淆的特征描述一个类。 */
 data class ClassQuery(
-    /** Unobfuscated name (activities, public SDK classes). */
+    /** 未混淆的固定类名（Activity、公开 SDK 类）。 */
     val name: String? = null,
-    /** Restrict to a package, e.g. `com.xingin.matrix`; matches sub-packages too. */
+    /** 限定包前缀（如 `com.xingin.matrix`），同时匹配子包。 */
     val packagePrefix: String? = null,
     val superclass: TypeRef? = null,
     val interfaces: List<TypeRef> = emptyList(),
-    /** Strings that methods of this class reference (all must appear somewhere in the class). */
+    /** 类内方法引用的全部字符串常量（必须全部出现）。 */
     val strings: List<String> = emptyList(),
-    /** Field types the class declares (each must be present). */
+    /** 类声明的字段类型（每个类型都必须存在）。 */
     val fieldTypes: List<TypeRef> = emptyList(),
-    /** Field names that survive R8 (Gson/serialization models keep them). */
+    /** 未混淆的字段名（Gson/序列化模型保留的字段名）。 */
     val fieldNames: List<String> = emptyList(),
-    /** Methods the class must declare. */
+    /** 类必须声明的方法形状。 */
     val methods: List<MethodShape> = emptyList(),
     val isInterface: Boolean? = null,
     val isAbstract: Boolean? = null,
@@ -109,7 +179,7 @@ data class ClassQuery(
     val declares: List<MethodSymbol> = emptyList(),
     /** dex 里保留的源文件名（`SourceFile` 属性，很多 App 为了崩溃堆栈留着，例如 `FeedbackOverlay.kt`）。 */
     val sourceFile: String? = null,
-    /** 类上的注解，每一项是要出现在某个注解里的文字（注解类型名或它的字符串值）。 */
+    /** 类上的注解，每一项是要出现在某个注解里的文字（注解类型名或它的编码值）。 */
     val annotations: List<String> = emptyList(),
     // ---- v0.15.0 声明式扩展（全部带默认值，零破坏向后兼容） ----
     /** 至少命中其中一个字符串（OR 语义）。 */
@@ -132,9 +202,27 @@ data class ClassQuery(
     val requiredModifiers: Int = 0,
     /** 禁止具备的访问标志位掩码（`flags and forbiddenModifiers == 0`）。 */
     val forbiddenModifiers: Int = 0,
+    // ---- v0.17.0 声明式扩展（全部带默认值，零破坏向后兼容） ----
+    /** 字符串后缀匹配：每个后缀都必须在类的方法字符串中至少匹配一条。 */
+    val stringEndsWith: List<String> = emptyList(),
+    /** 负向排斥：类的方法字符串不得包含这些子串。 */
+    val excludeStringContains: List<String> = emptyList(),
+    /** 类声明的方法总数下限（含）。 */
+    val minMethods: Int? = null,
+    /** 类声明的方法总数上限（含）。 */
+    val maxMethods: Int? = null,
+    /** 类声明的字段总数下限（含）。 */
+    val minFields: Int? = null,
+    /** 类声明的字段总数上限（含）。 */
+    val maxFields: Int? = null,
+    /**
+     * 显式声明目标类可能是 R8 水平合并类（含 `$r8$classId` 分发字段）：
+     * 当多个均声明 `mergedClassHint = true` 的类符号落到同一合并物理类时免除碰撞误杀。
+     */
+    val mergedClassHint: Boolean = false,
 )
 
-/** Shape of a method used inside [ClassQuery.methods] or as the main part of a [MethodQuery]. */
+/** 用于 [ClassQuery.methods] 或 [MethodQuery] 主体的方法形状描述。 */
 data class MethodShape(
     val name: String? = null,
     val params: List<TypeRef>? = null,
@@ -173,6 +261,25 @@ data class MethodShape(
     val forbiddenModifiers: Int = 0,
     /** 精确访问标志位匹配（若非 null，则 `flags == exactModifiers`）。 */
     val exactModifiers: Int? = null,
+    // ---- v0.17.0 声明式扩展 ----
+    /** ReVanced / Morphe 级结构化有序指令步骤（含操作数绑定与距离窗口约束）。 */
+    val instructionSteps: List<InstructionStep> = emptyList(),
+    /** 方法体有效指令条数下限（不含 nop/payload）。 */
+    val minOpcodes: Int? = null,
+    /** 方法体有效指令条数上限（不含 nop/payload）。 */
+    val maxOpcodes: Int? = null,
+    /**
+     * 控制 `BRIDGE | SYNTHETIC` 方法的匹配策略：
+     * - `null`（默认）：保持兼容 `preferReal` 语义（多命中时优先真实方法）；
+     * - `true`：允许直接匹配并保留合成/桥接方法（例如 `$default` 或合成 Lambda 体）；
+     * - `false`：硬排除任何带 `BRIDGE` 或 `SYNTHETIC` 标志的方法。
+     */
+    val includeSynthetic: Boolean? = null,
+    /**
+     * 方法体引用的 Android 资源名称列表（格式 `type/name`，如 `id/feed_ad_tag`、`string/app_name`）。
+     * 解析期通过 [io.github.wzgrx.dexadapt.resolve.SymbolSource.resourceId] 映射为当前构建的资源整型 ID 并核对 `numbers`。
+     */
+    val usesResources: List<String> = emptyList(),
 )
 
 /** 同一个方法符号的备用签名；选择器只在明确匹配当前构建时缩小查询范围。 */
@@ -191,21 +298,21 @@ data class MethodVariant(
 
 data class MethodQuery(
     val owner: TypeRef? = null,
-    /** When [owner] is null, the declaring class is searched in this package. */
+    /** 当 [owner] 为 null 时，在此包前缀下搜索所属类。 */
     val packagePrefix: String? = null,
     val shape: MethodShape = MethodShape(),
-    /** Methods this method calls (each must be invoked somewhere in its body). */
+    /** 方法体必须调用的方法符号列表（支持 R8 member rebinding）。 */
     val calls: List<MethodSymbol> = emptyList(),
     /**
-     * Fixed methods this method calls:
-     * - `owner#name` (matches any overload on `owner` or its subclass via R8 member rebinding);
-     * - `owner#name(p1,p2)ret` (exact parameter types + return type descriptor validation);
-     * - `owner#name(p1,p2)` (exact parameter types, any return type).
+     * 方法体必须调用的固定方法：
+     * - `owner#name`（匹配 `owner` 或其子类重绑定的任意重载）；
+     * - `owner#name(p1,p2)ret`（精确参数类型与返回类型校验）；
+     * - `owner#name(p1,p2)`（精确参数类型，返回类型不限）。
      */
     val callsExact: List<String> = emptyList(),
-    /** Fields this method reads or writes. */
+    /** 方法体读取或写入的字段符号。 */
     val usesFields: List<FieldSymbol> = emptyList(),
-    /** When true the method touches no field besides [usesFields] (e.g. a plain getter, not `toString`). */
+    /** 为 true 时，方法体不得读写 [usesFields] 之外的任何其他字段（如纯 getter）。 */
     val onlyTheseFields: Boolean = false,
     /** 排除这些方法（形状相同的兄弟方法里，其它几个已经能靠别的特征唯一找到时用）。 */
     val excludes: List<MethodSymbol> = emptyList(),
@@ -216,7 +323,7 @@ data class MethodQuery(
     val calledBy: List<MethodSymbol> = emptyList(),
     val variants: List<MethodVariant> = emptyList(),
     // ---- v0.15.0 声明式扩展 ----
-    /** 负向排斥：方法不得调用这些已解析的方法符号。 */
+    /** 负向排斥：方法不得调用这些已解析的方法符号（对称支持 R8 member rebinding）。 */
     val excludeCalls: List<MethodSymbol> = emptyList(),
     /** 负向排斥：方法不得调用这些固定方法（支持 `owner#name` 与 `owner#name(p1,p2)ret`）。 */
     val excludeCallsExact: List<String> = emptyList(),
@@ -260,9 +367,18 @@ data class FieldQuery(
     val requiredModifiers: Int = 0,
     /** 禁止具备的访问标志位掩码。 */
     val forbiddenModifiers: Int = 0,
+    // ---- v0.17.0 声明式扩展 ----
+    /** 必须被这些方法读取（iget/sget）。 */
+    val readIn: List<MethodSymbol> = emptyList(),
+    /** 必须被这些方法写入（iput/sput）。 */
+    val writeIn: List<MethodSymbol> = emptyList(),
+    /** 字段上的注解，每一项是要出现在某个注解里的文字（例如 `@SerializedName`、Protobuf 字段标签）。 */
+    val annotations: List<String> = emptyList(),
+    /** 静态常量字段的初始编码值字符串表示（如 `const val` 的字符串/整数/布尔值）。 */
+    val constantValue: String? = null,
 )
 
-/** A per-build override found by hand. The finder still checks that it exists. */
+/** 按构建手工钉死的覆盖位置，解析器仍会核验它存在且符合查询条件。 */
 sealed interface Pin {
     data class Class(val name: String) : Pin
     data class Method(val owner: String, val name: String, val params: List<String>) : Pin
@@ -270,7 +386,21 @@ sealed interface Pin {
 }
 
 /**
- * 一个 Hook 点。[id] 在整个目录里唯一（习惯写成 `组.名字`）。
+ * 耦合原子符号组：组内所有非缺席成员必须全部解析成功；一旦任意成员失败或触发碰撞阻断，
+ * 整组原子回滚为缺失，绝不让半组符号残留在 [SymbolTable.entries] 中生效。
+ */
+data class CoupledGroup(
+    val name: String,
+    val symbolIds: List<String>,
+) {
+    init {
+        require(name.isNotBlank()) { "CoupledGroup.name 不能为空" }
+        require(symbolIds.isNotEmpty()) { "CoupledGroup($name) 至少需要一个成员" }
+    }
+}
+
+/**
+ * 一个单目标 Hook 点。[id] 在整个目录里唯一（习惯写成 `组.名字`）。
  *
  * 构建标识（[pins]、[absentIn] 的键）由使用方自己定，例如 `CN_9500803`；只对已知构建生效，
  * 新版本本机适配时不看它们。跨渠道与版本范围用 [channelScope] 声明。
@@ -279,14 +409,21 @@ sealed class Symbol(val id: String) {
     /** 确认没有这个符号的构建（该版本没有这个功能）。 */
     var absentIn: Set<String> = emptySet()
         internal set
+
     /** 某个已知构建里手工钉死的位置（解析器仍会核对它符合查询）。 */
     var pins: Map<String, Pin> = emptyMap()
         internal set
+
     /** 渠道与版本适用范围矩阵（默认全渠道、全版本适用）。 */
     var channelScope: ChannelScope = ChannelScope()
         internal set
+
     /** 显式允许与之命中同一目标的符号 id（否则触发全局碰撞阻断）。推荐优先使用 [AliasSymbol]。 */
     var allowCollisionWith: Set<String> = emptySet()
+        internal set
+
+    /** 是否为内部锚点符号：解析期用于支撑下游依赖求解，完成后自动裁剪不落入 [SymbolTable.entries] 与缺失统计。 */
+    var internal: Boolean = false
         internal set
 
     override fun toString() = id
@@ -313,6 +450,50 @@ class AliasSymbol(id: String, val target: Symbol) : Symbol(id) {
     }
 }
 
+/**
+ * 多命中符号基类（与单目标 `sealed class Symbol` 解耦，避免破坏下游对 `Symbol` 与 `Resolved` 的穷举分支）：
+ * 承接反检测点、多重载 Hook 等“合法命中 1..N 个目标”的场景，结果存入 [SymbolTable.multiEntries]。
+ */
+sealed class MultiSymbol(
+    val id: String,
+    val minMatches: Int = 1,
+    val maxMatches: Int = Int.MAX_VALUE,
+) {
+    init {
+        require(id.isNotBlank()) { "MultiSymbol.id 不能为空" }
+        require(minMatches >= 0) { "MultiSymbol($id).minMatches 不能为负: $minMatches" }
+        require(maxMatches >= 1 && maxMatches >= minMatches) {
+            "MultiSymbol($id).maxMatches ($maxMatches) 必须 >= max(1, minMatches=$minMatches)"
+        }
+    }
+
+    /** 确认没有这个多命中符号的构建。 */
+    var absentIn: Set<String> = emptySet()
+        internal set
+
+    /** 渠道与版本适用范围矩阵。 */
+    var channelScope: ChannelScope = ChannelScope()
+        internal set
+
+    override fun toString() = id
+}
+
+/** 多命中类符号（命中数需落在 `[minMatches, maxMatches]` 区间内）。 */
+class MultiClassSymbol(
+    id: String,
+    val query: ClassQuery,
+    minMatches: Int = 1,
+    maxMatches: Int = Int.MAX_VALUE,
+) : MultiSymbol(id, minMatches, maxMatches)
+
+/** 多命中方法符号（命中数需落在 `[minMatches, maxMatches]` 区间内）。 */
+class MultiMethodSymbol(
+    id: String,
+    val query: MethodQuery,
+    minMatches: Int = 1,
+    maxMatches: Int = Int.MAX_VALUE,
+) : MultiSymbol(id, minMatches, maxMatches)
+
 fun <S : Symbol> S.pin(build: String, pin: Pin): S = apply { pins = pins + (build to pin) }
 fun <S : Symbol> S.absentIn(vararg builds: String): S = apply { absentIn = absentIn + builds }
 fun <S : Symbol> S.channels(vararg channels: String): S = apply {
@@ -326,3 +507,16 @@ fun <S : Symbol> S.versionRange(min: Long? = null, max: Long? = null): S = apply
 }
 fun <S : Symbol> S.channelScope(scope: ChannelScope): S = apply { channelScope = scope }
 fun <S : Symbol> S.allowCollisionWith(vararg ids: String): S = apply { allowCollisionWith = allowCollisionWith + ids }
+fun <S : Symbol> S.internal(value: Boolean = true): S = apply { internal = value }
+
+fun <S : MultiSymbol> S.absentIn(vararg builds: String): S = apply { absentIn = absentIn + builds }
+fun <S : MultiSymbol> S.channels(vararg channels: String): S = apply {
+    channelScope = channelScope.copy(channels = channelScope.channels + channels)
+}
+fun <S : MultiSymbol> S.absentInChannels(vararg channels: String): S = apply {
+    channelScope = channelScope.copy(absentInChannels = channelScope.absentInChannels + channels)
+}
+fun <S : MultiSymbol> S.versionRange(min: Long? = null, max: Long? = null): S = apply {
+    channelScope = channelScope.copy(minVersionCode = min ?: channelScope.minVersionCode, maxVersionCode = max ?: channelScope.maxVersionCode)
+}
+fun <S : MultiSymbol> S.channelScope(scope: ChannelScope): S = apply { channelScope = scope }

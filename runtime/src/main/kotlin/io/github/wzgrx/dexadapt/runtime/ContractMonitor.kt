@@ -45,7 +45,11 @@ class ContractMonitor(
     private val progress = ConcurrentHashMap<String, Progress>()
 
     init {
-        val saved = runCatching { store?.load(this.tableKey) }.getOrNull().orEmpty()
+        val saved = try {
+            store?.load(this.tableKey).orEmpty()
+        } catch (_: Exception) {
+            emptyMap()
+        }
         for ((id, v) in saved) {
             if (id !in contracts) continue
             val p = Progress()
@@ -74,7 +78,13 @@ class ContractMonitor(
         val c = contracts[id] ?: return Verdict.PASSED
         val p = progress.getOrPut(id) { Progress() }
         if (p.verdict != Verdict.OBSERVING) return p.verdict
-        val problem = runCatching { check(c, receiver, args, result, onMainThread) }.getOrElse { "检查出错：${it.message}" }
+        val problem = try {
+            check(c, receiver, args, result, onMainThread)
+        } catch (e: Exception) {
+            "检查出错：${e.message}"
+        } catch (e: LinkageError) {
+            "检查出错：${e.message}"
+        }
         synchronized(p) {
             if (p.verdict != Verdict.OBSERVING) return p.verdict
             if (problem != null) {
@@ -115,7 +125,15 @@ class ContractMonitor(
     private fun fails(rule: ValueRule, v: Any?): String? = when (rule) {
         ValueRule.NotNull -> if (v == null) "是 null" else null
         is ValueRule.InstanceOf -> {
-            val cls = classCache.getOrPut(rule.of) { runCatching { classOf(rule.of) ?: error("找不到类 ${rule.of}") } }.getOrThrow()
+            val cls = classCache.getOrPut(rule.of) {
+                try {
+                    Result.success(classOf(rule.of) ?: error("找不到类 ${rule.of}"))
+                } catch (e: Exception) {
+                    Result.failure(e)
+                } catch (e: LinkageError) {
+                    Result.failure(e)
+                }
+            }.getOrThrow()
             when {
                 v == null -> "是 null，应该是 ${rule.of}"
                 !cls.isInstance(v) -> "是 ${v.javaClass.name}，应该是 ${rule.of}"

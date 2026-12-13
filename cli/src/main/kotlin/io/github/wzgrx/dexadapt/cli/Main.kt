@@ -1,19 +1,26 @@
 package io.github.wzgrx.dexadapt.cli
 
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.isStagedPartial
 import io.github.wzgrx.dexadapt.apk.ApkInfo
 import io.github.wzgrx.dexadapt.apk.ApkInspector
 import io.github.wzgrx.dexadapt.apk.ApkSet
+import io.github.wzgrx.dexadapt.io.AtomicFiles
 import io.github.wzgrx.dexadapt.matrix.Build
 import io.github.wzgrx.dexadapt.matrix.Matrix
+import io.github.wzgrx.dexadapt.resolve.Confidence
 import io.github.wzgrx.dexadapt.resolve.MarginReport
+import io.github.wzgrx.dexadapt.resolve.ResolutionFunnel
 import io.github.wzgrx.dexadapt.resolve.SymbolMargin
 import io.github.wzgrx.dexadapt.resolve.SymbolResolver
 import io.github.wzgrx.dexadapt.resolve.forBuild
 import io.github.wzgrx.dexadapt.resolve.margins
 import io.github.wzgrx.dexadapt.spec.Spec
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.CancellationException
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.system.exitProcess
 
@@ -22,14 +29,23 @@ private const val USAGE = """dexadapt <命令> [参数]
   inspect <安装包> [--json]
       安装包档案：版本、签名（是否被重签）、清单、dex、原生库。安装包可以是 .apk、拆分包目录、.apks / .xapk。
 
-  resolve --spec <spec.yaml> --apk <安装包> [--build <构建标识>] [--engine dexlib|dexkit] [--out <table.json>]
-      按 spec 解析一个安装包，得到符号表。给了 --build 时用这个构建的钉子和“没有”的标注。
+  resolve --spec <spec.yaml> --apk <安装包> [--build <构建标识>] [--channel <渠道>] [--engine dexlib|dexkit] [--out <table.json>]
+      按 spec 解析一个安装包，得到符号表。给了 --build / --channel 时用对应构建的钉子、渠道矩阵和“没有”的标注。
 
-  probe --spec <spec.yaml> --apk <安装包> [--baseline <旧spec>] [--build <构建标识>]
+  diagnose --spec <spec.yaml> --apk <安装包> [--id <符号> ...] [--build <构建标识>] [--channel <渠道>] [--engine dexlib|dexkit] [--json]
+      单符号过滤漏斗直查：输出指定符号（默认全部未命中/歧义符号）的逐谓词收敛轨迹、瓶颈谓词、近邻候选与歧义差分。
+
+  native-inspect <安装包或.so> [--lib <lib名>] [--abi <abi>] [--pattern <名=AOB> ...] [--xref <字符串> ...] [--json]
+      原生层深度探查：流式解析 ELF 架构/节头/Build-ID/PLT 重定位/C++ Demangle、Flutter 引擎版本、AOB 掩码偏移与 ARM64 字符串交叉引用。
+
+  align-dex <输入.dex> [--out <输出.dex>] [--no-checksum] [--json]
+      运行态内存 Dump DEX 4 字节尾对齐与头部 file_size / SHA-1 / Adler-32 校验和修复工具。
+
+  probe --spec <spec.yaml> --apk <安装包> [--baseline <旧spec>] [--build <构建标识>] [--channel <渠道>]
       [--id <符号> ...] [--engine dexlib|dexkit] [--json] [--out <报告文件>]
       只解析；指定 --id 时也检查下游依赖。对照旧 spec，退化或目标变化返回 3。
-  audit --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--critical <前缀> ...] [--min-coverage <百分比>] [--allow-collisions] [--engine dexlib|dexkit] [--json] [--out <目录>]
-      离线多版本回归预检：四态守恒、碰撞统计、命中率、关键域 100% 门禁、缺失过滤漏斗与 Flutter AOT 快照指纹，输出 audit-report.json / audit-report.md；未通过返回 3。
+  audit --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--critical <前缀> ...] [--min-coverage <百分比>] [--max-shape-only <个数>] [--baseline <旧audit.json>] [--max-drift-pct <百分比>] [--parity] [--allow-collisions] [--engine dexlib|dexkit] [--json] [--out <目录>]
+      离线多版本回归预检：四态守恒、碰撞统计、命中率、关键域 100% 门禁、单点脆弱度/漂移/双引擎门禁、缺失过滤漏斗与 Flutter AOT 快照指纹，输出 audit-report.json / audit-report.md；未通过返回 3。
 
   matrix --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--parity] [--parity-known-only] [--incremental] [--out <目录>]
       多个版本一起解析：每个版本的符号表、余量（单点依赖）、版本矩阵（漂移）；--parity 再用 DexKit 解析一遍、
@@ -61,7 +77,7 @@ private const val USAGE = """dexadapt <命令> [参数]
   libs-db --out <指纹库.json.gz> [--lib <group:artifact=显示名> ...] [--add-to <已有指纹库>]
       从 Maven 仓库下载开源库的各个版本，建指纹库。不给 --lib 时收录内置的常用库列表。
 
-  lint --spec <spec.yaml> [--apk <安装包> ...]
+  lint --spec <spec.yaml> [--apk <安装包> ...] [--build <构建标识>] [--channel <渠道>]
       检查 spec 的写法：引用、成环、只靠形状、按混淆名找、手机上要全量扫描的查询、重复的查询；给了安装包再查
       两个符号命中同一个成员、契约对不上、解析不到。有错误时退出码 3。
 
@@ -97,7 +113,13 @@ private const val USAGE = """dexadapt <命令> [参数]
       符号表导出成扁平的名字表（id → 位置），给按名字表工作的模块用。"""
 
 fun main(args: Array<String>) {
-    val code = runCatching { run(args.toList()) }.getOrElse { e ->
+    val code = try {
+        run(args.toList())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (e: Throwable) {
         System.err.println("错误：" + (e.message ?: e.toString()))
         if (System.getenv("DEXADAPT_DEBUG") != null) e.printStackTrace()
         2
@@ -112,6 +134,9 @@ fun run(args: List<String>): Int {
     return when (cmd) {
         "inspect" -> inspect(opts)
         "resolve" -> resolve(opts)
+        "diagnose" -> diagnose(opts)
+        "native-inspect" -> NativeInspect.run(opts)
+        "align-dex" -> alignDex(opts)
         "probe" -> probe(opts)
         "audit" -> audit(opts)
         "matrix" -> matrix(opts)
@@ -165,7 +190,7 @@ class Opts(args: List<String>) {
     fun flag(key: String): Boolean = key in flags
 
     private companion object {
-        val BOOLEAN = setOf("json", "parity", "incremental", "verify-repairs", "parity-known-only", "allow-collisions")
+        val BOOLEAN = setOf("json", "parity", "incremental", "verify-repairs", "parity-known-only", "allow-collisions", "no-checksum")
     }
 }
 
@@ -186,15 +211,87 @@ private fun inspect(opts: Opts): Int {
 
 private fun resolve(opts: Opts): Int {
     val spec = Spec.read(File(opts.need("spec")))
+    val build = opts.get("build")
+    val channel = opts.get("channel")
     Engines.open(File(opts.need("apk")), engine(opts)).use { o ->
         val started = System.currentTimeMillis()
-        val table = SymbolResolver.forBuild(o.source, o.info.versionCode, opts.get("build")).table(spec.catalog.symbols).copy(packageName=o.info.packageName)
+        val table = SymbolResolver.forBuild(o.source, o.info.versionCode, build, channel)
+            .table(spec.catalog)
+            .copy(packageName = o.info.packageName)
         val seconds = (System.currentTimeMillis() - started) / 1000.0
-        opts.get("out")?.let { File(it).apply { parentFile?.mkdirs() }.writeText(table.toJson() + "\n") }
+        opts.get("out")?.let { AtomicFiles.writeText(File(it), table.toJson() + "\n") }
         println("${o.info.label}: ${table.entries.size} 个找到，${table.missing.size} 个缺失（${"%.1f".format(seconds)} 秒）")
         table.missing.forEach { (id, why) -> println("  缺失 $id：$why") }
         return if (table.missing.isEmpty()) 0 else 3
     }
+}
+
+@Serializable
+internal data class DiagnoseEntry(
+    val symbolId: String,
+    val resolved: String? = null,
+    val missingReason: String? = null,
+    val funnel: ResolutionFunnel,
+)
+
+private fun diagnose(opts: Opts): Int {
+    val spec = Spec.read(File(opts.need("spec")))
+    val build = opts.get("build")
+    val channel = opts.get("channel")
+    val wantedIds = opts.all("id")
+    val byId = spec.catalog.symbols.associateBy { it.id }
+    val unknown = wantedIds.filter { it !in byId }
+    require(unknown.isEmpty()) { "未知符号：${unknown.joinToString()}" }
+    Engines.open(File(opts.need("apk")), engine(opts)).use { o ->
+        val resolver = SymbolResolver.forBuild(o.source, o.info.versionCode, build, channel)
+        val table = resolver.table(spec.catalog)
+        val diagSnap = resolver.diagnosticsSnapshot()
+        val targets = if (wantedIds.isNotEmpty()) wantedIds else table.missing.keys.sorted()
+        val entries = targets.map { id ->
+            val resolved = table.entries[id]?.let { io.github.wzgrx.dexadapt.synth.Repair.text(it) }
+            val reason = table.missing[id]
+            val funnel = diagSnap[id] ?: table.diagnostics[id] ?: ResolutionFunnel(
+                symbolId = id,
+                status = when {
+                    resolved != null -> "resolved"
+                    id in table.absent -> "absent"
+                    else -> "no_match"
+                },
+                confidence = if (resolved != null) Confidence.ANCHORED else Confidence.UNRESOLVED,
+                summary = resolved ?: reason ?: if (id in table.absent) SymbolResolver.ABSENT else "",
+            )
+            DiagnoseEntry(id, resolved, reason, funnel)
+        }
+        if (opts.flag("json")) {
+            println(json.encodeToString(ListSerializer(DiagnoseEntry.serializer()), entries))
+        } else {
+            println("${o.info.label} 诊断结果（${entries.size} 项）：")
+            for (e in entries) {
+                println("  [${e.funnel.status}] ${e.symbolId}: ${e.resolved ?: e.funnel.compactSummary().ifEmpty { e.missingReason.orEmpty() }}")
+                e.funnel.bottleneckStage?.let { println("    瓶颈谓词：$it") }
+                e.funnel.nearMisses.take(3).forEach { nm ->
+                    println("    近邻：${nm.candidate}（失败：${nm.failedPredicates.joinToString()}）")
+                }
+                e.funnel.ambiguityDiffs.take(4).forEach { ad ->
+                    println("    歧义：${ad.candidate}（区分特征：${ad.distinguishingFeatures.joinToString()}）")
+                }
+            }
+        }
+        return if (entries.any { it.funnel.status != "resolved" && it.funnel.status != "absent" }) 3 else 0
+    }
+}
+
+private fun alignDex(opts: Opts): Int {
+    val input = File(opts.positional.firstOrNull() ?: opts.need("in"))
+    val output = opts.get("out")?.let(::File) ?: input
+    val recompute = !opts.flag("no-checksum")
+    val result = DexDumpAlign.alignFile(input, output, recomputeChecksums = recompute)
+    if (opts.flag("json")) {
+        println(json.encodeToString(DexDumpAlign.AlignResult.serializer(), result))
+    } else {
+        println("DEX(${result.dexVersion}) 对齐完成：${result.originalSize} → ${result.alignedSize} 字节（补零 ${result.paddedBytes}，裁剪 ${result.trimmedBytes}，校验和更新=${result.checksumUpdated}）→ ${output.path}")
+    }
+    return 0
 }
 
 private fun matrix(opts: Opts): Int = runMatrix(opts).code
@@ -226,12 +323,18 @@ private fun runMatrix(opts: Opts): MatrixRun {
         val key = IncrementalMargins.key(engineIdentity, build.packageName, build.id, identity)
         val previous = if (opts.flag("incremental")) IncrementalMargins.read(cache, key) else null
         val previousTable = previous?.let {
-            runCatching { SymbolTable.fromJson(it.table) }.getOrNull()?.takeIf { t ->
+            try {
+                SymbolTable.fromJson(it.table)
+            } catch (_: Exception) {
+                null
+            }?.takeIf { t ->
                 t.dexSha256 == identity && t.versionCode == build.versionCode && t.packageName == build.packageName &&
-                    t.missing.isEmpty() && !t.partial && (t.entries.keys + t.absent) == it.fingerprints.keys
+                    t.missing.isEmpty() && !t.isStagedPartial && (t.entries.keys + t.absent) == it.fingerprints.keys
             }
         }
-        val absent = spec.catalog.symbols.filter { build.id in it.absentIn }.mapTo(HashSet()) { it.id }
+        val absent = spec.catalog.symbols
+            .filter { SymbolResolver.isAbsentInBuild(it, build.id, build.channel, build.versionCode) }
+            .mapTo(HashSet()) { it.id }
         val cached = previousTable?.takeIf {
             previous.spec == specIdentity && previous.fingerprints == fingerprints &&
                 previous.rows.mapValues { (_, row) -> row.fingerprint } == fingerprints && it.absent.toSet() == absent
@@ -254,7 +357,7 @@ private fun runMatrix(opts: Opts): MatrixRun {
             val indexed = System.nanoTime()
             indexMs = (indexed - identified) / 1_000_000
             require(o.codeIdentity == identity) { "索引的完整 DEX 身份不一致" }
-            val resolver = SymbolResolver.forBuild(o.source, o.info.versionCode, build.id)
+            val resolver = SymbolResolver.forBuild(o.source, o.info.versionCode, build.id, build.channel)
             val t = resolver.tableWithVerifiedEntries(spec.catalog.symbols, verified, onProgress = { done, total ->
                 if (done % 100 == 0 || done == total) println("  ${build.id} 解析 $done/$total")
             }).copy(packageName = build.packageName)
@@ -295,7 +398,7 @@ private fun runMatrix(opts: Opts): MatrixRun {
         File(out,tablePath).apply { parentFile.mkdirs() }.writeText(table.toJson()+"\n")
         if(opts.flag("parity")) {
             Engines.open(input, Engine.DEXKIT).use { o ->
-                val kit = SymbolResolver.forBuild(o.source, o.info.versionCode, build.id).table(spec.catalog.symbols)
+                val kit = SymbolResolver.forBuild(o.source, o.info.versionCode, build.id, build.channel).table(spec.catalog.symbols)
                 val different = (table.entries.keys + kit.entries.keys + table.missing.keys + kit.missing.keys +
                     table.absent + kit.absent).filter {
                     table.entries[it] != kit.entries[it] || (it in table.missing) != (it in kit.missing) ||
@@ -330,7 +433,12 @@ private fun runMatrix(opts: Opts): MatrixRun {
             java.nio.file.Files.move(legacy.toPath(),backup.toPath())
         }
     }
-    File(out,"margin.json").writeText(MarginReport.of(spec.catalog.fingerprint(),uniqueCodes.mapValues { (_, v) -> margins.getValue(v.single()) }).toJson()+"\n")
+    val marginReport = if (uniqueCodes.size == tables.size) {
+        MarginReport.of(spec.catalog.fingerprint(), uniqueCodes.mapValues { (_, v) -> margins.getValue(v.single()) })
+    } else {
+        MarginReport.ofBuilds(spec.catalog.fingerprint(), margins)
+    }
+    File(out, "margin.json").writeText(marginReport.toJson() + "\n")
     val byBuild = margins.entries.associate { (b, rows) ->
         val key = MatrixCache.hash(b.packageName+"|"+b.id+"|"+b.codeIdentity)
         key to rows.map { row -> MatrixCache.Margin(row.id,row.drops.map { MatrixCache.Drop(it.constraint,it.count) }) }
@@ -369,8 +477,16 @@ private fun runDiff(opts: Opts): io.github.wzgrx.dexadapt.diff.DiffReport {
             } ?: io.github.wzgrx.dexadapt.diff.Delta()
             val report = io.github.wzgrx.dexadapt.diff.DiffReport(
                 io.github.wzgrx.dexadapt.diff.PackageDiff.of(a.info, b.info), io.github.wzgrx.dexadapt.diff.CodeDiff.of(ia, ib, mapping), symbols, libraries,
-                nativeSymbols = runCatching { io.github.wzgrx.dexadapt.diff.NativeDiff.of(ApkSet.open(oldPath).files, ApkSet.open(newPath).files) }
-                    .onFailure { System.err.println("原生库比较失败：${it.message}") }.getOrDefault(io.github.wzgrx.dexadapt.diff.Delta()),
+                nativeSymbols = try {
+                    io.github.wzgrx.dexadapt.diff.NativeDiff.of(ApkSet.open(oldPath).files, ApkSet.open(newPath).files)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: VirtualMachineError) {
+                    throw e
+                } catch (e: Exception) {
+                    System.err.println("原生库比较失败：${e.message}")
+                    io.github.wzgrx.dexadapt.diff.Delta()
+                },
             )
             File(out, "report.md").writeText(report.markdown())
             File(out, "report.html").writeText(report.html())
@@ -450,7 +566,15 @@ private fun decompile(opts: Opts): Int {
         val chosen = picked.take(limit)
         System.err.println("加载 ${(System.currentTimeMillis() - started) / 1000} 秒，反编译 ${chosen.size} 个类…")
         for (c in chosen) {
-            val code = runCatching { c.code }.getOrElse { "// 反编译失败：${it.message}" }
+            val code = try {
+                c.code
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: Exception) {
+                "// 反编译失败：${e.message}"
+            }
             if (out == null) {
                 println("// ===== ${c.rawName} =====")
                 println(code)
@@ -465,10 +589,16 @@ private fun decompile(opts: Opts): Int {
 
 private fun lint(opts: Opts): Int {
     val spec = Spec.read(File(opts.need("spec")))
+    val build = opts.get("build")
+    val channelArgs = opts.all("channel")
+    val explicitChannelMap = channelArgs.filter { '=' in it }.associate { it.substringBeforeLast('=') to it.substringAfterLast('=') }
+    val globalChannel = channelArgs.lastOrNull { '=' !in it }
     val issues = ArrayList(io.github.wzgrx.dexadapt.spec.SpecLint.check(spec.catalog))
     for (apk in opts.all("apk")) {
-        Engines.open(File(apk), Engine.DEXLIB).use { o ->
-            val table = SymbolResolver(o.source, o.info.versionCode).table(spec.catalog.symbols)
+        val apkFile = File(apk)
+        val ch = explicitChannelMap[apkFile.path] ?: explicitChannelMap[apkFile.absolutePath] ?: globalChannel
+        Engines.open(apkFile, Engine.DEXLIB).use { o ->
+            val table = SymbolResolver.forBuild(o.source, o.info.versionCode, build, ch).table(spec.catalog)
             issues += io.github.wzgrx.dexadapt.spec.SpecLint.check(spec.catalog, table, o.info.label)
         }
     }
@@ -601,8 +731,8 @@ private fun runRepair(opts:Opts):RepairRun {
         // 旧/新版索引已离开作用域；逐包验证，不同时把十一份大型索引留在堆里。
         Engines.open(path,Engine.DEXLIB).use { o->
             val build=Engines.build(path,o.info,channels)
-            val before=SymbolResolver.forBuild(o.source,o.info.versionCode,build.id).table(original.catalog.symbols)
-            val after=SymbolResolver.forBuild(o.source,o.info.versionCode,build.id).table(result.candidate.catalog.symbols)
+            val before=SymbolResolver.forBuild(o.source,o.info.versionCode,build.id,build.channel).table(original.catalog)
+            val after=SymbolResolver.forBuild(o.source,o.info.versionCode,build.id,build.channel).table(result.candidate.catalog)
             val changed=before.entries.keys.filter { before.entries[it]!=after.entries[it] }
             if(before.missing.isNotEmpty() || after.missing.isNotEmpty() || changed.isNotEmpty()) {
                 val detail="额外回归 ${build.id} 未通过：旧缺失${before.missing.size}，新缺失${after.missing.size}，原目标改变${changed.size}"
@@ -639,7 +769,13 @@ private fun runPairRepair(opts: Opts): RepairRun {
                     val repair=io.github.wzgrx.dexadapt.synth.Repair(a.source,b.source,a.info.versionCode,b.info.versionCode,
                         opts.get("old-build"),opts.get("new-build"),samples,candidate.catalog)
                     val guessText=diff.rows.firstOrNull { it.id==symbol.id }?.guess
-                    val guess=guessText?.takeIf { '?' !in it }?.let { runCatching { target(it,b.source) }.getOrNull() }
+                    val guess = guessText?.takeIf { '?' !in it }?.let { g ->
+                        try {
+                            target(g, b.source)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
                     val fix=repair.repair(symbol,guess);fixes+=fix
                     text.appendLine("## ${symbol.id}\n诊断：${fix.diagnosis}\n处理：${fix.action}"+(fix.newLocation?.let { "\n新位置：$it" }?:""))
                     fix.candidate?.let { replacement->candidate=candidate.withSymbols(fix.extra+replacement);fixed++ }

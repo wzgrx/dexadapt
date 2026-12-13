@@ -1,11 +1,13 @@
 package io.github.wzgrx.dexadapt.libs
 
+import io.github.wzgrx.dexadapt.io.AtomicFiles
 import java.io.File
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.CancellationException
 
 /**
  * 从 Maven 仓库取开源库的官方构件（建指纹库用）。只发构件坐标，不带任何 App 或用户的信息；下载的文件缓存在 [cache]。
@@ -31,11 +33,8 @@ class Maven(
         listOf("jar", "aar").map { File(dir, "$artifact-$version.$it") }.firstOrNull { it.isFile }?.let { return it }
         for (ext in listOf("jar", "aar")) for (repo in repos) {
             val bytes = get("$repo/${group.replace('.', '/')}/$artifact/$version/$artifact-$version.$ext") ?: continue
-            dir.mkdirs()
             val f = File(dir, "$artifact-$version.$ext")
-            val tmp = File(dir, f.name + ".part")
-            tmp.writeBytes(bytes)
-            tmp.renameTo(f)
+            AtomicFiles.writeBytes(f, bytes)
             return f
         }
         error("$group:$artifact:$version 没有 jar 或 aar")
@@ -43,7 +42,15 @@ class Maven(
 
     private fun get(url: String): ByteArray? {
         val req = HttpRequest.newBuilder(URI(url)).timeout(Duration.ofMinutes(2)).GET().build()
-        val res = runCatching { http.send(req, HttpResponse.BodyHandlers.ofByteArray()) }.getOrNull() ?: return null
+        val res = try {
+            http.send(req, HttpResponse.BodyHandlers.ofByteArray())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
         return res.body().takeIf { res.statusCode() == 200 }
     }
 

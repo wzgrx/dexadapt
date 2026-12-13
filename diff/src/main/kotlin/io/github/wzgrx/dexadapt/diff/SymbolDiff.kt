@@ -4,6 +4,7 @@ import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.dexlib.DexIndex
 import io.github.wzgrx.dexadapt.resolve.AccessFlag
+import io.github.wzgrx.dexadapt.resolve.ClassView
 import io.github.wzgrx.dexadapt.resolve.MethodView
 import kotlinx.serialization.Serializable
 
@@ -59,10 +60,21 @@ data class SymbolDiff(val rows: List<Row>) {
                     a != null && b != null -> {
                         val ma = (a as? Resolved.Method)?.let { method(oldIndex, it) }
                         val mb = (b as? Resolved.Method)?.let { method(newIndex, it) }
+                        val ownerNew = when (b) {
+                            is Resolved.Method -> newIndex?.classes?.get(b.owner)
+                            is Resolved.Class -> newIndex?.classes?.get(b.name)
+                            is Resolved.Field -> newIndex?.classes?.get(b.owner)
+                        }
+                        val risk = when {
+                            mb != null -> HookRisk.of(mb, callers[text(b)] ?: 0, ownerNew)
+                            b is Resolved.Class && HookRisk.isR8MergedClass(ownerNew) ->
+                                "目标类为 R8 水平合并类（含 \$r8\$classId），该物理类承载多个原逻辑类，Hook 时需按 \$r8\$classId 区分分支"
+                            else -> null
+                        }
                         Row(
                             id, if (a == b) Status.SAME else Status.MOVED, text(a), text(b),
                             bodySimilarity = if (ma != null && mb != null) BodySimilarity.of(ma.opcodes, mb.opcodes) else null,
-                            hookRisk = mb?.let { HookRisk.of(it, callers[text(b)] ?: 0) },
+                            hookRisk = risk,
                             semanticEvidence = if(ma!=null && mb!=null)buildList {
                                 if(ma.orderedStrings!=mb.orderedStrings)add("字符串加载顺序变化，需核对extra键/比较值的角色")
                                 if(ma.strings!=mb.strings)add("字符串常量集合变化，需核对键/值角色")
@@ -153,17 +165,47 @@ object BodySimilarity {
 
 /**
  * Hook 可能不生效的风险。LSPosed 一类框架改的是方法入口；ART 编译时把很小的方法内联进调用者，调用者里就不再走入口，
- * Hook 不触发（可以改 Hook 调用者，或让框架对调用者反优化）。抽象方法、native 方法同理要换目标。
+ * Hook 不触发（可以改 Hook 调用者，或让框架对调用者反优化）。抽象方法、native 方法以及 R8 水平合并类同理需要特别注意。
  */
 object HookRisk {
     /** 指令数在这以内的方法，ART 很可能内联（ART 的内联上限按代码单元算，十几条指令就在范围里）。 */
     const val SMALL = 10
+    /** `private` / `final` 非虚方法在单调用者场景下，ART 内联阈值相对更宽。 */
+    const val NON_VIRTUAL_SINGLE_CALLER_SMALL = 16
+    private const val R8_CLASS_ID_FIELD = "\$r8\$classId"
 
-    fun of(m: MethodView, callers: Int): String? = when {
-        m.flags and AccessFlag.ABSTRACT != 0 -> "抽象方法（接口或抽象类）：只调用它没关系；要 Hook 的话得 Hook 实现类"
-        m.flags and 0x100 != 0 -> "native 方法：Java 层没有方法体，Hook 只拦得到 Java 侧的调用"
-        m.opcodes.size <= SMALL && m.name != "<init>" ->
-            "方法体只有 ${m.opcodes.size} 条指令${if (callers == 1) "、只有 1 个调用者" else ""}，可能被 ART 内联导致 Hook 不触发"
-        else -> null
+    /** 判断类是否为 R8 水平类合并产物（含 `$r8$classId` 分发字段）。 */
+    fun isR8MergedClass(ownerClass: ClassView?): Boolean =
+        ownerClass != null && ownerClass.fields.any { it.name == R8_CLASS_ID_FIELD }
+
+    fun of(m: MethodView, callers: Int, ownerClass: ClassView? = null): String? {
+        if (m.flags and AccessFlag.ABSTRACT != 0) {
+            return "抽象方法（接口或抽象类）：只调用它没关系；要 Hook 的话得 Hook 实现类"
+        }
+        if (m.flags and AccessFlag.NATIVE != 0) {
+            return "native 方法：Java 层没有方法体，Hook 只拦得到 Java 侧的调用"
+        }
+        val risks = ArrayList<String>(2)
+        val isPrivate = (m.flags and AccessFlag.PRIVATE) != 0
+        val isFinal = (m.flags and AccessFlag.FINAL) != 0
+        val nonVirtualTag = when {
+            isPrivate && isFinal -> "private final 非虚方法"
+            isPrivate -> "private 非虚方法"
+            isFinal -> "final 非虚方法"
+            else -> null
+        }
+        if (m.name != "<init>") {
+            if (m.opcodes.size <= SMALL) {
+                val callerNote = if (callers == 1) "、只有 1 个调用者" else ""
+                val modNote = if (nonVirtualTag != null) "、且为 $nonVirtualTag（内联概率更高）" else ""
+                risks += "方法体只有 ${m.opcodes.size} 条指令$callerNote$modNote，可能被 ART 内联导致 Hook 不触发"
+            } else if (nonVirtualTag != null && m.opcodes.size <= NON_VIRTUAL_SINGLE_CALLER_SMALL && callers == 1) {
+                risks += "$nonVirtualTag 且方法体较短（${m.opcodes.size} 条指令、仅 1 个调用者），可能被 ART 单调用点内联导致 Hook 不触发"
+            }
+        }
+        if (isR8MergedClass(ownerClass)) {
+            risks += "所属类为 R8 水平合并类（含 $R8_CLASS_ID_FIELD），Hook 时需按 $R8_CLASS_ID_FIELD 区分具体分支避免误伤同合并类"
+        }
+        return risks.takeIf { it.isNotEmpty() }?.joinToString("；")
     }
 }

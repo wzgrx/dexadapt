@@ -11,10 +11,23 @@ import com.android.tools.smali.dexlib2.iface.instruction.WideLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
+import com.android.tools.smali.dexlib2.iface.value.AnnotationEncodedValue
 import com.android.tools.smali.dexlib2.iface.value.ArrayEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.BooleanEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.ByteEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.CharEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.DoubleEncodedValue
 import com.android.tools.smali.dexlib2.iface.value.EncodedValue
+import com.android.tools.smali.dexlib2.iface.value.EnumEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.FloatEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.IntEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.LongEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.MethodEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.ShortEncodedValue
 import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue
+import com.android.tools.smali.dexlib2.iface.value.TypeEncodedValue
 import io.github.wzgrx.dexadapt.ClassQuery
+import io.github.wzgrx.dexadapt.FieldAccess
 import io.github.wzgrx.dexadapt.Hex
 import io.github.wzgrx.dexadapt.MethodQuery
 import io.github.wzgrx.dexadapt.TypeRef
@@ -22,12 +35,14 @@ import io.github.wzgrx.dexadapt.resolve.AnnotationText
 import io.github.wzgrx.dexadapt.resolve.ClassView
 import io.github.wzgrx.dexadapt.resolve.DexDigest
 import io.github.wzgrx.dexadapt.resolve.FieldView
+import io.github.wzgrx.dexadapt.resolve.MethodInstruction
 import io.github.wzgrx.dexadapt.resolve.MethodView
 import io.github.wzgrx.dexadapt.resolve.SymbolSource
 import io.github.wzgrx.dexadapt.resolve.packageOf
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Arrays
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -46,31 +61,125 @@ class ClassInfo(
     override val methods = mutableListOf<MethodInfo>()
 }
 
-class FieldInfo(override val owner: String, override val name: String, override val type: String, override val flags: Int) : FieldView
+class FieldInfo(
+    override val owner: String,
+    override val name: String,
+    override val type: String,
+    override val flags: Int,
+    override val annotations: List<String> = emptyList(),
+    override val constantValue: String? = null,
+) : FieldView
 
-class MethodInfo(
+/**
+ * 方法指令稀疏操作数锚点（仅记录含字符串/数字/方法调用/字段访问的指令偏移，与 [MethodInfo.opcodeIds] 下标对齐）。
+ * 既大幅压低大包内存与缓存体积，又可在需要 [io.github.wzgrx.dexadapt.InstructionStep] 时无损重构完整指令流。
+ */
+internal data class InstructionAnchor(
+    val index: Int,
+    val kind: Byte,
+    val text: String? = null,
+    val number: Long = 0L,
+) {
+    companion object {
+        const val KIND_STRING: Byte = 1
+        const val KIND_CALL: Byte = 2
+        const val KIND_FIELD_READ: Byte = 3
+        const val KIND_FIELD_WRITE: Byte = 4
+        const val KIND_FIELD_ANY: Byte = 5
+        const val KIND_NUMBER: Byte = 6
+    }
+}
+
+class MethodInfo internal constructor(
     override val owner: String,
     override val name: String,
     override val params: List<String>,
     override val returns: String,
     override val flags: Int,
     override val strings: Set<String>,
-    /** Invoked methods as [signature] strings. */
+    /** 调用到的方法签名集合（格式同 [MethodView.signature]）。 */
     override val calls: Set<String>,
-    /** Accessed fields as `owner#name`. */
+    /** 读写到的字段键集合（格式 `owner#name`）。 */
     override val fieldRefs: Set<String>,
     /** 操作码（[OpcodeNames] 的下标），省内存。 */
     internal val opcodeIds: ByteArray = EMPTY_OPS,
     override val numbers: Set<Long> = emptySet(),
     override val annotations: List<String> = emptyList(),
-    /** 桌面证据：保留const-string的加载顺序，避免把同集合的键/值调换误认为无变化。 */
+    /** 桌面证据：保留 const-string 的加载顺序，避免把同集合的键/值调换误认为无变化。 */
     val orderedStrings: List<String> = if (strings.isEmpty()) emptyList() else strings.toList(),
     /** 读取（iget/sget）字段集合；未分离时默认与 [fieldRefs] 一致。 */
     override val fieldReads: Set<String> = fieldRefs,
     /** 写入（iput/sput）字段集合；未分离时默认与 [fieldRefs] 一致。 */
     override val fieldWrites: Set<String> = fieldRefs,
+    /** 稀疏指令锚点列表（仅记录带操作数的指令位置，服务 [MethodView.instructions]）。 */
+    internal val instructionAnchors: List<InstructionAnchor> = emptyList(),
 ) : MethodView {
+    /** 公开构造器保持与 v0.16.0 及外围模块（`:diff`、`:libs`、`:synth`）100% 源码兼容。 */
+    constructor(
+        owner: String,
+        name: String,
+        params: List<String>,
+        returns: String,
+        flags: Int,
+        strings: Set<String>,
+        calls: Set<String>,
+        fieldRefs: Set<String>,
+        opcodeIds: ByteArray = EMPTY_OPS,
+        numbers: Set<Long> = emptySet(),
+        annotations: List<String> = emptyList(),
+        orderedStrings: List<String> = if (strings.isEmpty()) emptyList() else strings.toList(),
+        fieldReads: Set<String> = fieldRefs,
+        fieldWrites: Set<String> = fieldRefs,
+    ) : this(owner, name, params, returns, flags, strings, calls, fieldRefs, opcodeIds, numbers, annotations, orderedStrings, fieldReads, fieldWrites, emptyList())
+
     override val opcodes: List<String> get() = if (opcodeIds.isEmpty()) emptyList() else opcodeIds.map { OpcodeNames.name(it) }
+
+    /** 按需融合 [opcodeIds] 与 [instructionAnchors] 重构带操作数指令流（普通查询零额外分配）。 */
+    override val instructions: List<MethodInstruction>
+        get() {
+            if (opcodeIds.isEmpty()) return emptyList()
+            if (instructionAnchors.isEmpty()) {
+                return List(opcodeIds.size) { idx -> MethodInstruction(idx, OpcodeNames.name(opcodeIds[idx])) }
+            }
+            val byIndex = HashMap<Int, MutableList<InstructionAnchor>>(instructionAnchors.size * 2)
+            for (a in instructionAnchors) {
+                val list = byIndex.getOrPut(a.index) { ArrayList(2) }
+                list += a
+            }
+            return List(opcodeIds.size) { idx ->
+                val op = OpcodeNames.name(opcodeIds[idx])
+                val list = byIndex[idx]
+                if (list == null) {
+                    MethodInstruction(idx, op)
+                } else {
+                    var str: String? = null
+                    var num: Long? = null
+                    var call: String? = null
+                    var field: String? = null
+                    var access: FieldAccess? = null
+                    for (a in list) {
+                        when (a.kind) {
+                            InstructionAnchor.KIND_STRING -> str = a.text
+                            InstructionAnchor.KIND_NUMBER -> num = a.number
+                            InstructionAnchor.KIND_CALL -> call = a.text
+                            InstructionAnchor.KIND_FIELD_READ -> {
+                                field = a.text
+                                access = FieldAccess.READ
+                            }
+                            InstructionAnchor.KIND_FIELD_WRITE -> {
+                                field = a.text
+                                access = FieldAccess.WRITE
+                            }
+                            InstructionAnchor.KIND_FIELD_ANY -> {
+                                field = a.text
+                                access = FieldAccess.ANY
+                            }
+                        }
+                    }
+                    MethodInstruction(idx, op, str, num, call, field, access)
+                }
+            }
+        }
 
     /** 按需计算签名，避免 200 万+方法在大包解析期常驻堆内存。 */
     override val signature: String get() = MethodView.signature(owner, name, params, returns)
@@ -134,16 +243,19 @@ private class PackageTrie {
 }
 
 /**
- * Everything the resolver needs from one APK, with JVM-style names (`a.b.C`, `int[]`): the full in-memory index used on the PC.
+ * 桌面端完整内存索引（JVM 类型名写法 `a.b.C`、`int[]`）。
  *
- * v0.15.0 性能升级：
- *  - 多 DEX 并行解析并按 DEX 顺序归并（保持 first-definition-wins 语义），彻底消除重复 `DexDigest` 计算；
- *  - 内置轻量二级索引（精确包、包前缀 Trie、直接父类、直接接口、SourceFile），大幅降低大包查询延迟；
- *  - 紧凑空集合复写与惰性方法签名，显著降低大 APK 堆峰值。
+ * v0.17.0 深度索引升级：
+ *  - 完整提取非字符串注解值（Int/Long/Boolean/Enum/Type/Method/Array），解锁 Kotlin `@DebugMetadata` 与 `@Metadata`；
+ *  - 提取 `FieldInfo.annotations` 与 `constantValue`；
+ *  - 提取紧凑方法指令锚点流，原生支撑 ReVanced/Morphe 级 `InstructionStep`；
+ *  - 惰性排序字符串数组，前缀查询从 O(N) 降至 O(log N + K)；
+ *  - 惰性反向索引 `callersByCallee` 与 `methodsByFieldRef`；
+ *  - 新增 `DexIndex.ofDexBytes(...)` 直接支持内存/脱壳 DEX 字节数组解析。
  */
 class DexIndex private constructor(
     val classes: Map<String, ClassInfo>,
-    /** string literal → methods that load it */
+    /** 字符串常量 → 引用该字符串的方法列表。 */
     val methodsByString: Map<String, List<MethodInfo>>,
     override val dexSha256: String,
     private val classesByExactPackage: Map<String, List<ClassInfo>>,
@@ -152,6 +264,45 @@ class DexIndex private constructor(
     private val implementersByInterface: Map<String, List<ClassInfo>>,
     private val classesBySourceFile: Map<String, List<ClassInfo>>,
 ) : SymbolSource {
+    /** 惰性字典序字符串数组，将前缀查询复杂度由 O(N) 降至 O(log N + K)。 */
+    private val sortedStrings: Array<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        methodsByString.keys.toTypedArray().apply { sort() }
+    }
+
+    /** 惰性反向调用索引：被调方法签名 → 调用者方法列表（首次访问时单遍构建）。 */
+    val callersByCallee: Map<String, List<MethodInfo>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val map = HashMap<String, MutableList<MethodInfo>>(maxOf(16, classes.size))
+        for (c in classes.values) {
+            for (m in c.methods) {
+                for (callee in m.calls) {
+                    val list = map.getOrPut(callee) { ArrayList(2) }
+                    list += m
+                }
+            }
+        }
+        map
+    }
+
+    /** 惰性反向字段引用索引：`owner#name` → 读写该字段的方法列表（首次访问时单遍构建）。 */
+    val methodsByFieldRef: Map<String, List<MethodInfo>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val map = HashMap<String, MutableList<MethodInfo>>(maxOf(16, classes.size))
+        for (c in classes.values) {
+            for (m in c.methods) {
+                for (ref in m.fieldRefs) {
+                    val list = map.getOrPut(ref) { ArrayList(2) }
+                    list += m
+                }
+            }
+        }
+        map
+    }
+
+    /** 查询调用了 [methodSignature] 的所有方法（基于惰性反向索引 [callersByCallee]）。 */
+    fun callersOf(methodSignature: String): List<MethodInfo> = callersByCallee[methodSignature].orEmpty()
+
+    /** 查询读写了字段 [fieldKey]（`owner#name`）的所有方法（基于惰性反向索引 [methodsByFieldRef]）。 */
+    fun methodsTouchingField(fieldKey: String): List<MethodInfo> = methodsByFieldRef[fieldKey].orEmpty()
+
     fun classesIn(packagePrefix: String): Sequence<ClassInfo> = packageTrie.classesUnder(packagePrefix)
 
     override fun classByName(name: String): ClassView? = classes[name]
@@ -160,11 +311,17 @@ class DexIndex private constructor(
 
     override fun methodsUsingStringPrefix(prefix: String): List<MethodView> {
         if (prefix.isEmpty()) return emptyList()
+        val keys = sortedStrings
+        if (keys.isEmpty()) return emptyList()
+        val rawIdx = Arrays.binarySearch(keys, prefix)
+        var i = if (rawIdx >= 0) rawIdx else -rawIdx - 1
         val seen = LinkedHashMap<String, MethodView>()
-        for ((k, ms) in methodsByString) {
-            if (k.startsWith(prefix)) {
-                for (m in ms) seen.putIfAbsent(m.signature, m)
+        while (i < keys.size && keys[i].startsWith(prefix)) {
+            val ms = methodsByString[keys[i]].orEmpty()
+            for (m in ms) {
+                val _ = seen.putIfAbsent(m.signature, m)
             }
+            i++
         }
         return seen.values.toList()
     }
@@ -174,7 +331,9 @@ class DexIndex private constructor(
         val seen = LinkedHashMap<String, MethodView>()
         for ((k, ms) in methodsByString) {
             if (substring in k) {
-                for (m in ms) seen.putIfAbsent(m.signature, m)
+                for (m in ms) {
+                    val _ = seen.putIfAbsent(m.signature, m)
+                }
             }
         }
         return seen.values.toList()
@@ -200,10 +359,14 @@ class DexIndex private constructor(
             val current = best
             if (current == null || list.size < current.size) best = list
         }
-        q.superclass?.let { consider(subclassesBySuper[typeName(it)].orEmpty()) }
-        for (iface in q.interfaces) consider(implementersByInterface[typeName(iface)].orEmpty())
+        fun exactOrNull(ref: TypeRef): String? = when (ref) {
+            TypeRef.Any, is TypeRef.OneOf, is TypeRef.SubtypeOf, is TypeRef.HierarchyOf -> null
+            else -> typeName(ref)
+        }
+        q.superclass?.let(::exactOrNull)?.let { consider(subclassesBySuper[it].orEmpty()) }
+        for (iface in q.interfaces) exactOrNull(iface)?.let { consider(implementersByInterface[it].orEmpty()) }
         q.sourceFile?.let { consider(classesBySourceFile[it].orEmpty()) }
-        q.samePackageAs?.let { consider(classesByExactPackage[packageOf(typeName(it))].orEmpty()) }
+        q.samePackageAs?.let(::exactOrNull)?.let { consider(classesByExactPackage[packageOf(it)].orEmpty()) }
         best?.let { return it.asSequence() }
         q.packagePrefix?.let { return classesIn(it) }
         return classes.values.asSequence()
@@ -221,18 +384,46 @@ class DexIndex private constructor(
         /** 手工构造的类组成的索引（解析器单测、合成场景用）。 */
         fun of(classes: List<ClassInfo>): DexIndex = buildIndex(classes.associateByTo(HashMap(classes.size * 2)) { it.name }, "")
 
-        /** 完整代码拆包用于桌面diff；重复类仍由base/最先来源定义。 */
+        /**
+         * 直接从内存 DEX 字节数组列表构建索引（支持脱壳/内存 dump DEX、动态加载 DEX 的离线验证），
+         * 遵循 `first-definition-wins` 归并语义；未指定 [dexSha256] 时按与 `DexKitScan.ofDexBytes` 一致的算法计算 SHA-256。
+         */
+        fun ofDexBytes(dexes: List<ByteArray>, dexSha256: String? = null): DexIndex {
+            require(dexes.isNotEmpty()) { "no dex" }
+            val digest = dexSha256 ?: run {
+                val md = MessageDigest.getInstance("SHA-256")
+                dexes.forEach(md::update)
+                Hex.of(md.digest())
+            }
+            val shards = dexes.map { bytes -> parseDexFile(DexBackedDexFile(Opcodes.getDefault(), bytes)) }
+            val totalClasses = shards.sumOf { it.size }
+            val classes = HashMap<String, ClassInfo>((totalClasses * 1.4f).toInt().coerceAtLeast(16))
+            for (shard in shards) {
+                for (info in shard) {
+                    val _ = classes.putIfAbsent(info.name, info)
+                }
+            }
+            return buildIndex(classes, digest)
+        }
+
+        /** 完整代码拆包用于桌面 diff；重复类仍由 base/最先来源定义。 */
         fun combine(sources: List<DexIndex>, identity: String): DexIndex {
             require(sources.isNotEmpty()) { "没有代码索引" }
             val classes = LinkedHashMap<String, ClassInfo>()
-            sources.forEach { source -> source.classes.forEach { (name, info) -> classes.putIfAbsent(name, info) } }
+            sources.forEach { source ->
+                source.classes.forEach { (name, info) ->
+                    val _ = classes.putIfAbsent(name, info)
+                }
+            }
             return buildIndex(classes, identity)
         }
 
         /** 拼装（索引记录读回来时用）：构建字符串反查表与轻量二级索引。 */
         internal fun assemble(classes: List<ClassInfo>, dexSha256: String): DexIndex {
             val map = HashMap<String, ClassInfo>((classes.size * 1.4f).toInt().coerceAtLeast(16))
-            for (c in classes) map.putIfAbsent(c.name, c)
+            for (c in classes) {
+                val _ = map.putIfAbsent(c.name, c)
+            }
             return buildIndex(map, dexSha256)
         }
 
@@ -263,7 +454,15 @@ class DexIndex private constructor(
          * [cache] 为 false 时总是重新解析（不读也不写记录）。
          */
         fun load(apk: File, cache: Boolean = true): DexIndex {
-            val digest = if (apk.extension.lowercase() != "dex") runCatching { DexDigest.of(apk) }.getOrNull() else null
+            val digest = if (apk.extension.lowercase() != "dex") {
+                try {
+                    DexDigest.of(apk)
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
             return if (cache) loadWithIdentity(apk, digest) else parse(apk, digest)
         }
 
@@ -305,18 +504,20 @@ class DexIndex private constructor(
             // 严格按 classes.dex, classes2.dex ... 顺序归并，保持 first-definition-wins 语义。
             for (shard in shards) {
                 for (info in shard) {
-                    classes.putIfAbsent(info.name, info)
+                    val _ = classes.putIfAbsent(info.name, info)
                 }
             }
             return buildIndex(classes, digest)
         }
 
-        private fun isZipFile(file: File): Boolean = runCatching {
+        private fun isZipFile(file: File): Boolean = try {
             file.inputStream().use { input ->
                 val sig = ByteArray(4)
                 input.read(sig) == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4b.toByte()
             }
-        }.getOrDefault(false)
+        } catch (_: Exception) {
+            false
+        }
 
         private fun parseZipEntriesParallel(zip: ZipFile, entries: List<ZipEntry>): List<List<ClassInfo>> {
             fun parseEntry(entry: ZipEntry): List<ClassInfo> {
@@ -336,7 +537,7 @@ class DexIndex private constructor(
                 // 和单条目解析保持相同的异常类型及原始堆栈。
                 throw e.cause ?: e
             } finally {
-                pool.shutdownNow()
+                val _ = pool.shutdownNow()
             }
         }
 
@@ -356,7 +557,11 @@ class DexIndex private constructor(
                     def.sourceFile?.takeIf { it.isNotEmpty() }?.let(::intern),
                     annos,
                 )
-                for (f in def.fields) info.fields += FieldInfo(name, intern(f.name), intern(jvmName(f.type)), f.accessFlags)
+                for (f in def.fields) {
+                    val fAnnos = if (f.annotations.isEmpty()) emptyList() else f.annotations.map(::annotationText)
+                    val constVal = f.initialValue?.let(::encoded)?.let(::intern)
+                    info.fields += FieldInfo(name, intern(f.name), intern(jvmName(f.type)), f.accessFlags, fAnnos, constVal)
+                }
                 for (m in def.methods) {
                     var strings: HashSet<String>? = null
                     var orderedStrings: ArrayList<String>? = null
@@ -366,15 +571,34 @@ class DexIndex private constructor(
                     var fieldWrites: HashSet<String>? = null
                     var numbers: HashSet<Long>? = null
                     var ops: ByteBufferBuilder? = null
+                    var anchors: ArrayList<InstructionAnchor>? = null
+                    var opIndex = 0
                     m.implementation?.instructions?.forEach { insn ->
                         // switch / 数组的数据块（payload）和对齐用的 nop 不算指令（DexKit 把数据块报成 nop，两边都去掉）。
                         val op = insn.opcode.name
-                        if (op != "nop" && !op.endsWith("-payload")) {
+                        val isEffectiveOp = op != "nop" && !op.endsWith("-payload")
+                        val curIdx = opIndex
+                        if (isEffectiveOp) {
                             (ops ?: ByteBufferBuilder().also { ops = it }).add(OpcodeNames.id(op))
+                            opIndex++
                         }
                         when (insn) {
-                            is WideLiteralInstruction -> (numbers ?: HashSet<Long>().also { numbers = it }) += insn.wideLiteral
-                            is NarrowLiteralInstruction -> (numbers ?: HashSet<Long>().also { numbers = it }) += insn.narrowLiteral.toLong()
+                            is WideLiteralInstruction -> {
+                                val lit = insn.wideLiteral
+                                (numbers ?: HashSet<Long>().also { numbers = it }) += lit
+                                if (isEffectiveOp) {
+                                    (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                        InstructionAnchor(curIdx, InstructionAnchor.KIND_NUMBER, number = lit)
+                                }
+                            }
+                            is NarrowLiteralInstruction -> {
+                                val lit = insn.narrowLiteral.toLong()
+                                (numbers ?: HashSet<Long>().also { numbers = it }) += lit
+                                if (isEffectiveOp) {
+                                    (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                        InstructionAnchor(curIdx, InstructionAnchor.KIND_NUMBER, number = lit)
+                                }
+                            }
                         }
                         if (insn is ReferenceInstruction) {
                             when (val ref = insn.reference) {
@@ -382,6 +606,10 @@ class DexIndex private constructor(
                                     val value = intern(ref.string)
                                     (strings ?: HashSet<String>().also { strings = it }) += value
                                     (orderedStrings ?: ArrayList<String>().also { orderedStrings = it }) += value
+                                    if (isEffectiveOp) {
+                                        (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                            InstructionAnchor(curIdx, InstructionAnchor.KIND_STRING, text = value)
+                                    }
                                 }
                                 is MethodReference -> {
                                     val sig = intern(
@@ -393,19 +621,32 @@ class DexIndex private constructor(
                                         ),
                                     )
                                     (calls ?: HashSet<String>().also { calls = it }) += sig
+                                    if (isEffectiveOp) {
+                                        (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                            InstructionAnchor(curIdx, InstructionAnchor.KIND_CALL, text = sig)
+                                    }
                                 }
                                 is FieldReference -> {
                                     val key = intern(jvmName(ref.definingClass) + "#" + ref.name)
                                     (fieldRefs ?: HashSet<String>().also { fieldRefs = it }) += key
-                                    when {
-                                        op.startsWith("iget") || op.startsWith("sget") ->
+                                    val kind: Byte = when {
+                                        op.startsWith("iget") || op.startsWith("sget") -> {
                                             (fieldReads ?: HashSet<String>().also { fieldReads = it }) += key
-                                        op.startsWith("iput") || op.startsWith("sput") ->
+                                            InstructionAnchor.KIND_FIELD_READ
+                                        }
+                                        op.startsWith("iput") || op.startsWith("sput") -> {
                                             (fieldWrites ?: HashSet<String>().also { fieldWrites = it }) += key
+                                            InstructionAnchor.KIND_FIELD_WRITE
+                                        }
                                         else -> {
                                             (fieldReads ?: HashSet<String>().also { fieldReads = it }) += key
                                             (fieldWrites ?: HashSet<String>().also { fieldWrites = it }) += key
+                                            InstructionAnchor.KIND_FIELD_ANY
                                         }
+                                    }
+                                    if (isEffectiveOp) {
+                                        (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                            InstructionAnchor(curIdx, kind, text = key)
                                     }
                                 }
                             }
@@ -419,20 +660,21 @@ class DexIndex private constructor(
                     val fReads: Set<String> = if (fRefs.isEmpty()) emptySet() else (fieldReads ?: emptySet())
                     val fWrites: Set<String> = if (fRefs.isEmpty()) emptySet() else (fieldWrites ?: emptySet())
                     info.methods += MethodInfo(
-                        name,
-                        intern(m.name),
-                        params,
-                        intern(jvmName(m.returnType)),
-                        m.accessFlags,
-                        sSet,
-                        calls ?: emptySet(),
-                        fRefs,
-                        ops?.toByteArray() ?: EMPTY_OPS_ARRAY,
-                        numbers ?: emptySet(),
-                        mAnnos,
-                        oList,
-                        fReads,
-                        fWrites,
+                        owner = name,
+                        name = intern(m.name),
+                        params = params,
+                        returns = intern(jvmName(m.returnType)),
+                        flags = m.accessFlags,
+                        strings = sSet,
+                        calls = calls ?: emptySet(),
+                        fieldRefs = fRefs,
+                        opcodeIds = ops?.toByteArray() ?: EMPTY_OPS_ARRAY,
+                        numbers = numbers ?: emptySet(),
+                        annotations = mAnnos,
+                        orderedStrings = oList,
+                        fieldReads = fReads,
+                        fieldWrites = fWrites,
+                        instructionAnchors = anchors ?: emptyList(),
                     )
                 }
                 out += info
@@ -451,15 +693,34 @@ class DexIndex private constructor(
         }
 
         private val EMPTY_OPS_ARRAY = ByteArray(0)
-
-        /** 注解写成 [AnnotationText]：只保留字符串值（含字符串数组），和 DexKit 那边一致。 */
         private val CLASSES_DEX = Regex("classes\\d*\\.dex")
 
+        /** 完整提取注解编码值（支持 String/Int/Long/Short/Byte/Char/Float/Double/Boolean/Enum/Type/Method/Array，与 DexKit 完全一致）。 */
         private fun annotationText(a: Annotation): String =
             AnnotationText.of(jvmName(a.type), a.elements.mapNotNull { e -> encoded(e.value)?.let { e.name to it } })
 
-        private fun encoded(v: EncodedValue): String? = when (v) {
+        internal fun encoded(v: EncodedValue): String? = when (v) {
             is StringEncodedValue -> v.value
+            is IntEncodedValue -> v.value.toString()
+            is LongEncodedValue -> v.value.toString()
+            is ShortEncodedValue -> v.value.toString()
+            is ByteEncodedValue -> v.value.toString()
+            is CharEncodedValue -> v.value.toString()
+            is FloatEncodedValue -> v.value.toString()
+            is DoubleEncodedValue -> v.value.toString()
+            is BooleanEncodedValue -> v.value.toString()
+            is TypeEncodedValue -> jvmName(v.value)
+            is EnumEncodedValue -> "${jvmName(v.value.definingClass)}#${v.value.name}"
+            is MethodEncodedValue -> MethodInfo.signature(
+                jvmName(v.value.definingClass),
+                v.value.name,
+                v.value.parameterTypes.map { jvmName(it.toString()) },
+                jvmName(v.value.returnType),
+            )
+            is AnnotationEncodedValue -> AnnotationText.of(
+                jvmName(v.type),
+                v.elements.mapNotNull { e -> encoded(e.value)?.let { e.name to it } },
+            )
             is ArrayEncodedValue -> v.value.mapNotNull(::encoded).takeIf { it.isNotEmpty() }?.joinToString(",")
             else -> null
         }

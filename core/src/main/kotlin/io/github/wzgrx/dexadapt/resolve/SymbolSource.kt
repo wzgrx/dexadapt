@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.resolve
 
 import io.github.wzgrx.dexadapt.ClassQuery
+import io.github.wzgrx.dexadapt.FieldAccess
 import io.github.wzgrx.dexadapt.MethodQuery
 import io.github.wzgrx.dexadapt.TypeRef
 import java.io.File
@@ -13,7 +14,39 @@ import java.util.zip.ZipFile
 fun packageOf(className: String): String = className.substringBeforeLast('.', "")
 
 /**
- * [SymbolResolver] 看到的一个宿主 APK。有两种实现：电脑上的 dexlib2 全量索引（dexadapt-dexlib 的 DexIndex，
+ * 批量预取计划：解析开始前一次性告知数据源所有查询会用到的精确串、类级串、前缀串与子串，
+ * 供 DexKit 等原生数据源批量扫一遍 DEX 缓存，消除逐条 JNI 往返。
+ */
+data class PrefetchPlan(
+    /** 方法级精确字符串集合。 */
+    val exactStrings: Set<String> = emptySet(),
+    /** 类级精确字符串集合（DexKit 可走 `batchFindClassUsingStrings`）。 */
+    val classExactStrings: Set<String> = emptySet(),
+    /** 前缀匹配字符串集合（DexKit 可走 `StringMatchType.StartsWith` 批查）。 */
+    val prefixStrings: Set<String> = emptySet(),
+    /** 子串匹配字符串集合（DexKit 可走 `StringMatchType.Contains` 批查）。 */
+    val containsStrings: Set<String> = emptySet(),
+) {
+    val isEmpty: Boolean
+        get() = exactStrings.isEmpty() && classExactStrings.isEmpty() && prefixStrings.isEmpty() && containsStrings.isEmpty()
+}
+
+/**
+ * 方法体的紧凑指令流节点（服务 [io.github.wzgrx.dexadapt.InstructionStep] 顺序与距离窗口匹配）。
+ * [index] 为去除 nop 与 payload 数据块后的线性指令位置，与 [MethodView.opcodes] 下标一一对应。
+ */
+data class MethodInstruction(
+    val index: Int,
+    val opcode: String,
+    val string: String? = null,
+    val number: Long? = null,
+    val call: String? = null,
+    val field: String? = null,
+    val fieldAccess: FieldAccess? = null,
+)
+
+/**
+ * [SymbolResolver] 看到的一个宿主 APK。有两种主实现：电脑上的 dexlib2 全量索引（dexadapt-dexlib 的 DexIndex，
  * 生成内置符号表），手机上的 DexKit 按需查询（dexadapt-dexkit 的 DexKitSource，给没适配的新版本现场生成符号表）。
  * 两边用同一个 [SymbolResolver]，匹配语义一致；数据源只负责“给出候选”，是否匹配由解析器逐条核对。
  * 类型名一律是 JVM 写法（`a.b.C`、`int[]`），构造方法叫 `<init>`。
@@ -33,6 +66,12 @@ interface SymbolSource {
     /** 方法体里加载了包含 [substring] 子串字符串的方法；数据源不支持快速子串索引时返回 null，由解析器回退过滤。 */
     fun methodsUsingStringContains(substring: String): List<MethodView>? = null
 
+    /**
+     * 类内方法加载了字符串 [s]（完全相等）的候选类；数据源不支持直接类级字符串索引时返回 null，
+     * 解析器自动回退到 [methodsUsingString] 反查所属类。
+     */
+    fun classesUsingString(s: String): List<ClassView>? = null
+
     /** [packagePrefix] 包及其子包里的类。 */
     fun classesInPackage(packagePrefix: String): Sequence<ClassView>
 
@@ -51,10 +90,131 @@ interface SymbolSource {
         classesInPackage(packagePrefix).flatMap { it.methods.asSequence() }
 
     /**
-     * 解析开始前告诉数据源会用到哪些字符串（全部查询里的），让它一次批量查好再逐条回答 [methodsUsingString]。
-     * 电脑上的全量索引本来就有字符串表，什么都不做；DexKit 用一次 batchFindMethodUsingStrings 代替几百次单独查询。
+     * 增强版包内方法候选入口（向后兼容默认委派给 5 参 [candidateMethodsInPackage]）：
+     * 额外提供分离的 [readFields]/[writeFields]（支持 `UsingType.Read|Write`）、[excludeCalls] 与 [callers]。
+     */
+    fun candidateMethodsInPackage(
+        packagePrefix: String,
+        q: MethodQuery,
+        typeName: (TypeRef) -> String,
+        calls: List<String>,
+        fields: List<String>,
+        readFields: List<String>,
+        writeFields: List<String>,
+        excludeCalls: List<String>,
+        callers: List<String>,
+    ): Sequence<MethodView> =
+        candidateMethodsInPackage(packagePrefix, q, typeName, calls, (fields + readFields + writeFields).distinct())
+
+    /**
+     * 解析开始前告诉数据源会用到哪些精确字符串（保留旧接口 100% 向后兼容）。
      */
     fun prefetchStrings(strings: Collection<String>) {}
+
+    /**
+     * 批量预取结构化计划（精确方法串、类级串、前缀串、子串）。
+     * 返回 `true` 表示本数据源已原生处理该计划（如 `DexKitSource`）；
+     * 默认返回 `false`，由调用方自动回退至 [prefetchStrings]（兼容 Kotlin `by` 委托包装类）。
+     */
+    fun prefetch(plan: PrefetchPlan): Boolean = false
+
+    /**
+     * 按资源类型与名称查询 Android 资源整型 ID（如 `resourceId("id", "feed_ad_tag")` → `0x7f0a1234`）。
+     * 未接入 ARSC 解析的数据源默认返回 null。
+     */
+    fun resourceId(type: String, name: String): Int? = null
+
+    // ---- v0.17.0 默认继承链与引用解析工具（限深 64 防环） ----
+
+    /** 从 [className] 出发沿 `superName` 向上遍历继承链（含自身，限深 [maxDepth] 防环）。 */
+    fun hierarchy(className: String, maxDepth: Int = 64): List<ClassView> {
+        val limit = maxDepth.coerceAtLeast(1)
+        val out = ArrayList<ClassView>()
+        val seen = HashSet<String>()
+        var cur: String? = className
+        while (cur != null && seen.size < limit && seen.add(cur)) {
+            val view = classByName(cur) ?: break
+            out += view
+            cur = view.superName
+        }
+        return out
+    }
+
+    /** 判断 [className] 是否直接或间接继承/实现了 [ancestor]（BFS 限深 [maxDepth] 防环）。 */
+    fun hasAncestor(className: String, ancestor: String, maxDepth: Int = 64): Boolean {
+        if (className == ancestor) return true
+        val limit = maxDepth.coerceAtLeast(1)
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<Pair<String, Int>>()
+        queue.addLast(className to 0)
+        while (queue.isNotEmpty()) {
+            val (cur, depth) = queue.removeFirst()
+            if (depth >= limit || !visited.add(cur)) continue
+            val view = classByName(cur) ?: continue
+            if (view.superName == ancestor || ancestor in view.interfaces) return true
+            val nextDepth = depth + 1
+            if (nextDepth < limit) {
+                view.superName?.let { queue.addLast(it to nextDepth) }
+                for (iface in view.interfaces) queue.addLast(iface to nextDepth)
+            }
+        }
+        return false
+    }
+
+    /** 沿 [className] 继承链查找满足 [predicate] 的所有方法（保留子类优先顺序）。 */
+    fun findMethodInHierarchy(
+        className: String,
+        maxDepth: Int = 64,
+        predicate: (MethodView) -> Boolean,
+    ): List<MethodView> {
+        val out = ArrayList<MethodView>()
+        for (cls in hierarchy(className, maxDepth)) {
+            for (m in cls.methods) {
+                if (predicate(m)) out += m
+            }
+        }
+        return out
+    }
+
+    /** 沿 [className] 继承链查找满足 [predicate] 的所有字段（保留子类优先顺序）。 */
+    fun findFieldInHierarchy(
+        className: String,
+        maxDepth: Int = 64,
+        predicate: (FieldView) -> Boolean,
+    ): List<FieldView> {
+        val out = ArrayList<FieldView>()
+        for (cls in hierarchy(className, maxDepth)) {
+            for (f in cls.fields) {
+                if (predicate(f)) out += f
+            }
+        }
+        return out
+    }
+
+    /** 按结构化 [CallRef] 解析目标方法（构造方法不向父类查找；普通方法支持沿继承链向上解析）。 */
+    fun resolve(callRef: CallRef, maxDepth: Int = 64): MethodView? {
+        if (callRef.isConstructor || callRef.isStaticInitializer) {
+            return classByName(callRef.owner)?.methods?.firstOrNull {
+                it.name == callRef.name && it.params == callRef.params && it.returns == callRef.returns
+            }
+        }
+        for (cls in hierarchy(callRef.owner, maxDepth)) {
+            val hit = cls.methods.firstOrNull {
+                it.name == callRef.name && it.params == callRef.params && it.returns == callRef.returns
+            }
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    /** 按结构化 [FieldRef] 解析目标字段（支持沿继承链向上查找）。 */
+    fun resolve(fieldRef: FieldRef, maxDepth: Int = 64): FieldView? {
+        for (cls in hierarchy(fieldRef.owner, maxDepth)) {
+            val hit = cls.fields.firstOrNull { it.name == fieldRef.name }
+            if (hit != null) return hit
+        }
+        return null
+    }
 }
 
 /**
@@ -83,6 +243,14 @@ class MultiSource(
     override fun methodsUsingString(s: String): List<MethodView> =
         sources.flatMap { src -> src.methodsUsingString(s).filter { definedIn(src, it.owner) } }
 
+    override fun classesUsingString(s: String): List<ClassView>? {
+        val parts = sources.map { src ->
+            val found = src.classesUsingString(s) ?: return null
+            found.filter { definedIn(src, it.name) }
+        }
+        return parts.flatten()
+    }
+
     override fun methodsUsingStringPrefix(prefix: String): List<MethodView>? {
         val parts = sources.map { src ->
             val found = src.methodsUsingStringPrefix(prefix) ?: return null
@@ -108,7 +276,35 @@ class MultiSource(
     override fun candidateMethodsInPackage(packagePrefix: String, q: MethodQuery, typeName: (TypeRef) -> String, calls: List<String>, fields: List<String>): Sequence<MethodView> =
         sources.asSequence().flatMap { src -> src.candidateMethodsInPackage(packagePrefix, q, typeName, calls, fields).filter { definedIn(src, it.owner) } }
 
+    override fun candidateMethodsInPackage(
+        packagePrefix: String,
+        q: MethodQuery,
+        typeName: (TypeRef) -> String,
+        calls: List<String>,
+        fields: List<String>,
+        readFields: List<String>,
+        writeFields: List<String>,
+        excludeCalls: List<String>,
+        callers: List<String>,
+    ): Sequence<MethodView> =
+        sources.asSequence().flatMap { src ->
+            src.candidateMethodsInPackage(packagePrefix, q, typeName, calls, fields, readFields, writeFields, excludeCalls, callers)
+                .filter { definedIn(src, it.owner) }
+        }
+
     override fun prefetchStrings(strings: Collection<String>) = sources.forEach { it.prefetchStrings(strings) }
+
+    override fun prefetch(plan: PrefetchPlan): Boolean {
+        val fallback by lazy { plan.exactStrings + plan.classExactStrings }
+        sources.forEach { src ->
+            if (!src.prefetch(plan) && fallback.isNotEmpty()) {
+                src.prefetchStrings(fallback)
+            }
+        }
+        return true
+    }
+
+    override fun resourceId(type: String, name: String): Int? = sources.firstNotNullOfOrNull { it.resourceId(type, name) }
 
     /** 同名类只认最先定义它的来源里的那个（后面拆分包里的同名类不会被加载）。 */
     private fun merged(each: (SymbolSource) -> Sequence<ClassView>): Sequence<ClassView> =
@@ -138,6 +334,10 @@ interface FieldView {
     val name: String
     val type: String
     val flags: Int
+    /** 字段上的注解，每个写成 [AnnotationText] 的样子（默认空，兼容外部实现）。 */
+    val annotations: List<String> get() = emptyList()
+    /** 静态常量字段的编码初始值字符串表示（如 `const val`，默认 null）。 */
+    val constantValue: String? get() = null
     val isStatic: Boolean get() = flags and AccessFlag.STATIC != 0
 }
 
@@ -159,6 +359,8 @@ interface MethodView {
     val fieldWrites: Set<String> get() = fieldRefs
     /** 方法体的操作码，按出现顺序，写成 smali 名字（`const-string`、`invoke-virtual`……）。 */
     val opcodes: List<String> get() = emptyList()
+    /** 带操作数锚点的紧凑指令流（服务 [io.github.wzgrx.dexadapt.InstructionStep]；数据源不支持时为空）。 */
+    val instructions: List<MethodInstruction> get() = emptyList()
     /** 方法体里的数字常量（整数按有符号值，浮点数按位）。 */
     val numbers: Set<Long> get() = emptySet()
     /** 方法上的注解，每个写成 [AnnotationText] 的样子。 */
@@ -172,7 +374,7 @@ interface MethodView {
     }
 }
 
-/** 注解在两个数据源里的统一写法：`类型名 名字=值 名字=值`，字符串值原样、数组用逗号连起来，用来按文字匹配。 */
+/** 注解在两个数据源里的统一写法：`类型名 名字=值 名字=值`，编码值按统一格式序列化，数组用逗号连起来。 */
 object AnnotationText {
     fun of(type: String, elements: List<Pair<String, String>>): String =
         (listOf(type) + elements.map { (k, v) -> "$k=$v" }).joinToString(" ")
@@ -203,8 +405,10 @@ object AccessFlag {
 
 object DexDigest {
     private val dexName = Regex("classes\\d*\\.dex")
-    /** 资源拆包不参与代码摘要；顺序与类加载优先级一致。单代码APK沿用原摘要。 */
+
+    /** 资源拆包不参与代码摘要；顺序与类加载优先级一致。单代码 APK 沿用原摘要。 */
     fun of(apks: List<File>): String = of(apks, io.github.wzgrx.dexadapt.ScanTiming.NONE)
+
     fun of(apks: List<File>, timing: io.github.wzgrx.dexadapt.ScanTiming): String =
         combine(apks.filter(::hasCode).map { of(it, timing) })
 
@@ -221,6 +425,7 @@ object DexDigest {
 
     /** [apk] 里 classes*.dex 按文件名（先长度后字典序）拼起来的 SHA-256，和内置符号表的 dexSha256 同一算法。 */
     fun of(apk: File): String = of(apk, io.github.wzgrx.dexadapt.ScanTiming.NONE)
+
     fun of(apk: File, timing: io.github.wzgrx.dexadapt.ScanTiming): String {
         var readNanos = 0L
         var readCpu = 0L

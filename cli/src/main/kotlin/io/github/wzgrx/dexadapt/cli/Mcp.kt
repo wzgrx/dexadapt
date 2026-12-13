@@ -56,9 +56,35 @@ object Mcp {
             "resolve", "按 spec 解析一个安装包，得到符号表；列出解析不到的符号和原因。",
             listOf(
                 Param("spec", "string", "spec 文件（YAML / JSON）", true), Param("apk", "string", "安装包路径", true),
-                Param("build", "string", "构建标识（用这个构建的钉子和“没有”的标注）"), Param("engine", "string", "dexlib（默认）或 dexkit"),
+                Param("build", "string", "构建标识（用这个构建的钉子和“没有”的标注）"),
+                Param("channel", "string", "渠道标识（用于评估 ChannelScope 渠道适用矩阵）"),
+                Param("engine", "string", "dexlib（默认）或 dexkit"),
                 Param("out", "string", "符号表输出路径"),
             ),
+        ),
+        Tool(
+            "diagnose", "单符号过滤漏斗直查：输出指定符号（默认全部未命中/歧义符号）的逐谓词收敛轨迹、瓶颈谓词、近邻候选与歧义差分。",
+            listOf(
+                Param("spec", "string", "spec 文件（YAML / JSON）", true),
+                Param("apk", "string", "安装包路径", true),
+                Param("id", "array", "要诊断的符号 id（可多个；省略时诊断全部未命中/歧义符号）"),
+                Param("build", "string", "构建标识"),
+                Param("channel", "string", "渠道标识"),
+                Param("engine", "string", "dexlib（默认）或 dexkit"),
+                Param("json", "boolean", "输出结构化 JSON"),
+            ),
+        ),
+        Tool(
+            "native_inspect", "原生层 ELF / PLT / Flutter / ARM64 Xref 深度探查：输出架构、节头、Build-ID、PLT 重定位、Flutter 引擎/Dart SDK 版本、AOB 偏移与 ARM64 字符串交叉引用。",
+            listOf(
+                Param("apk", "string", "安装包路径或单个 .so 文件路径", true),
+                Param("lib", "string", "要探查的共享库文件名（如 libapp.so；传单 .so 文件时可省略）"),
+                Param("abi", "string", "指定 ABI（默认优先 arm64-v8a）"),
+                Param("pattern", "array", "AOB 掩码模式，格式 名称=FD 7B ?? A9（可多个）"),
+                Param("xref", "array", "要扫描 ARM64 ADRP+ADD/LDR 交叉引用的特征字符串（可多个）"),
+                Param("json", "boolean", "输出结构化 JSON"),
+            ),
+            positional = listOf("apk"),
         ),
         Tool(
             "probe", "只解析，不写适配表、不算余量。对照旧 spec，列出目标变化、直接失败及下游依赖失败。",
@@ -66,16 +92,21 @@ object Mcp {
                 Param("spec", "string", "spec 文件", true), Param("apk", "string", "安装包路径", true),
                 Param("baseline", "string", "对照 spec（在同一个安装包上解析）"),
                 Param("id", "array", "只查指定符号及其下游依赖"), Param("build", "string", "已核对的构建标识"),
+                Param("channel", "string", "渠道标识"),
                 Param("engine", "string", "dexlib 或 dexkit"), Param("json", "boolean", "输出 JSON"),
                 Param("out", "string", "报告文件路径"),
             ),
         ),
         Tool(
-            "audit", "离线多版本回归预检：输出四态守恒、碰撞统计、命中率、缺失漏斗与 Markdown/JSON 报告；未达门禁返回 3。",
+            "audit", "离线多版本回归预检：输出四态守恒、碰撞统计、命中率、缺失漏斗、单点脆弱度/漂移/双引擎门禁与 Markdown/JSON 报告；未达门禁返回 3。",
             listOf(
                 Param("spec", "string", "spec 文件", true), Param("apk", "array", "安装包路径（可多个）", true),
                 Param("channel", "array", "安装包=渠道"), Param("critical", "array", "必须 100% 命中的关键域符号前缀"),
                 Param("min_coverage", "string", "最低覆盖率百分比（默认 85）"),
+                Param("max_shape_only", "string", "允许的最大纯形状单点依赖符号数"),
+                Param("baseline", "string", "基线 audit-report.json 路径（用于覆盖率回退漂移门禁）"),
+                Param("max_drift_pct", "string", "相对基线允许的最大覆盖率回退百分点（默认 5.0）"),
+                Param("parity", "boolean", "同时校验 Dexlib 与 DexKit 双引擎一致性"),
                 Param("allow_collisions", "boolean", "允许未声明碰撞"),
                 Param("engine", "string", "dexlib（默认）或 dexkit"),
                 Param("json", "boolean", "标准输出 JSON"), Param("out", "string", "输出目录"),
@@ -142,7 +173,12 @@ object Mcp {
         ),
         Tool(
             "lint", "检查 spec 的写法（引用、成环、只靠形状、按混淆名找、手机上要全量扫描的查询）；给了安装包再查同组重复命中、契约、解析不到。",
-            listOf(Param("spec", "string", "spec 文件", true), Param("apk", "array", "安装包（可多个）")),
+            listOf(
+                Param("spec", "string", "spec 文件", true),
+                Param("apk", "array", "安装包（可多个）"),
+                Param("build", "string", "构建标识"),
+                Param("channel", "string", "渠道标识"),
+            ),
         ),
         Tool(
             "export", "spec 转换格式（YAML ⇄ JSON）。",
@@ -193,7 +229,9 @@ object Mcp {
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isBlank()) continue
-                val msg = runCatching { json.parseToJsonElement(line).jsonObject }.getOrElse {
+                val msg = try {
+                    json.parseToJsonElement(line).jsonObject
+                } catch (_: Exception) {
                     send(output, error(JsonNull, -32700, "无法解析的 JSON")); continue
                 }
                 val method = (msg["method"] as? JsonPrimitive)?.contentOrNull
@@ -218,14 +256,20 @@ object Mcp {
                         send(output, reply)
                     }
                 } else {
-                    val reply = runCatching {
+                    val reply = try {
                         when (method) {
                             "initialize" -> result(id, initialize(params))
                             "ping" -> result(id, JsonObject(emptyMap()))
                             "tools/list" -> result(id, buildJsonObject { put("tools", JsonArray(TOOLS.map(::describe))) })
                             else -> error(id, -32601, "不支持的方法 $method")
                         }
-                    }.getOrElse { e -> error(id, -32603, e.message ?: e.toString()) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: VirtualMachineError) {
+                        throw e
+                    } catch (e: Exception) {
+                        error(id, -32603, e.message ?: e.toString())
+                    }
                     send(output, reply)
                 }
             }
@@ -288,7 +332,7 @@ object Mcp {
         val tool = TOOLS.firstOrNull { it.name == name } ?: error("没有工具 $name")
         val args = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
         val argv = ArrayList<String>()
-        argv += tool.name
+        argv += tool.name.replace('_', '-')
         for (p in tool.positional) argv += args[p]?.jsonPrimitive?.contentOrNull ?: error("缺少参数 $p")
         var out: String? = null
         for (p in tool.params) {
@@ -351,7 +395,12 @@ object Mcp {
             put("output", printed); put("outputTruncated", run.truncated || captured.length > CAPTURE_LIMIT)
             out?.let { put("outputDirectory", File(it).absolutePath) }
             report?.let { put("reportPath", it.absolutePath) }
-            runCatching { json.parseToJsonElement(printed.trim()) }.getOrNull()?.let { put("data", it) }
+            val parsedData = try {
+                json.parseToJsonElement(printed.trim())
+            } catch (_: Exception) {
+                null
+            }
+            parsedData?.let { put("data", it) }
         }
         return buildJsonObject {
             putJsonArray("content") { add(buildJsonObject { put("type", "text"); put("text", text) }) }

@@ -1,5 +1,7 @@
 package io.github.wzgrx.dexadapt.spec
 
+import io.github.wzgrx.dexadapt.FieldAccess
+import io.github.wzgrx.dexadapt.InstructionStep
 import io.github.wzgrx.dexadapt.MethodQuery
 import io.github.wzgrx.dexadapt.MethodShape
 import io.github.wzgrx.dexadapt.MethodSymbol
@@ -10,11 +12,11 @@ import io.github.wzgrx.dexadapt.TypeRef
  *
  * - **ReVanced**：新写法 `val xFingerprint = fingerprint { returns(...); parameters(...); opcodes(...); strings(...); custom { ... } }`，
  *   旧写法 `object XFingerprint : MethodFingerprint(returnType = ..., parameters = listOf(...), ...)`；
- * - **Morphe**：`Fingerprint(returnType = ..., parameters = ..., filters = listOf(string(...), literal(...), methodCall(...)))`；
- * - **QAuxiliary**：`object X : DexKitTarget.UsingStr() { traitString = arrayOf(...); declaringClass = "..." }`。
+ * - **Morphe**：`Fingerprint(returnType = ..., parameters = ..., filters = listOf(string(...), literal(...), opcode(...), methodCall(...), fieldAccess(...)))`，
+ *   完整保留 `MatchAfterImmediately` / `MatchAfterWithin(n)` 顺序与指令间距并生成 [MethodShape.instructionSteps]；
+ * - **QAuxiliary**：`object X : DexKitTarget.UsingStr() { traitString = arrayOf(...); declaringClass = "..." }`，
+ *   多个特征字符串完整映射到 [MethodShape.anyStrings]（或语义，不再丢弃第 2..N 项）。
  *
- * 差别：ReVanced 的 opcodes 是连续的一段（null 是通配），DexAdapt 的是“按顺序出现”（中间可以夹别的），更宽；
- * 参数描述符 ReVanced 按前缀匹配（`L` 表示任意对象），转成 `*`；QAuxiliary 的多个特征字符串是“或”，DexAdapt 只能取一个。
  * 表达不了的条件写进 [Imported.notes]，生成的查询一定要用 `dexadapt resolve` 在真实 APK 上验证。
  */
 object Fingerprints {
@@ -32,6 +34,7 @@ object Fingerprints {
     private val NEW_DSL = Regex("""va[lr]\s+(\w+)\s*(?::\s*[\w.<>]+\s*)?(?:=|by)\s*(?:lazy\s*\{\s*)?fingerprint\s*(?:\([^)]*\))?\s*\{""")
     private val OLD_DSL = Regex("""object\s+(\w+)\s*:\s*(?:MethodFingerprint|Fingerprint)\s*\(""")
     private val VAL_CTOR = Regex("""va[lr]\s+(\w+)\s*(?::\s*[\w.<>]+\s*)?=\s*(?:MethodFingerprint|Fingerprint)\s*\(""")
+    private val FILTER_CALL = Regex("""\b(string|literal|opcode|methodCall|fieldAccess|anyInstruction)\s*\(""")
 
     private fun revanced(source: String, group: String): Imported {
         val text = stripComments(source)
@@ -63,14 +66,14 @@ object Fingerprints {
         val params = (if (dsl) call("parameters") else arg("parameters"))?.let(::strings)
         val strs = ((if (dsl) call("strings") else arg("strings"))?.let(::strings).orEmpty() +
             Regex("""\bstring\s*\(\s*"((?:[^"\\]|\\.)*)"""").findAll(body).map { unescape(it.groupValues[1]) }).distinct()
-        val opcodes = (if (dsl) call("opcodes") else arg("opcodes"))?.let { o ->
-            Regex("""Opcode\.([A-Z0-9_]+)""").findAll(o).map { it.groupValues[1].lowercase().replace('_', '-').replace("-jumbo", "/jumbo") }.toList()
+        val opcodesBlock = if (dsl) call("opcodes") else arg("opcodes")
+        val opcodes = opcodesBlock?.let { o ->
+            Regex("""Opcode\.([A-Z0-9_]+)""").findAll(o).map { normalizeOpcode(it.groupValues[1]) }.toList()
         }.orEmpty()
         val numbers = Regex("""\bliteral\s*\(\s*(?:\{\s*)?(-?(?:0x[0-9a-fA-F]+|\d+))L?""").findAll(body).mapNotNull { parseLong(it.groupValues[1]) }.toList()
         val flags = (if (dsl) call("accessFlags") else arg("accessFlags")).orEmpty()
         val isStatic = if ("STATIC" in flags) true else null
         val ctor = "CONSTRUCTOR" in flags
-        // custom { method, classDef -> method.name == "x" && classDef.type == "Lx;" }
         val name = Regex("""(?:method|methodDef)\.name\s*==\s*"([^"]+)"""").find(body)?.groupValues?.get(1)
         val classExact = Regex("""classDef\.(?:type|toString\(\))\s*==\s*"(L[^"]+;)"""").find(body)?.groupValues?.get(1)
         val classSuffix = Regex("""classDef\.(?:type\.)?endsWith\(\s*"([^"]+)"""").find(body)?.groupValues?.get(1)
@@ -80,6 +83,11 @@ object Fingerprints {
             val n = Regex("""name\s*=\s*"([^"]+)"""").find(c.groupValues[1])?.groupValues?.get(1)
             if (owner != null && n != null) "${jvm(owner)}#$n" else null
         }.toList()
+
+        // 解析 Morphe / ReVanced 结构化 filters 顺序与位置距离约束（MatchAfterImmediately / MatchAfterWithin）
+        val filtersBlock = arg("filters") ?: call("filters")
+        val instructionSteps = parseInstructionSteps(filtersBlock, opcodesBlock)
+
         val owner = (classExact ?: definingClass)?.let { TypeRef.Exact(jvm(it)) }
         if (classSuffix != null && owner == null) notes += "$id：类名按后缀匹配（$classSuffix），DexAdapt 写不了，没带上"
         if (Regex("""\bcustom\s*\{|customFingerprint""").containsMatchIn(body) && name == null && classExact == null && classSuffix == null) {
@@ -94,6 +102,7 @@ object Fingerprints {
             isStatic = isStatic,
             numbers = numbers,
             opcodes = opcodes,
+            instructionSteps = instructionSteps,
         )
         if (shape == MethodShape() && owner == null && calls.isEmpty()) {
             notes += "$id：一个条件都没认出来，跳过"
@@ -101,6 +110,104 @@ object Fingerprints {
         }
         out += MethodSymbol(id, MethodQuery(owner = owner, shape = shape, callsExact = calls))
     }
+
+    /**
+     * 解析 Morphe/ReVanced 的 `filters` 块或带位置约束的指令序列，保留顺序与 `maxGap`：
+     * - `MatchAfterImmediately` -> `maxGap = 0`；
+     * - `MatchAfterWithin(N)` -> `maxGap = N`；
+     * - `MatchAfterAnywhere` / `MatchFirst` / 缺省 -> `maxGap = null`。
+     */
+    private fun parseInstructionSteps(filtersBlock: String?, opcodesBlock: String?): List<InstructionStep> {
+        val steps = ArrayList<InstructionStep>()
+        if (filtersBlock != null) {
+            var pos = 0
+            var pendingAnyGap = 0
+            while (pos < filtersBlock.length) {
+                val match = FILTER_CALL.find(filtersBlock, pos) ?: break
+                val kind = match.groupValues[1]
+                val openParen = match.range.last
+                val content = block(filtersBlock, openParen, '(', ')') ?: break
+                pos = openParen + content.length + 2
+
+                val explicitGap = parseLocationMaxGap(content)
+                if (kind == "anyInstruction") {
+                    pendingAnyGap++
+                    continue
+                }
+                val effectiveGap = when {
+                    explicitGap != null -> explicitGap + pendingAnyGap
+                    pendingAnyGap > 0 -> pendingAnyGap
+                    else -> null
+                }
+                pendingAnyGap = 0
+
+                val step = when (kind) {
+                    "string" -> {
+                        val s = strings(content).firstOrNull()
+                        val contains = "StringComparisonType.CONTAINS" in content
+                        if (s == null) null
+                        else if (contains) InstructionStep(stringContains = s, maxGap = effectiveGap)
+                        else InstructionStep(string = s, maxGap = effectiveGap)
+                    }
+                    "literal" -> {
+                        val n = Regex("""(-?(?:0x[0-9a-fA-F]+|\d+))L?""").find(content)?.groupValues?.get(1)?.let(::parseLong)
+                        n?.let { InstructionStep(number = it, maxGap = effectiveGap) }
+                    }
+                    "opcode" -> {
+                        val op = Regex("""Opcode\.([A-Z0-9_]+)""").find(content)?.groupValues?.get(1)?.let(::normalizeOpcode)
+                        op?.let { InstructionStep(opcode = it, maxGap = effectiveGap) }
+                    }
+                    "methodCall" -> {
+                        val defCls = Regex("""definingClass\s*=\s*"(L[^"]+;)"""").find(content)?.groupValues?.get(1)
+                        val mName = Regex("""name\s*=\s*"([^"]+)"""").find(content)?.groupValues?.get(1)
+                        if (defCls != null && mName != null) {
+                            InstructionStep(callExact = "${jvm(defCls)}#$mName", maxGap = effectiveGap)
+                        } else null
+                    }
+                    "fieldAccess" -> {
+                        val op = Regex("""Opcode\.([A-Z0-9_]+)""").find(content)?.groupValues?.get(1)?.let(::normalizeOpcode)
+                        val access = when {
+                            op == null -> FieldAccess.ANY
+                            op.startsWith("iget") || op.startsWith("sget") -> FieldAccess.READ
+                            op.startsWith("iput") || op.startsWith("sput") -> FieldAccess.WRITE
+                            else -> FieldAccess.ANY
+                        }
+                        InstructionStep(opcode = op, fieldAccess = access, maxGap = effectiveGap)
+                    }
+                    else -> null
+                }
+                if (step != null) steps += step
+            }
+            if (steps.isNotEmpty()) return steps
+        }
+
+        // 若未提供 filters 块，检查 opcodes 块是否显式使用了连续模式（含 null 精确单指令占位）
+        if (opcodesBlock != null && "null" in opcodesBlock) {
+            val tokens = opcodesBlock.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            var gap = 0
+            for (tok in tokens) {
+                if (tok == "null") {
+                    if (steps.isNotEmpty()) gap++
+                } else {
+                    val op = Regex("""Opcode\.([A-Z0-9_]+)""").find(tok)?.groupValues?.get(1)?.let(::normalizeOpcode) ?: continue
+                    val stepGap = if (steps.isEmpty()) null else gap
+                    steps += InstructionStep(opcode = op, maxGap = stepGap)
+                    gap = 0
+                }
+            }
+            if (steps.size >= 2) return steps
+        }
+        return emptyList()
+    }
+
+    private fun parseLocationMaxGap(argsText: String): Int? {
+        if ("MatchAfterImmediately" in argsText) return 0
+        Regex("""MatchAfterWithin\s*\(\s*(\d+)\s*\)""").find(argsText)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        return null
+    }
+
+    private fun normalizeOpcode(raw: String): String =
+        raw.lowercase().replace('_', '-').replace("-jumbo", "/jumbo")
 
     // ---- QAuxiliary ----
 
@@ -117,11 +224,16 @@ object Fingerprints {
             val declaring = Regex("""declaringClass\s*(?::\s*\w+\s*)?=\s*"([^"]+)"""").find(body)?.groupValues?.get(1)?.replace('/', '.')?.removePrefix("L")?.removeSuffix(";")
             val findMethod = Regex("""findMethod\s*(?::\s*\w+\s*)?=\s*(true|false)""").find(body)?.groupValues?.get(1) != "false"
             if (!findMethod) notes += "$id：找的是类（findMethod = false），DexAdapt 里应写成类符号，这里按方法转"
-            if (trait.size > 1) notes += "$id：QAuxiliary 的 ${trait.size} 个特征字符串是“或”，只用了第一个（其余：${trait.drop(1).joinToString("、")}）"
             if (trait.isEmpty()) { notes += "$id：没有特征字符串，跳过"; continue }
             // declaringClass 在 QAuxiliary 里常是混淆前的名字、只用于缓存，不一定能直接用：没混淆的才当所属类
             val owner = declaring?.takeIf { d -> d.split('.').all { it.length > 2 } }?.let { TypeRef.Exact(it) }
-            out += MethodSymbol(id, MethodQuery(owner = owner, shape = MethodShape(strings = listOf(trait.first()))))
+            val shape = if (trait.size > 1) {
+                notes += "$id：QAuxiliary 的 ${trait.size} 个特征字符串是“或”，已完整映射为 anyStrings"
+                MethodShape(anyStrings = trait)
+            } else {
+                MethodShape(strings = listOf(trait.first()))
+            }
+            out += MethodSymbol(id, MethodQuery(owner = owner, shape = shape))
         }
         return Imported(out, notes)
     }
@@ -154,6 +266,8 @@ object Fingerprints {
                 if (q.usesFields.isNotEmpty()) add("字段读写")
                 if (sh.numbers.isNotEmpty()) add("数字常量 ${sh.numbers}")
                 if (sh.annotations.isNotEmpty()) add("注解")
+                if (sh.instructionSteps.isNotEmpty()) add("结构化指令步骤")
+                if (sh.usesResources.isNotEmpty()) add("资源名 ${sh.usesResources}")
                 if (q.packagePrefix != null) add("包 ${q.packagePrefix}")
             }
             if (lost.isNotEmpty()) appendLine("    // ${s.id}：ReVanced 写不了的条件：${lost.joinToString("、")}")

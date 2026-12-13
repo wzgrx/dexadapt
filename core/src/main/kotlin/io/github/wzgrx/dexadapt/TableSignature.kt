@@ -33,10 +33,12 @@ object TableSignature {
     }
 
     /** [signature] 是不是 [publicKey] 对应的私钥给 [content] 签的。格式不对也返回 false。 */
-    fun verify(content: ByteArray, signature: String, publicKey: String): Boolean = runCatching {
+    fun verify(content: ByteArray, signature: String, publicKey: String): Boolean = try {
         val s = Signature.getInstance(ALGORITHM).apply { initVerify(public(publicKey)); update(content) }
         s.verify(Base64.getDecoder().decode(signature.trim()))
-    }.getOrDefault(false)
+    } catch (_: Exception) {
+        false
+    }
 
     private fun private(key: String): PrivateKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(key.trim())))
     private fun public(key: String): PublicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(key.trim())))

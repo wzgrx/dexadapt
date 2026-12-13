@@ -32,7 +32,7 @@ class CacheIntegrityTest {
         val header = ByteArrayOutputStream().apply {
             DataOutputStream(this).use { out ->
                 out.writeInt(0x44584149)
-                out.writeInt(3)
+                out.writeInt(IndexCache.FORMAT)
                 out.writeUTF("dex")
             }
         }.toByteArray()

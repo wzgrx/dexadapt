@@ -1,8 +1,9 @@
 package io.github.wzgrx.dexadapt.cli
 
-import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.Resolved
+import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.io.AtomicFiles
 import io.github.wzgrx.dexadapt.resolve.SymbolGraph
 import io.github.wzgrx.dexadapt.resolve.SymbolMargin
 import io.github.wzgrx.dexadapt.spec.Spec
@@ -13,8 +14,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import java.util.concurrent.CancellationException
 
 /** 每个包、构建、DEX 身份和引擎一个记录；每行按自己的查询及递归依赖匹配。 */
 internal object IncrementalMargins {
@@ -22,8 +22,11 @@ internal object IncrementalMargins {
     private const val FORMAT = "symbol-rows-v2"
     private const val MAX_BYTES = 32L * 1024 * 1024
 
-    @Serializable data class Row(val fingerprint: String, val margin: MatrixCache.Margin?)
-    @Serializable data class Snapshot(
+    @Serializable
+    data class Row(val fingerprint: String, val margin: MatrixCache.Margin?)
+
+    @Serializable
+    data class Snapshot(
         val spec: String,
         val table: String,
         val rows: Map<String, Row>,
@@ -38,7 +41,9 @@ internal object IncrementalMargins {
     ): Map<String, Resolved> = table.entries.filterKeys {
         it !in absent && current[it]?.let { fingerprint -> previous[it] == fingerprint } == true
     }
-    @Serializable private data class Record(val key: String, val snapshot: Snapshot, val checksum: String)
+
+    @Serializable
+    private data class Record(val key: String, val snapshot: Snapshot, val checksum: String)
 
     data class Result(val rows: Map<String, Row>, val margins: List<SymbolMargin>, val reused: Int, val computed: Int)
 
@@ -88,27 +93,24 @@ internal object IncrementalMargins {
         return Result(rows, margins, reused, computed)
     }
 
-    fun read(dir: File, key: String): Snapshot? = runCatching {
+    fun read(dir: File, key: String): Snapshot? = try {
         val file = File(dir, "$key.json")
         require(file.length() in 1..MAX_BYTES)
         val record = json.decodeFromString(Record.serializer(), file.readText())
         require(record.key == key && checksum(record.snapshot) == record.checksum)
         record.snapshot
-    }.getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
+    /** 改用 `:core` [AtomicFiles] 原子持久化，支持 `ATOMIC_MOVE` 降级与 Windows 只读目标处理。 */
     fun write(dir: File, key: String, snapshot: Snapshot) {
-        Files.createDirectories(dir.toPath())
-        val temp = Files.createTempFile(dir.toPath(), "$key.", ".tmp")
-        try {
-            val text = json.encodeToString(Record.serializer(), Record(key, snapshot, checksum(snapshot)))
-            temp.toFile().outputStream().use { stream ->
-                stream.write(text.toByteArray(Charsets.UTF_8))
-                stream.fd.sync()
-            }
-            Files.move(temp, File(dir, "$key.json").toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temp)
-        }
+        val text = json.encodeToString(Record.serializer(), Record(key, snapshot, checksum(snapshot)))
+        AtomicFiles.writeText(File(dir, "$key.json"), text, fsync = true)
     }
 
     private fun checksum(snapshot: Snapshot): String = MatrixCache.hash(json.encodeToString(Snapshot.serializer(), snapshot))

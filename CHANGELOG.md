@@ -1,5 +1,34 @@
 # 更新日志
 
+## 0.17.0 · 宿主运行时安全熔断、API 102 深度集成、流式 ELF/ARM64/ARSC 引擎与全链路加固
+
+- **`:core` / `:dexlib` / `:dexkit` / `:dexkit-desktop` 解析与引擎底座升级**：
+  - 新增统一原子文件写入工具 `AtomicFiles`（唯一临时文件 + 可选 `fsync` + `ATOMIC_MOVE` 跨分区/Windows 回退）与统一元数据门面 `DexAdaptEngine`（自动生成 `VERSION` / `RESOLVER_DIGEST`）。
+  - 扩展 `SymbolTable`（`isStagedPartial`、`notApplicable`、`dexProofs`、`multiEntries`）、`SymbolResolver.isAbsentInBuild`、`MarginReport.forBuild`/`ofBuilds`（支持同 `versionCode` 多渠道构建）、`Spec.apps`（多宿主包声明）、`MultiSymbol`（多目标批量绑定）、`InstructionStep` 与 `MethodShape.usesResources`（资源名匹配）。
+  - `DexIndex` 与 `IndexCache` 新增注解/反调用二级索引与流式缓存优化；`DexKitSource` 补齐 `usesResources`、精确描述符、注解与多条件联合下推；`RecyclableScan` 支持有界内存与分片扫描；`DesktopDexKit` 强化跨平台加载校验。
+- **`:runtime` 生产级熔断、多 `ClassLoader` 链与热叠加**：
+  - 新增 `HookCircuitBreaker`（`CLOSED -> OPEN -> HALF_OPEN`，按 `symbolId`/`featureId` 隔离、`BreakerPolicy`、`BreakerTelemetry`、换表自动复位）与 `DynamicDexObserver`（轻量动态 DEX / 热修复只读观测器）。
+  - 修复 `SymbolHooks.onMainThread()` 热点反射（`by lazy` 静态缓存 `Method` + 零反射外部注入）并在 `Gate` 中可选集成 `HookCircuitBreaker` 与 `AliasSymbol` 重载。
+  - `SymbolLinker` 新增多 `ClassLoader` 优先级链 `attachClassLoader(loader, tag, priority): AutoCloseable`、热叠加 `mergeOverlay` / `mergeOverlayWithTransaction`、`AliasSymbol` 全套重载、`clazzOrNull`/`fieldOrNull`、`$id` 类型名解析与内置线程局部 `MissRecorder`。
+  - `InstalledDexIdentityCache` 新增 `withPackageTickets` 与事件驱动 `awaitTicket` / `getOrComputeTicket`（零 `Thread.sleep` 忙等）并改用 `AtomicFiles`；`DirectoryAdaptationStore` 改用 `AtomicFiles` 并新增可选 LRU 条目/字节上限；`AdaptPolicy` 新增 `canonicalDelivery` / `equivalentDelivery` 与基于 `isStagedPartial` 的精准选表。
+- **`:android-runtime` 多进程修复与宿主基础设施下沉**：
+  - 修复 `StageChannel` 多进程宿主覆盖 P0 Bug（按包名多端点 `CopyOnWriteArrayList` + Binder 去重 + 单包上限 16 + 单端点隔离淘汰）；`DigestChannel` 补齐 API < 28 `GET_SIGNATURES` 回退、按名 Single-Flight 并发合并与有界 `attempted` 淘汰；所有宿主默认后台线程均使用 `<=15` 字节中性名称并支持注入自定义 `Executor`。
+  - 下沉 `SafeNativeLibraryLoader`（安全 `.so` `code_cache` 提取 + `lstat` UID 校验 + 文件锁 + SHA-256 + `0400` 原子替换）、`DynamicDexAdapter`（两阶段延迟类等待器）、`FileContractStore`、`RemoteFileTableChannel`、`IsolatedScanPolicy`、`PreFlightScanner`（Split-APK 聚类与防 ZIP 炸弹预检）与 `HostRuntimeAdapterClient`（指数退避自愈 + 令牌续约）。
+- **`:hooks` 生产级 `SafeHook` / `CrashGuard` / API 102 / `KavaRefBridge`**：
+  - 新增 `SafeHook`（`ChainCall`、`HostThrew` 零栈异常边界、`SkipHook`/`ThrowToHost`/`Circuit`/`sameHookValue`/`HookEvidence`/`InstallRecorder`）与 `ActiveHookStack`（零分配 Seqlock + R8 混淆免疫 `ClassLoader` 归因）+ `CrashGuard` / `JavaCrashBlackboxHandler`（4 级归因 + `HOST_CALL_BOUNDARY` 截断 + 防覆盖链）+ `FeatureQuarantineStore`（2-Strike 滑动窗口隔离 + `resetToken` 复位）+ `DiagnosticRedact`。
+  - 全面升级 `LibXposedHooks` 至 `libxposed:api:102.0.0`：`setId(symbol.id)`、`withSnapshot`、`GuardedXposedChain` 区分回调异常与宿主异常、`AliasSymbol`、`hookClassInitializer`、`deoptimize`/`deoptimizeAll`、`invoker` 与 `replaceHook`。
+  - 修复 `YukiHooks` `ThreadLocal<ArrayDeque<Boolean>>` 异常栈泄漏；新增 `KavaRefBridge`（`SymbolLinker.kavaClass`/`kavaMethod`/`kavaConstructor`/`kavaField`）。
+- **`:apk` / `:diff` / `:synth` / `:libs` 深度增强**：
+  - `ApkSet` 递归支持 `bundletool` `splits/*.apk` 与外层快路径校验，新增 `ApkInspector.hasDex`；新增 `ArscTable` 轻量二进制 `resources.arsc` 解析器并通过 `SymbolSource.withArsc` 打通 `MethodShape.usesResources`。
+  - `Elf` 补齐 `machine`/`machineName`、节头表、`pltImports`、C++ Itanium Demangler；新增 `ElfPatternScanner`（128KB 滑窗 AOB + `ByteAhoCorasick`）与 `Arm64XrefScanner`（ARM64 `ADRP+ADD/LDR` 字符串交叉引用 + `RegisterNatives` 候选表）；`FlutterSnapshotInspector` 切换单遍 Aho-Corasick、新增 `libflutter.so` 引擎/Dart SDK 版本扫描与指令段 AOB 锚定；`NativeSymbolResolver` 支持按 `(apk, entryName, abi)` 分组单次解析与多 ABI 模式 `AbiMode`。
+  - `NativeDiff` 复用 `FlutterSnapshotInspector.inspectParsed` 消除双重解析并检测 `buildId` 与 `st_size` 漂移；`ClassMatcher` 支持宽容分桶、两阶段二分图方法配对与 R8 `$r8$classId` 合并类识别。
+  - `Suggester` / `Repair` 接入 `ResolutionFunnel` 自动生成最小负向排斥约束与参数漂移 `MethodVariant`/`paramsAt` 方案。
+  - `LibraryDb` / `LibraryScanner` 升级 `BitSet`（FORMAT 3，兼容读取 FORMAT 2），彻底破除 64 版本硬上限。
+- **`:cli` / `:jadx-plugin` 增强**：
+  - `MatrixCache` 与 `IncrementalMargins` 统一切换 `AtomicFiles`；`Engines.open` 自动挂载 `ArscTable`；修复 `matrix --incremental` 忽略 `ChannelScope` 的 `absent` Bug 并为 `resolve`/`probe`/`lint` 补齐 `--channel` 参数；新增 `diagnose`、`native-inspect`（同步注册 MCP `diagnose` / `native_inspect` 工具）与 `align-dex` 命令；强化 `audit`（`--max-shape-only` / `--baseline` / `--max-drift-pct` / `--parity`）。
+  - `jadx-plugin` 新增 YAML 与 Kotlin DSL 双格式导出切换及 Split-APK 友好提示。
+- **全仓质量门禁**：保持 100% 既有公开 API、spec v1–v3 与 `SymbolTable` JSON 向后兼容；全仓 13 模块 `src/main` 0 `runCatching`、0 `!!`、Kotlin 2.5.0 `-Werror` 0 警告。
+
 ## 0.16.0
 
 - 升级至 Kotlin 2.5.0、Gradle 9.9.4 和 DexKit 2.3.1。所有模块继续将编译警告视为错误，清除各模块 `src/main` 中的 `!!` 和未消费的 `runCatching` 结果。

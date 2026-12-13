@@ -52,7 +52,7 @@ data class BuildAuditReport(
     val missing: Int,
     /** 多候选歧义数。 */
     val ambiguous: Int,
-    /** 因未声明目标碰撞被阻断的符号数。 */
+    /** 因未声明目标碰撞（含传递级联碰撞）被阻断的符号数。 */
     val collided: Int,
     /** 因 `absentIn` 或 `ChannelScope` 在本构建不适用的符号数。 */
     val absent: Int,
@@ -109,7 +109,8 @@ object AuditEngine {
         flutterSnapshotHash: String? = null,
         elapsedMs: Long = 0,
     ): BuildAuditReport {
-        val total = catalog.symbols.size
+        val publicSymbols = catalog.publicSymbols
+        val total = publicSymbols.size + catalog.multiSymbols.size
         val byId = catalog.symbols.associateBy { it.id }
 
         // 结合 table.collisions 与 entries 二次核查（兼容 strictCollisions = false 生成的表）
@@ -131,7 +132,7 @@ object AuditEngine {
         for ((id, reason) in table.missing.entries.sortedBy { it.key }) {
             val diag = table.diagnostics[id]
             val kind = when {
-                diag?.status == "collision" || reason.startsWith("collision:") -> "collision"
+                isCollisionReason(diag, reason) -> "collision"
                 diag?.status == "ambiguous" || AMBIGUOUS_PREFIX.containsMatchIn(reason) -> "ambiguous"
                 else -> "no_match"
             }
@@ -148,25 +149,32 @@ object AuditEngine {
             )
         }
 
-        val resolvedCount = table.entries.size
-        val absentCount = table.absent.size
+        val resolvedCount = table.entries.size + table.multiEntries.size
+        val absentSet = LinkedHashSet<String>(table.absent.size + table.notApplicable.size)
+        absentSet.addAll(table.absent)
+        absentSet.addAll(table.notApplicable)
+        val absentCount = absentSet.size
         val conserved = resolvedCount + missingCount + ambiguousCount + collidedCount + absentCount == total
         val applicable = (total - absentCount).coerceAtLeast(0)
         val coverage = if (applicable == 0) 100.0 else (resolvedCount * 10000.0 / applicable).toLong() / 100.0
 
         val criticalMisses = if (policy.criticalPrefixes.isEmpty()) emptyList() else {
-            catalog.symbols
+            val singleMisses = publicSymbols
                 .filter { sym -> policy.criticalPrefixes.any { sym.id.startsWith(it) } }
-                .filter { sym -> sym.id !in table.absent && sym.id !in table.entries }
+                .filter { sym -> sym.id !in absentSet && sym.id !in table.entries }
                 .map { it.id }
-                .sorted()
+            val multiMisses = catalog.multiSymbols
+                .filter { sym -> policy.criticalPrefixes.any { sym.id.startsWith(it) } }
+                .filter { sym -> sym.id !in absentSet && sym.id !in table.multiEntries }
+                .map { it.id }
+            (singleMisses + multiMisses).sorted()
         }
 
         val reasons = ArrayList<String>()
         if (!conserved) reasons += "四态不守恒($resolvedCount+$missingCount+$ambiguousCount+$collidedCount+$absentCount!=$total)"
         if (!splitSignaturesConsistent) reasons += "拆分包签名不一致(${splitSignatureErrors.size})"
         if (criticalMisses.isNotEmpty()) reasons += "关键域缺失 ${criticalMisses.size} 个(${criticalMisses.take(5).joinToString()})"
-        if (!policy.allowCollisions && collisions.isNotEmpty()) reasons += "未声明碰撞 ${collisions.size} 组"
+        if (!policy.allowCollisions && (collisions.isNotEmpty() || collidedCount > 0)) reasons += "未声明碰撞 ${collisions.size} 组（受阻符号 $collidedCount 个）"
         if (ambiguousCount > policy.maxAmbiguous) reasons += "歧义符号 $ambiguousCount > ${policy.maxAmbiguous}"
 
         val verdict = when {
@@ -210,6 +218,15 @@ object AuditEngine {
             elapsedMs = elapsedMs,
         )
     }
+
+    /** 统一识别直接碰撞与依赖传递级联碰撞（修复别名/下游方法级联碰撞被误归为普通 missing 的问题）。 */
+    private fun isCollisionReason(diag: ResolutionFunnel?, reason: String): Boolean =
+        diag?.status == "collision" ||
+            diag?.status == "collision_cascade" ||
+            reason.startsWith("collision:") ||
+            reason.startsWith("collision cascade") ||
+            ": collision:" in reason ||
+            "collision cascade" in reason
 
     fun summarize(catalog: Catalog, builds: List<BuildAuditReport>, policy: AuditPolicy = AuditPolicy()): AuditReport {
         val totalCollisions = builds.sumOf { it.collisions.size }
