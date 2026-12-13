@@ -26,9 +26,12 @@ import io.github.wzgrx.dexadapt.resolve.MethodView
 import io.github.wzgrx.dexadapt.resolve.SymbolSource
 import io.github.wzgrx.dexadapt.resolve.packageOf
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 class ClassInfo(
@@ -194,7 +197,8 @@ class DexIndex private constructor(
     override fun candidateClasses(q: ClassQuery, typeName: (TypeRef) -> String): Sequence<ClassView> {
         var best: List<ClassInfo>? = null
         fun consider(list: List<ClassInfo>) {
-            if (best == null || list.size < best!!.size) best = list
+            val current = best
+            if (current == null || list.size < current.size) best = list
         }
         q.superclass?.let { consider(subclassesBySuper[typeName(it)].orEmpty()) }
         for (iface in q.interfaces) consider(implementersByInterface[typeName(iface)].orEmpty())
@@ -278,19 +282,21 @@ class DexIndex private constructor(
             val shards: List<List<ClassInfo>>
             val digest: String
             if (isZip) {
-                val entryNames = ZipFile(apk).use { zip ->
-                    zip.entries().asSequence()
-                        .map { it.name }
-                        .filter { it.matches(CLASSES_DEX) }
-                        .sortedWith(compareBy({ it.length }, { it }))
-                        .toList()
-                }
                 digest = knownDigest ?: DexDigest.of(apk)
-                shards = parseZipEntriesParallel(apk, entryNames)
+                shards = ZipFile(apk).use { zip ->
+                    val entries = zip.entries().asSequence()
+                        .filter { it.name.matches(CLASSES_DEX) }
+                        .sortedWith(compareBy({ it.name.length }, { it.name }))
+                        .toList()
+                    parseZipEntriesParallel(zip, entries)
+                }
             } else {
                 val container = DexFileFactory.loadDexContainer(apk, Opcodes.getDefault())
                 val entryNames = container.dexEntryNames.sortedWith(compareBy({ it.length }, { it }))
-                shards = entryNames.map { entryName -> parseDexFile(container.getEntry(entryName)!!.dexFile) }
+                shards = entryNames.map { entryName ->
+                    val entry = container.getEntry(entryName) ?: throw IOException("找不到 DEX 条目 $entryName")
+                    parseDexFile(entry.dexFile)
+                }
                 digest = knownDigest ?: Hex.of(MessageDigest.getInstance("SHA-256").digest(apk.readBytes()))
             }
 
@@ -312,26 +318,23 @@ class DexIndex private constructor(
             }
         }.getOrDefault(false)
 
-        private fun parseZipEntriesParallel(apk: File, entryNames: List<String>): List<List<ClassInfo>> {
-            if (entryNames.isEmpty()) return emptyList()
-            if (entryNames.size == 1) {
-                val bytes = ZipFile(apk).use { zip -> zip.getInputStream(zip.getEntry(entryNames[0])).readBytes() }
-                return listOf(parseDexFile(DexBackedDexFile(Opcodes.getDefault(), bytes)))
+        private fun parseZipEntriesParallel(zip: ZipFile, entries: List<ZipEntry>): List<List<ClassInfo>> {
+            fun parseEntry(entry: ZipEntry): List<ClassInfo> {
+                val input = zip.getInputStream(entry) ?: throw IOException("找不到 DEX 条目 ${entry.name}")
+                val bytes = input.use { it.readBytes() }
+                return parseDexFile(DexBackedDexFile(Opcodes.getDefault(), bytes))
             }
-            val threads = minOf(entryNames.size, Runtime.getRuntime().availableProcessors().coerceIn(2, 8))
+            if (entries.size <= 1) return entries.map(::parseEntry)
+            val threads = minOf(entries.size, Runtime.getRuntime().availableProcessors().coerceIn(2, 8))
             val pool = Executors.newFixedThreadPool(threads) { task ->
                 Thread(task, "dexadapt-dex-parse").apply { isDaemon = true }
             }
             return try {
-                val tasks = entryNames.map { entryName ->
-                    Callable {
-                        val bytes = ZipFile(apk).use { zip ->
-                            zip.getInputStream(zip.getEntry(entryName)).readBytes()
-                        }
-                        parseDexFile(DexBackedDexFile(Opcodes.getDefault(), bytes))
-                    }
-                }
+                val tasks = entries.map { entry -> Callable { parseEntry(entry) } }
                 pool.invokeAll(tasks).map { it.get() }
+            } catch (e: ExecutionException) {
+                // 和单条目解析保持相同的异常类型及原始堆栈。
+                throw e.cause ?: e
             } finally {
                 pool.shutdownNow()
             }

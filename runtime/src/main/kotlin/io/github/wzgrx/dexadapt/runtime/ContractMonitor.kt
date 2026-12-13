@@ -95,7 +95,7 @@ class ContractMonitor(
     private fun persist() {
         val snapshot = progress.filterValues { it.verdict != Verdict.OBSERVING }
             .mapValues { (_, p) -> if (p.verdict == Verdict.PASSED) "passed" else "violated:${p.reason.orEmpty()}" }
-        runCatching { store?.save(tableKey, snapshot) }.onFailure { log("contract verdicts not saved: ${it.message}") }
+        try { store?.save(tableKey, snapshot) } catch (t: Throwable) { log("contract verdicts not saved: ${t.message}") }
     }
 
     /** 不满足的原因；满足时为 null。 */

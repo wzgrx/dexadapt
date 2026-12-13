@@ -25,7 +25,7 @@ object RecyclableScan {
     var idleMillis: Long = 60_000
         set(value) {
             field = value
-            runCatching { DexKitCacheBridge.idleTimeoutMillis = value }
+            try { DexKitCacheBridge.idleTimeoutMillis = value } catch (_: Throwable) {}
         }
 
     /** 用 [apks]（base 在前，自动跳过无 DEX 拆分包）的数据源跑 [block]；[block] 的异常原样抛出。 */
@@ -51,7 +51,7 @@ object RecyclableScan {
 
     /** 释放全部桥（例如宿主升级后旧安装包的桥用不上了）。 */
     fun releaseAll() {
-        bridges.values.forEach { runCatching { it.destroy() } }
+        bridges.values.forEach { try { it.destroy() } catch (_: Throwable) {} }
         bridges.clear()
     }
 
@@ -59,21 +59,22 @@ object RecyclableScan {
         val key = "${apk.path}:${apk.length()}:${apk.lastModified()}"
         bridges[key]?.takeIf { !it.isRetired() }?.let { return it }
         // 同一路径换了文件（宿主升级）：旧的不用了
-        bridges.keys.filter { it.startsWith(apk.path + ":") && it != key }.forEach { k -> bridges.remove(k)?.let { runCatching { it.destroy() } } }
+        bridges.keys.filter { it.startsWith(apk.path + ":") && it != key }.forEach { k -> bridges.remove(k)?.let { try { it.destroy() } catch (_: Throwable) {} } }
         return DexKitCacheBridge.create(tag, apk.path).also { bridges[key] = it }
     }
 
     @Synchronized
     private fun init(warn: (String, Throwable) -> Unit): Boolean {
         ready?.let { return it }
-        ready = runCatching {
+        val initialized = runCatching {
             DexKitCacheBridge.init(MemoryCache())
             DexKitCacheBridge.idleTimeoutMillis = idleMillis
         }.recoverCatching { e ->
             // 别人（同一进程里的别的代码）已经初始化过也能用
             if (e !is IllegalStateException || e.message?.contains("only be called once") != true) throw e
         }.onFailure { warn("DexKitCacheBridge.init failed", it) }.isSuccess
-        return ready!!
+        ready = initialized
+        return initialized
     }
 
     @OptIn(org.luckypray.dexkit.annotations.DexKitExperimentalApi::class)

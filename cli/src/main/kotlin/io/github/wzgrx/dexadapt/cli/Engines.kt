@@ -53,9 +53,9 @@ object Engines {
                         val bridge = DexKitBridge.create(file.path).also(bridges::add)
                         DexKitSource(bridge, digest)
                     }
-                    Opened(set, info, combineSource(sources), { bridges.forEach { runCatching { it.close() } } })
+                    Opened(set, info, combineSource(sources), { bridges.forEach { try { it.close() } catch (_: Throwable) {} } })
                 } catch (error: Throwable) {
-                    bridges.forEach { runCatching { it.close() } }
+                    bridges.forEach { try { it.close() } catch (_: Throwable) {} }
                     throw error
                 }
             }

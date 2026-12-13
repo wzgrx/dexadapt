@@ -55,7 +55,7 @@ object DigestChannel {
 
     @Suppress("DEPRECATION")
     fun request(context: Context, uri: Uri, module: String, certificate: String, pkg: String, name: String, observe: (String) -> Unit = {}): String? {
-        fun status(value: String) { runCatching { observe(value) } }
+        fun status(value: String) { try { observe(value) } catch (_: Throwable) {} }
         if (!isValidTicketName(name)) { status("invalid_name"); return null }
         val provider = runCatching { context.packageManager.resolveContentProvider(uri.authority.orEmpty(), 0) }.getOrNull() ?: run { status("provider_unavailable"); return null }
         val uid = trustedUid(context, module, certificate) ?: run { status("module_untrusted_or_invisible"); return null }

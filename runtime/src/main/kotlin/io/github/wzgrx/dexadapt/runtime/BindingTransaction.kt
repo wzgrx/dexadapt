@@ -80,8 +80,8 @@ object BindingTransaction {
                 }
             } catch (e: Exception) {
                 if (failed.isEmpty()) failed += "binding:${e.javaClass.simpleName}"
-                hot.asReversed().forEach { runCatching { it.uninstall() }.onFailure { failed += "uninstall:${it.javaClass.simpleName}" } }
-                runCatching { replace(old) }.onFailure { failed += "restore-table:${it.javaClass.simpleName}" }
+                hot.asReversed().forEach { try { it.uninstall() } catch (t: Throwable) { failed += "uninstall:${t.javaClass.simpleName}" } }
+                try { replace(old) } catch (t: Throwable) { failed += "restore-table:${t.javaClass.simpleName}" }
                 hot.forEach { node -> if (!runCatching { node.install() }.getOrDefault(false)) failed += "restore:${node.id}" }
                 return Result(false, failed = failed)
             }

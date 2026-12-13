@@ -109,7 +109,7 @@ object NativeSymbolResolver {
         var flutterFeatures: String? = null
         val checkFlutter = q.flutterSnapshotRequired || q.expectedSnapshotHash != null || q.requiredSnapshotStrings.isNotEmpty()
         if (checkFlutter) {
-            val snap = FlutterSnapshotInspector.inspect(ch, baseOff, len, abi, q.requiredSnapshotStrings, libFlutterPresent)
+            val snap = FlutterSnapshotInspector.inspectParsed(elf, ch, baseOff, len, abi, q.requiredSnapshotStrings, libFlutterPresent)
             if (q.flutterSnapshotRequired && !snap.isValidAotSnapshot) {
                 return null to "${q.library} ($abi) is not a valid Flutter AOT snapshot"
             }

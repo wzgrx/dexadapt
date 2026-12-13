@@ -31,7 +31,7 @@ class SymbolHooks(
         fun record(thisObject: Any?, args: List<Any?>, result: Any?, onMainThread: Boolean) {
             val m = contracts() ?: return
             if (m.verdict(symbolId) != ContractMonitor.Verdict.OBSERVING) return
-            runCatching { m.record(symbolId, thisObject, args, result, onMainThread) }
+            try { m.record(symbolId, thisObject, args, result, onMainThread) } catch (_: Throwable) {}
         }
     }
 

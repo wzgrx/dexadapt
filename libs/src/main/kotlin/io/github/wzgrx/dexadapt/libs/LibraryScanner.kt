@@ -53,12 +53,13 @@ class LibraryScanner(private val db: LibraryDb, private val minHits: Int = MIN_H
 
     fun scan(index: DexIndex): List<Detection> {
         val pool = index.methodsByString
-        val found = db.libraries.mapNotNull { detect(it, index, pool) }.sortedByDescending { it.hits }
+        val found = db.libraries.mapNotNull { lib ->
+            detect(lib, index, pool)?.let { it to lib }
+        }.sortedByDescending { it.first.hits }
         // 同源库（命中的字符串大多相同）只留分高的
         val kept = ArrayList<Detection>()
         val hitSets = HashMap<String, Set<String>>()
-        for (d in found) {
-            val lib = db.library(d.id)!!
+        for ((d, lib) in found) {
             val mine = lib.features(d.versions.last()).map { it.s }.filter { it in pool }.toSet()
             val dup = kept.any { k -> hitSets.getValue(k.id).let { other -> mine.count { it in other } > mine.size / 2 } }
             if (!dup) {

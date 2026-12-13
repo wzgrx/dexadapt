@@ -142,8 +142,10 @@ class InstalledDexIdentityCache(
             val identity = try {
                 if (reusable && publishesTickets) {
                     val stamp = key(packageName, before)
-                    runCatching { publishTicket(VerifiedDigestTicket.pendingName(stamp),
-                        DigestReadLease(stamp, ticketClock() + 3_000_000_000L).toJson()) }
+                    try {
+                        publishTicket(VerifiedDigestTicket.pendingName(stamp),
+                            DigestReadLease(stamp, ticketClock() + 3_000_000_000L).toJson()).let {}
+                    } catch (_: Throwable) {}
                 }
                 onRead()
                 HostCodeIdentity(packageName, before.installation.versionCode,
@@ -193,7 +195,7 @@ class InstalledDexIdentityCache(
     }.getOrNull()
 
     private fun save(pkg: String, value: Snapshot, identity: HostCodeIdentity) {
-        runCatching {
+        try {
             val file = record(pkg) ?: return
             file.parentFile?.mkdirs()
             val key = key(pkg, value)
@@ -205,7 +207,7 @@ class InstalledDexIdentityCache(
             } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
                 Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     private fun <T> locked(pkg: String, block: (Boolean) -> T): T {

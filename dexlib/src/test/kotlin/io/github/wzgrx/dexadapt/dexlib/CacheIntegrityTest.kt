@@ -2,7 +2,10 @@ package io.github.wzgrx.dexadapt.dexlib
 
 import org.junit.*
 import org.junit.Assert.*
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -24,6 +27,46 @@ class CacheIntegrityTest {
         IndexCache.write("corrupt",DexIndex.assemble(emptyList(),"expected"));val f=File(dir,"corrupt.dxi");val bytes=f.readBytes();bytes[8]=(bytes[8].toInt() xor 1).toByte();f.writeBytes(bytes)
         assertNull(IndexCache.read("corrupt"));assertFalse(f.exists())
     }
+    @Test
+    fun `畸形变长整数和超大长度即使摘要正确也会被清理`() {
+        val header = ByteArrayOutputStream().apply {
+            DataOutputStream(this).use { out ->
+                out.writeInt(0x44584149)
+                out.writeInt(3)
+                out.writeUTF("dex")
+            }
+        }.toByteArray()
+        val huge = byteArrayOf(-1, -1, -1, -1, 7)
+        val cases = mapOf(
+            "过长整数" to byteArrayOf(-128, -128, -128, -128, -128, 0, 0, 0),
+            "第五字节溢出" to byteArrayOf(-128, -128, -128, -128, 16, 0, 0),
+            "负长度" to byteArrayOf(-1, -1, -1, -1, 15),
+            "字符串表" to huge,
+            "字符串" to byteArrayOf(1) + huge,
+            "操作码表" to byteArrayOf(0) + huge,
+            "类表" to byteArrayOf(0, 0) + huge,
+            // 一个空字符串、空操作码表、一个类。接口列表长度后只剩 5 字节。
+            "接口列表" to byteArrayOf(1, 0, 0, 1, 0, 0) + huge + ByteArray(5),
+        )
+        val file = File(dir, "bad.dxi")
+        for ((name, body) in cases) {
+            val payload = header + body
+            file.writeBytes(payload + MessageDigest.getInstance("SHA-256").digest(payload))
+            assertNull(name, IndexCache.read("bad"))
+            assertFalse(name, file.exists())
+        }
+    }
+
+    @Test
+    fun `合法长字符串跨越预读缓冲区且保留五字节标志位`() {
+        val text = "中".repeat(70000) + "\u0000\uD800"
+        val cls = ClassInfo("Demo", null, emptyList(), -1, sourceFile = text)
+        IndexCache.write("large", DexIndex.assemble(listOf(cls), "dex"))
+        val result = checkNotNull(IndexCache.read("large", "dex")).classes.getValue("Demo")
+        assertEquals(-1, result.flags)
+        assertEquals(text, result.sourceFile)
+    }
+
     @Test fun `code content identifies cache while repackaging does not`() {
         fun apk(name:String,dex:ByteArray,extra:String):File=File(dir,name).also { f->ZipOutputStream(f.outputStream()).use { z->
             z.putNextEntry(ZipEntry("classes.dex"));z.write(dex);z.closeEntry();z.putNextEntry(ZipEntry("META-INF/test"));z.write(extra.toByteArray());z.closeEntry()

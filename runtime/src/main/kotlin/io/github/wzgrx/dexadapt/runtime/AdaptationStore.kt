@@ -3,6 +3,7 @@ package io.github.wzgrx.dexadapt.runtime
 import io.github.wzgrx.dexadapt.Hex
 import io.github.wzgrx.dexadapt.SymbolTable
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -34,7 +35,12 @@ class DirectoryAdaptationStore(
         val temp = Files.createTempFile(dir.toPath(), "adapt-", ".tmp")
         try {
             temp.toFile().outputStream().use { it.write(bytes); it.fd.sync() }
-            Files.move(temp, path(identity, table.catalog).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            val target = path(identity, table.catalog).toPath()
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
         } finally {
             Files.deleteIfExists(temp)
         }

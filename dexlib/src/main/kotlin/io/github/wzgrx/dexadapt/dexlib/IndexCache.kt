@@ -32,6 +32,8 @@ internal object IndexCache {
     private const val FORMAT = 3
     private const val MAGIC = 0x44584149 // "DXAI"
     private const val STREAM_BUF = 1 shl 16
+    // 即使缓存文件本身很大，也限制单个数组的元素数。超限记录按未命中处理。
+    private const val MAX_ARRAY_LENGTH = 1 shl 24
     private const val DEFAULT_ENTRIES = 64
     private const val DEFAULT_BYTES = 4L * 1024 * 1024 * 1024
     private val maxEntries get() = System.getProperty("dexadapt.cache.maxEntries")?.toIntOrNull()?.takeIf { it > 0 }
@@ -59,10 +61,10 @@ internal object IndexCache {
     fun read(key: String, expectedDigest: String? = null): DexIndex? {
         val f = File(dir ?: return null, "$key.dxi")
         if (!f.isFile) return null
-        return runCatching {
+        val result = try {
             FileInputStream(f).use { raw ->
                 val length = raw.channel.size()
-                check(length > 32L) { "索引记录不完整" }
+                check(length > 32L && length <= maxBytes) { "索引记录长度异常" }
                 val payloadLen = length - 32L
                 val sha = MessageDigest.getInstance("SHA-256")
                 val bounded = BoundedInputStream(raw, payloadLen)
@@ -78,7 +80,15 @@ internal object IndexCache {
                 check(expectedDigest == null || index.dexSha256 == expectedDigest) { "索引DEX身份不匹配" }
                 index
             }
-        }.onFailure { f.delete() }.getOrNull()?.also { f.setLastModified(System.currentTimeMillis()) }
+        } catch (_: Exception) {
+            f.delete()
+            return null
+        } catch (_: OutOfMemoryError) {
+            f.delete()
+            return null
+        }
+        f.setLastModified(System.currentTimeMillis())
+        return result
     }
 
     /** 单遍流式写出 + 增量 SHA-256 + Windows 安全的原子替换。 */
@@ -126,6 +136,9 @@ internal object IndexCache {
     }
 
     private class BoundedInputStream(private val delegate: InputStream, var remaining: Long) : InputStream() {
+        // 只统计载荷，不含摘要。上层 BufferedInputStream 会再加上已预读但尚未消费的字节。
+        override fun available(): Int = minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
+
         override fun read(): Int {
             if (remaining <= 0L) return -1
             val b = delegate.read()
@@ -212,39 +225,66 @@ internal object IndexCache {
         }
     }
 
+    /** 每项至少占用 [minBytes] 字节，在构造容器前校验数量，避免长度乘法溢出。 */
+    private fun DataInputStream.count(minBytes: Int = 1, max: Int = MAX_ARRAY_LENGTH): Int {
+        val n = varint()
+        if (n == 0) return 0
+        check(n in 0..max && n <= available() / minBytes) { "索引记录长度异常：$n" }
+        return n
+    }
+
+    /** 在缓冲层预读 writeUTF 的无符号长度，不回退底层摘要流。 */
+    private fun DataInputStream.boundedUTF(): String {
+        mark(Short.SIZE_BYTES)
+        val bytes = readUnsignedShort()
+        check(bytes <= available()) { "索引 UTF 字符串超出载荷" }
+        reset()
+        return readUTF()
+    }
+
     private fun read(input: DataInputStream): DexIndex {
         check(input.readInt() == MAGIC && input.readInt() == FORMAT) { "not a DexAdapt v$FORMAT index record" }
-        val sha = input.readUTF()
-        val strings = Array(input.varint()) { input.str() }
-        val opRemap = ByteArray(input.varint()) { OpcodeNames.id(input.readUTF()) }
-        fun idList(): List<String> = when (val n = input.varint()) {
+        val sha = input.boundedUTF()
+        val strings = Array(input.count()) { input.str() }
+        val opRemap = ByteArray(input.count(minBytes = 2, max = 255)) { OpcodeNames.id(input.boundedUTF()) }
+        fun stringAt(id: Int = input.varint()): String = strings.getOrNull(id) ?: error("索引字符串编号越界：$id")
+        fun optionalString(): String? = input.varint().let { if (it == 0) null else stringAt(it - 1) }
+        fun idList(): List<String> = when (val n = input.count()) {
             0 -> emptyList()
-            else -> List(n) { strings[input.varint()] }
+            else -> List(n) { stringAt() }
         }
-        fun idSet(): Set<String> = when (val n = input.varint()) {
+        fun idSet(): Set<String> = when (val n = input.count()) {
             0 -> emptySet()
-            else -> HashSet<String>(n * 2).apply { repeat(n) { add(strings[input.varint()]) } }
+            else -> HashSet<String>(minOf(n, 1024) * 2).apply { repeat(n) { add(stringAt()) } }
         }
-        val n = input.varint()
+        // 类、字段、方法的最短编码分别为 8、3、13 个单字节变长整数。
+        val n = input.count(minBytes = 8)
         val classes = ArrayList<ClassInfo>(n)
         repeat(n) {
-            val name = strings[input.varint()]
-            val sup = input.varint().let { if (it == 0) null else strings[it - 1] }
+            val name = stringAt()
+            val sup = optionalString()
             val ifaces = idList()
             val flags = input.varint()
-            val src = input.varint().let { if (it == 0) null else strings[it - 1] }
+            val src = optionalString()
             val c = ClassInfo(name, sup, ifaces, flags, src, idList())
-            repeat(input.varint()) { c.fields += FieldInfo(name, strings[input.varint()], strings[input.varint()], input.varint()) }
-            repeat(input.varint()) {
-                val mName = strings[input.varint()]
+            repeat(input.count(minBytes = 3)) { c.fields += FieldInfo(name, stringAt(), stringAt(), input.varint()) }
+            repeat(input.count(minBytes = 13)) {
+                val mName = stringAt()
                 val params = idList()
-                val ret = strings[input.varint()]
+                val ret = stringAt()
                 val mFlags = input.varint()
                 val ss = idSet(); val calls = idSet(); val refs = idSet()
                 val reads = idSet(); val writes = idSet()
-                val ops = ByteArray(input.varint()).also(input::readFully)
-                for (i in ops.indices) ops[i] = opRemap[ops[i].toInt() and 0xff]
-                val nums = when (val k = input.varint()) { 0 -> emptySet(); else -> HashSet<Long>(k * 2).apply { repeat(k) { add(input.readLong()) } } }
+                val ops = ByteArray(input.count()).also(input::readFully)
+                for (i in ops.indices) {
+                    val id = ops[i].toInt() and 0xff
+                    check(id < opRemap.size) { "索引操作码编号越界：$id" }
+                    ops[i] = opRemap[id]
+                }
+                val nums = when (val k = input.count(minBytes = Long.SIZE_BYTES)) {
+                    0 -> emptySet()
+                    else -> HashSet<Long>(minOf(k, 1024) * 2).apply { repeat(k) { add(input.readLong()) } }
+                }
                 c.methods += MethodInfo(name, mName, params, ret, mFlags, ss, calls, refs, ops, nums, idList(), idList(), reads, writes)
             }
             classes += c
@@ -269,7 +309,7 @@ internal object IndexCache {
     }
 
     private fun DataInputStream.str(): String {
-        val n = varint()
+        val n = count()
         val chars = CharArray(n)
         for (i in 0 until n) {
             val a = readUnsignedByte()
@@ -291,9 +331,14 @@ internal object IndexCache {
     private fun DataInputStream.varint(): Int {
         var r = 0; var s = 0
         while (true) {
+            check(s < 35) { "索引变长整数超过 5 字节" }
             val b = readUnsignedByte()
+            check(s != 28 || b and 0x70 == 0) { "索引变长整数超出 32 位" }
             r = r or ((b and 0x7f) shl s)
-            if (b < 0x80) return r
+            if (b < 0x80) {
+                check(s == 0 || b != 0) { "索引变长整数存在冗余字节" }
+                return r
+            }
             s += 7
         }
     }

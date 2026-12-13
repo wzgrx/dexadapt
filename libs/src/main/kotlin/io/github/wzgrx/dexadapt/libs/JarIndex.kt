@@ -42,24 +42,25 @@ object JarIndex {
 
     fun readClass(bytes: ByteArray): ClassInfo {
         var info: ClassInfo? = null
+        fun currentClass() = checkNotNull(info) { "未读取到类头" }
         ClassReader(bytes).accept(object : ClassVisitor(Opcodes.ASM9) {
             override fun visit(version: Int, access: Int, name: String, signature: String?, superName: String?, interfaces: Array<out String>?) {
                 info = ClassInfo(dotted(name), superName?.let(::dotted), interfaces.orEmpty().map(::dotted), access and 0xffff)
             }
 
             override fun visitSource(source: String?, debug: String?) {
-                val c = info!!
+                val c = currentClass()
                 info = ClassInfo(c.name, c.superName, c.interfaces, c.flags, source).also { n -> n.fields += c.fields; n.methods += c.methods }
             }
 
             override fun visitField(access: Int, name: String, descriptor: String, signature: String?, value: Any?): FieldVisitor? {
-                val c = info!!
+                val c = currentClass()
                 c.fields += FieldInfo(c.name, name, DexIndex.jvmName(descriptor), access and 0xffff)
                 return null
             }
 
             override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?): MethodVisitor {
-                val owner = info!!
+                val owner = currentClass()
                 val strings = LinkedHashSet<String>()
                 val calls = HashSet<String>()
                 val fields = HashSet<String>()
@@ -94,7 +95,7 @@ object JarIndex {
                 }
             }
         }, ClassReader.SKIP_FRAMES)
-        return info!!
+        return currentClass()
     }
 
     private fun dotted(internal: String) = internal.replace('/', '.')

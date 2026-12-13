@@ -116,6 +116,7 @@ class Elf private constructor(
     companion object {
         private const val MAX_DYNSTR_CHUNK = 16 * 1024 * 1024
         private const val MAX_NOTE_BYTES = 64 * 1024
+        private const val MAX_GNU_HASH_ENTRIES = 4_000_000
         private const val SYM_BATCH_COUNT = 2048
 
         /** 兼容旧字节数组入口（轻量场景与单测使用）。 */
@@ -334,7 +335,7 @@ class Elf private constructor(
 
             dynamic?.let { (off, size) ->
                 val entSize = if (is64) 16 else 8
-                val dynLen = minOf(size, 4L * 1024 * 1024).toInt()
+                val dynLen = size.coerceIn(0L, 4L * 1024 * 1024).toInt()
                 val dynBytes = reader.readBytes(off, dynLen)
                 val dynBuf = ByteBuffer.wrap(dynBytes).order(order)
                 var p = 0
@@ -362,10 +363,10 @@ class Elf private constructor(
             } else null
 
             fun readCString(idx: Long): String {
-                if (idx < 0) return ""
+                if (idx < 0 || (strsz > 0 && idx >= strsz)) return ""
                 if (strtabBytes != null) {
+                    if (idx >= strtabBytes.size) return ""
                     val start = idx.toInt()
-                    if (start < 0 || start >= strtabBytes.size) return ""
                     var end = start
                     while (end < strtabBytes.size && strtabBytes[end].toInt() != 0) end++
                     return String(strtabBytes, start, end - start, Charsets.UTF_8)
@@ -379,17 +380,22 @@ class Elf private constructor(
             }
 
             val soname = if (sonameOffset >= 0) readCString(sonameOffset).ifEmpty { null } else null
-            val needed = neededOffsets.map(::readCString)
+            val needed = neededOffsets.map(::readCString).filter { it.isNotEmpty() }
 
             // 6. 符号总数：优先 SHT_DYNSYM，其次 DT_GNU_HASH，再次传统 SysV DT_HASH（nchain）
             val symEntSize = if (is64) 24 else 16
             val symOff = dynsym?.first ?: if (symtabVa != 0L) toOffset(symtabVa) else -1L
+            // 先按切片中的完整条目数限界，再缩窄为 Int。节头和哈希表的计数均不可信。
+            val maxSymbols = if (symOff in 0L until reader.size) {
+                minOf((reader.size - symOff) / symEntSize, Int.MAX_VALUE.toLong()).toInt()
+            } else 0
             val symCount = when {
-                dynsym != null -> (dynsym.second / symEntSize).toInt()
-                gnuHashVa != 0L -> gnuHashSymCount(reader, toOffset(gnuHashVa), is64, order)
+                maxSymbols == 0 -> 0
+                dynsym != null -> (dynsym.second / symEntSize).coerceIn(0L, maxSymbols.toLong()).toInt()
+                gnuHashVa != 0L -> gnuHashSymCount(reader, toOffset(gnuHashVa), is64, order, maxSymbols)
                 sysvHashVa != 0L -> sysvHashSymCount(reader, toOffset(sysvHashVa), order)
                 else -> 0
-            }.coerceAtLeast(0)
+            }.coerceAtMost(maxSymbols)
 
             // 7. 分批流式读取 .dynsym，提取 name / type / binding / imported / st_value / st_size
             val symbols = ArrayList<Sym>(minOf(symCount, 65536))
@@ -442,21 +448,21 @@ class Elf private constructor(
         private fun parseBuildId(bytes: ByteArray, order: ByteOrder): String? {
             if (bytes.size < 12) return null
             val buf = ByteBuffer.wrap(bytes).order(order)
-            var p = 0
+            var p = 0L
             while (p + 12 <= bytes.size) {
-                val namesz = buf.getInt(p)
-                val descsz = buf.getInt(p + 4)
-                val type = buf.getInt(p + 8)
-                p += 12
-                if (namesz < 0 || descsz < 0) break
-                val nameAligned = (namesz + 3) and 3.inv()
-                val descAligned = (descsz + 3) and 3.inv()
-                if (p + nameAligned + descsz > bytes.size) break
-                val name = String(bytes, p, namesz, Charsets.UTF_8).trimEnd('\u0000')
+                val namesz = buf.getInt(p.toInt()).toLong() and 0xffffffffL
+                val descsz = buf.getInt(p.toInt() + 4).toLong() and 0xffffffffL
+                val type = buf.getInt(p.toInt() + 8)
+                val nameAligned = (namesz + 3L) and -4L
+                val descAligned = (descsz + 3L) and -4L
+                val nameOff = p + 12
+                val descOff = nameOff + nameAligned
+                if (descOff + descsz > bytes.size) break
+                val name = String(bytes, nameOff.toInt(), namesz.toInt(), Charsets.UTF_8).trimEnd('\u0000')
                 if (name == "GNU" && type == 3 && descsz > 0) {
-                    return Hex.of(bytes.copyOfRange(p + nameAligned, p + nameAligned + descsz))
+                    return Hex.of(bytes.copyOfRange(descOff.toInt(), (descOff + descsz).toInt()))
                 }
-                p += nameAligned + descAligned
+                p = descOff + descAligned
             }
             return null
         }
@@ -470,31 +476,36 @@ class Elf private constructor(
         }
 
         /** `DT_GNU_HASH` 里最大的符号下标 + 1（流式按需读取 buckets 与尾部 chain，不读整文件）。 */
-        private fun gnuHashSymCount(reader: Reader, off: Long, is64: Boolean, order: ByteOrder): Int {
+        private fun gnuHashSymCount(reader: Reader, off: Long, is64: Boolean, order: ByteOrder, maxSymbols: Int): Int {
             val headBytes = reader.readBytes(off, 16)
             if (headBytes.size < 16) return 0
             val head = ByteBuffer.wrap(headBytes).order(order)
             val nbuckets = head.getInt(0)
             val symoffset = head.getInt(4)
             val bloomSize = head.getInt(8)
-            if (nbuckets < 0 || symoffset < 0 || bloomSize < 0) return 0
+            if (nbuckets !in 1..MAX_GNU_HASH_ENTRIES || bloomSize !in 1..MAX_GNU_HASH_ENTRIES ||
+                symoffset !in 0..maxSymbols
+            ) return 0
             val bloomEntry = if (is64) 8L else 4L
             val bucketsOff = off + 16L + bloomSize.toLong() * bloomEntry
-            val bucketsBytes = reader.readBytes(bucketsOff, nbuckets * 4)
-            if (bucketsBytes.size < nbuckets * 4) return 0
+            val bucketsLength = nbuckets * 4
+            if (bucketsOff < 0 || bucketsOff > reader.size - bucketsLength) return 0
+            val bucketsBytes = reader.readBytes(bucketsOff, bucketsLength)
+            if (bucketsBytes.size < bucketsLength) return 0
             val bucketsBuf = ByteBuffer.wrap(bucketsBytes).order(order)
             var maxBucket = 0
             for (i in 0 until nbuckets) {
                 val b = bucketsBuf.getInt(i * 4)
+                if (b < 0 || b >= maxSymbols) return 0
                 if (b > maxBucket) maxBucket = b
             }
             if (maxBucket < symoffset) return symoffset
-            val chainOff = bucketsOff + nbuckets.toLong() * 4L
+            val chainOff = bucketsOff + bucketsLength
             var idx = maxBucket
             // 按小块向前扫描直到 chain 末尾位 (h & 1 == 1)
-            while (true) {
+            while (idx < maxSymbols) {
                 val chunkStart = chainOff + (idx - symoffset).toLong() * 4L
-                val chunk = reader.readBytes(chunkStart, 256)
+                val chunk = reader.readBytes(chunkStart, minOf(64, maxSymbols - idx) * 4)
                 if (chunk.size < 4) break
                 val cBuf = ByteBuffer.wrap(chunk).order(order)
                 val count = chunk.size / 4

@@ -30,7 +30,7 @@ class DexKitScan private constructor(
     }
 
     override fun close() {
-        bridges.forEach { runCatching { it.close() } }
+        bridges.forEach { try { it.close() } catch (_: Throwable) {} }
         bridges.clear()
     }
 
@@ -76,7 +76,7 @@ class DexKitScan private constructor(
             try {
                 apks.forEach { out += DexKitBridge.create(it.path) }
             } catch (e: Throwable) {
-                out.forEach { runCatching { it.close() } }
+                out.forEach { try { it.close() } catch (_: Throwable) {} }
                 throw e
             }
             return out

@@ -32,7 +32,7 @@ object StageChannel {
             if (getCallingUid() != trustedUid) return false
             data.enforceInterface(DESCRIPTOR)
             val raw = data.readString() ?: return false
-            acceptNotice(getCallingUid(), trustedUid, raw)?.let { runCatching { receive(it) } }
+            acceptNotice(getCallingUid(), trustedUid, raw)?.let { try { receive(it) } catch (_: Throwable) {} }
             return true
         }
     }
@@ -50,7 +50,7 @@ object StageChannel {
         fun subscribe(pkg: String, binder: IBinder): String {
             val death = IBinder.DeathRecipient { targets.computeIfPresent(pkg) { _, old -> if (old.binder === binder) null else old } }
             binder.linkToDeath(death, 0)
-            targets.put(pkg, Target(binder, death))?.let { runCatching { it.binder.unlinkToDeath(it.death, 0) } }
+            targets.put(pkg, Target(binder, death))?.let { try { it.binder.unlinkToDeath(it.death, 0) } catch (_: Throwable) {} }
             schedule()
             return epoch
         }
@@ -60,7 +60,7 @@ object StageChannel {
             schedule()
         }
         private fun remove(pkg: String, target: Target) {
-            if (targets.remove(pkg, target)) runCatching { target.binder.unlinkToDeath(target.death, 0) }
+            if (targets.remove(pkg, target)) try { target.binder.unlinkToDeath(target.death, 0) } catch (_: Throwable) {}
         }
         private fun schedule() {
             if (!queued.compareAndSet(false, true)) return

@@ -166,13 +166,13 @@ object Mcp {
         fun cancel() { if (cancelled.compareAndSet(false, true)) process.get()?.let(::stop) }
         private fun stop(value: Process) {
             Thread({
-                runCatching {
+                try {
                     val children = value.toHandle().descendants().use { it.toList() }
                     children.forEach { it.destroy() }
                     value.destroy()
                     if (!value.waitFor(1, TimeUnit.SECONDS)) value.destroyForcibly()
                     children.filter { it.isAlive }.forEach { it.destroyForcibly() }
-                }
+                } catch (_: Throwable) {}
             }, "dexadapt-cancel").apply { isDaemon = true; start() }
         }
     }
@@ -238,7 +238,7 @@ object Mcp {
                 worker.shutdownNow()
                 worker.awaitTermination(3, TimeUnit.SECONDS)
             }
-            runCatching { Runtime.getRuntime().removeShutdownHook(shutdown) }
+            try { Runtime.getRuntime().removeShutdownHook(shutdown) } catch (_: Throwable) {}
         }
     }
 
@@ -304,8 +304,9 @@ object Mcp {
             }
         }
         if (out == null && tool.defaultOut != null) {
-            out = File(System.getProperty("java.io.tmpdir"), "${tool.defaultOut}-${System.currentTimeMillis()}").path
-            argv += "--out"; argv += out!!
+            val defaultPath = File(System.getProperty("java.io.tmpdir"), "${tool.defaultOut}-${System.currentTimeMillis()}").path
+            out = defaultPath
+            argv += "--out"; argv += defaultPath
         }
         for (p in tool.params) if (p.required && p.name !in args) error("缺少参数 ${p.name}")
 

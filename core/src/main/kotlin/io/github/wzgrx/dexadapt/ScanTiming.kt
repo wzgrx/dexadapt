@@ -14,7 +14,11 @@ class ScanTiming(
     fun cpu(): Long? = if (this === NONE) null else cpuClock()
     fun record(phase: String, elapsed: Long, cpu: Long? = null, symbol: String? = null, cached: Boolean = false, selfNanos: Long? = null, count: Long = 1) {
         if (this === NONE) return
-        runCatching { emit(Sample(phase, elapsed.coerceAtLeast(0), cpu?.coerceAtLeast(0), symbol, cached, selfNanos, count)) }
+        try {
+            emit(Sample(phase, elapsed.coerceAtLeast(0), cpu?.coerceAtLeast(0), symbol, cached, selfNanos, count))
+        } catch (_: Throwable) {
+            // 观察者失败不影响适配正确性
+        }
     }
     fun <T> measure(phase: String, symbol: String? = null, cached: Boolean = false, block: () -> T): T {
         if (this === NONE) return block()

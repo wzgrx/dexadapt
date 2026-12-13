@@ -241,7 +241,7 @@ object AuditEngine {
         appendLine("|---|---|---:|---:|---:|---:|---:|---:|---|---|---:|")
         for (b in report.builds) {
             appendLine(
-                "| `${b.buildId}` (${b.label}) | ${b.channel} | ${b.resolved}/${b.applicable} | ${formatPct(b.coveragePct)}% | " +
+                "| `${cell(b.buildId)}` (${cell(b.label)}) | ${cell(b.channel)} | ${b.resolved}/${b.applicable} | ${formatPct(b.coveragePct)}% | " +
                     "${b.missing} | ${b.ambiguous} | ${b.collided} | ${b.absent} | ${if (b.fourStateConserved) "✓" else "✗"} | " +
                     "**${b.verdict}** | ${b.elapsedMs}ms |",
             )
@@ -253,10 +253,11 @@ object AuditEngine {
             appendLine("## 碰撞明细")
             appendLine()
             for (b in withCollisions) {
-                appendLine("### ${b.buildId}（${b.collisions.size} 组）")
+                appendLine("### ${cell(b.buildId)}（${b.collisions.size} 组）")
                 appendLine()
                 for (c in b.collisions) {
-                    appendLine("- ${if (c.sameGroup) "[同组]" else "[跨组]"} `${c.symbolIds.joinToString(" ↔ ")}` → `${c.target}`")
+                    val ids = cell(c.symbolIds.joinToString(" ↔ "))
+                    appendLine("- ${if (c.sameGroup) "[同组]" else "[跨组]"} `$ids` → `${cell(c.target.toString())}`")
                 }
                 appendLine()
             }
@@ -267,13 +268,13 @@ object AuditEngine {
             appendLine("## 缺失与歧义诊断漏斗")
             appendLine()
             for (b in withFunnels) {
-                appendLine("### ${b.buildId}（${b.missingFunnels.size} 项）")
+                appendLine("### ${cell(b.buildId)}（${b.missingFunnels.size} 项）")
                 appendLine()
                 appendLine("| 符号 | 状态 | 漏斗 / 原因 |")
                 appendLine("|---|---|---|")
                 for (f in b.missingFunnels) {
-                    val detail = f.compactSummary().ifEmpty { f.summary }.replace("|", "\\|")
-                    appendLine("| `${f.symbolId}` | `${f.status}` | $detail |")
+                    val detail = cell(f.compactSummary().ifEmpty { f.summary })
+                    appendLine("| `${cell(f.symbolId)}` | `${cell(f.status)}` | $detail |")
                 }
                 appendLine()
             }
@@ -289,6 +290,9 @@ object AuditEngine {
             appendLine()
         }
     }
+
+    private fun cell(text: String): String =
+        text.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').replace("|", "\\|")
 
     private fun formatPct(v: Double): String = String.format(Locale.US, "%.1f", v)
 }

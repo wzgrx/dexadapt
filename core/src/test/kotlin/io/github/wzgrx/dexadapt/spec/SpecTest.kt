@@ -2,10 +2,12 @@ package io.github.wzgrx.dexadapt.spec
 
 import io.github.wzgrx.dexadapt.Catalog
 import io.github.wzgrx.dexadapt.ClassQuery
+import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.FieldQuery
 import io.github.wzgrx.dexadapt.MethodQuery
 import io.github.wzgrx.dexadapt.MethodShape
 import io.github.wzgrx.dexadapt.MethodSymbol
+import io.github.wzgrx.dexadapt.MethodVariant
 import io.github.wzgrx.dexadapt.Pin
 import io.github.wzgrx.dexadapt.SymbolGroup
 import io.github.wzgrx.dexadapt.TypeRef
@@ -13,6 +15,7 @@ import io.github.wzgrx.dexadapt.absentIn
 import io.github.wzgrx.dexadapt.pin
 import io.github.wzgrx.dexadapt.type
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,6 +81,28 @@ class SpecTest {
         val show = spec.catalog.symbols.first() as MethodSymbol
         assertEquals("feedCopy.overlay", (show.query.owner as TypeRef.Of).symbol.id)
         assertEquals(TypeRef.Exact("int"), show.query.shape.params!![1])
+    }
+
+    @Test
+    fun `从 v1 合并到 v2 和 v3 时保留契约并重新绑定引用`() {
+        val v1 = Spec.fromJson(
+            """{"dexadapt":1,"symbols":[
+                {"id":"owner","class":{"name":"Demo"}},
+                {"id":"run","method":{"owner":"${'$'}owner","name":"run"},"contract":{"minCalls":5}}
+            ]}""",
+        )
+        val run = v1.catalog.symbols.last() as MethodSymbol
+        val variant = MethodVariant(MethodShape(name = "start"))
+        val v2 = v1.withSymbols(listOf(MethodSymbol(run.id, run.query.copy(variants = listOf(variant)))))
+        val v3 = v2.withSymbols(listOf(ClassSymbol("owner", ClassQuery(stringPrefixes = listOf("demo")))))
+        for ((i, spec) in listOf(v1, v2, v3).withIndex()) {
+            assertEquals((i + 1).toString(), spec.encode().getValue("dexadapt").toString())
+            val decoded = Spec.fromJson(spec.toJson()).catalog
+            val method = decoded.symbols.last() as MethodSymbol
+            assertEquals(5, decoded.contracts.getValue("run").minCalls)
+            assertSame(decoded.symbols.first(), (method.query.owner as TypeRef.Of).symbol)
+            assertEquals(if (i == 0) emptyList() else listOf(variant), method.query.variants)
+        }
     }
 
     @Test

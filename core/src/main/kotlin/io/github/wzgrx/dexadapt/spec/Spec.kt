@@ -33,6 +33,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import org.snakeyaml.engine.v2.api.Dump
 import org.snakeyaml.engine.v2.api.DumpSettings
@@ -82,17 +83,19 @@ data class Spec(val app: String?, val catalog: Catalog) {
         require(replacements.map { it.id }.distinct().size == replacements.size) { "候选符号id重复" }
         val original = encode()
         val replacement = Spec(null, Catalog(replacements.toList())).encode()
-        val changed = replacement["symbols"]!!.jsonArray
-            .associateBy { it.jsonObject["id"]!!.jsonPrimitive.content }
+        val changed = replacement.getValue("symbols").jsonArray
+            .associateBy { it.jsonObject.getValue("id").jsonPrimitive.content }
         val seen = HashSet<String>()
-        val merged = original["symbols"]!!.jsonArray.map { item ->
-            val old = item.jsonObject; val id = old["id"]!!.jsonPrimitive.content; seen += id
+        val merged = original.getValue("symbols").jsonArray.map { item ->
+            val old = item.jsonObject
+            val id = old.getValue("id").jsonPrimitive.content
+            seen += id
             val next = changed[id]?.jsonObject
             if (next == null) item else JsonObject(old + next)
         } + changed.filterKeys { it !in seen }.values
         val version = maxOf(
-            original.getValue("dexadapt").jsonPrimitive.longOrNull!!,
-            replacement.getValue("dexadapt").jsonPrimitive.longOrNull!!,
+            original.getValue("dexadapt").jsonPrimitive.long,
+            replacement.getValue("dexadapt").jsonPrimitive.long,
         )
         return decode(JsonObject(original + ("symbols" to JsonArray(merged)) + ("dexadapt" to JsonPrimitive(version))))
     }
@@ -120,7 +123,7 @@ data class Spec(val app: String?, val catalog: Catalog) {
                 "method.variants 需要 dexadapt: 2"
             }
             val contracts = objects.mapNotNull { o ->
-                o["contract"]?.let { c -> o["id"]!!.jsonPrimitive.content to Json.decodeFromJsonElement(io.github.wzgrx.dexadapt.Contract.serializer(), c) }
+                o["contract"]?.let { c -> o.getValue("id").jsonPrimitive.content to Json.decodeFromJsonElement(io.github.wzgrx.dexadapt.Contract.serializer(), c) }
             }.toMap()
             return Spec(app, Catalog(SpecCodec.symbols(objects), contracts))
         }
@@ -394,8 +397,8 @@ internal object SpecCodec {
                 exactModifiers = intVal("exactModifiers"),
             )
             val symbol: Symbol = when {
-                o["alias"] != null -> AliasSymbol(id, ref(o["alias"]!!.jsonPrimitive.content))
-                o["class"] != null -> o["class"]!!.jsonObject.let { q ->
+                "alias" in o -> AliasSymbol(id, ref(o.getValue("alias").jsonPrimitive.content))
+                "class" in o -> o.getValue("class").jsonObject.let { q ->
                     ClassSymbol(
                         id,
                         ClassQuery(
@@ -416,7 +419,7 @@ internal object SpecCodec {
                         ),
                     )
                 }
-                o["method"] != null -> o["method"]!!.jsonObject.let { q ->
+                "method" in o -> o.getValue("method").jsonObject.let { q ->
                     MethodSymbol(
                         id,
                         MethodQuery(
@@ -440,7 +443,7 @@ internal object SpecCodec {
                         ),
                     )
                 }
-                o["field"] != null -> o["field"]!!.jsonObject.let { q ->
+                "field" in o -> o.getValue("field").jsonObject.let { q ->
                     FieldSymbol(
                         id,
                         FieldQuery(

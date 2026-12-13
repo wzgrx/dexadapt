@@ -5,6 +5,7 @@ import io.github.wzgrx.dexadapt.NativeSymbol
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -13,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.SeekableByteChannel
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -184,6 +186,97 @@ class StreamingElfAndFlutterTest {
         System.arraycopy(featBytes, 0, out, 52, featBytes.size)
         System.arraycopy(body, 0, out, 52 + featBytes.size, body.size)
         return out
+    }
+
+    @Test
+    fun `畸形 GNU 哈希计数不分配大数组也不回绕到合法桶数`() {
+        val bytes = buildStrippedElf64(syms = listOf(SymSpec("demo", 0x2000, 1)))
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        // 旧的 Int 乘法会把这个桶数折回到 4 字节。
+        buf.putInt(0x1000, (1 shl 30) + 1)
+        assertTrue(Elf.parse(bytes).symbols.isEmpty())
+        buf.putInt(0x1000, 1)
+        buf.putInt(0x1008, Int.MAX_VALUE)
+        assertTrue(Elf.parse(bytes).symbols.isEmpty())
+        buf.putInt(0x1008, 1)
+        buf.putInt(0x1018, Int.MAX_VALUE)
+        assertTrue(Elf.parse(bytes).symbols.isEmpty())
+    }
+
+    @Test
+    fun `动态符号表按文件内剩余的完整条目封顶`() {
+        val bytes = buildStrippedElf64(syms = listOf(SymSpec("demo", 0x2000, 1)))
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        // 节头声称有 2 的 32 次方个条目，实际只剩一个。先转 Int 会把条目数截断为零。
+        buf.putLong(0x28, 0x1800)
+        buf.putShort(0x3a, 64)
+        buf.putShort(0x3c, 1)
+        buf.putInt(0x1804, 11)
+        buf.putLong(0x1818, bytes.size - 24L)
+        buf.putLong(0x1820, 24L shl 32)
+        bytes.copyInto(bytes, bytes.size - 24, 0x818, 0x830)
+        assertEquals(listOf("demo"), Elf.parse(bytes).exported)
+    }
+
+    @Test
+    fun `超长注记与越界依赖名不影响其余 ELF 内容`() {
+        for (sizeOffset in listOf(0x200, 0x204)) {
+            val bytes = buildStrippedElf64(syms = listOf(SymSpec("demo", 0x2000, 1)))
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(sizeOffset, Int.MAX_VALUE)
+            buf.putLong(0x1418, 0x100000001L)
+            val elf = Elf.parse(bytes)
+            assertNull(elf.buildId)
+            assertEquals(listOf("liblog.so"), elf.needed)
+            assertEquals(listOf("demo"), elf.exported)
+        }
+    }
+
+    @Test
+    fun `大端快照跨块匹配且只读取一次尾块`() {
+        val block = 1 shl 16
+        val payload = ByteArray(block + 8)
+        val header = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        header.putInt(0, FlutterSnapshotInspector.DART_SNAPSHOT_MAGIC)
+        header.putLong(4, payload.size.toLong())
+        header.putLong(12, 3L)
+        "marker".toByteArray().copyInto(payload, block - 3)
+        val bytes = buildStrippedElf64(
+            syms = listOf(SymSpec(FlutterSnapshotInspector.SYM_VM_DATA, 0x2000, payload.size.toLong())),
+            extraPayload = payload,
+        )
+        val elf = Elf.parse(bytes)
+        val file = temp.newFile().apply { writeBytes(ByteArray(17) + bytes) }
+        val offsets = mutableListOf<Long>()
+        val result = file.inputStream().channel.use { channel ->
+            val counted = object : SeekableByteChannel by channel {
+                override fun position(newPosition: Long): SeekableByteChannel {
+                    offsets += newPosition
+                    channel.position(newPosition)
+                    return this
+                }
+            }
+            FlutterSnapshotInspector.inspectParsed(elf, counted, 17, bytes.size.toLong(), "arm64-v8a", listOf("marker", "absent"), true)
+        }
+        assertEquals(payload.size.toLong(), result.vmSnapshotData?.payloadSize)
+        assertEquals("FullAOT", result.vmSnapshotData?.snapshotKind)
+        assertEquals(listOf("marker"), result.matchedStrings)
+        assertEquals(listOf("absent"), result.missingStrings)
+        // 快照头、首块、保留 5 字节重叠的尾块。复用 ELF 后不应再定位到文件头。
+        val start = 17L + 0x2000
+        assertEquals(listOf(start, start, start + block - 5), offsets)
+    }
+
+    @Test
+    fun `长于常规窗口的字符串仍可跨块命中`() {
+        val marker = "x".repeat(65537)
+        val payload = ByteArray(40000) + marker.toByteArray()
+        val bytes = buildStrippedElf64(
+            syms = listOf(SymSpec(FlutterSnapshotInspector.SYM_ISOLATE_DATA, 0x2000, payload.size.toLong())),
+            extraPayload = payload,
+        )
+        val info = FlutterSnapshotInspector.inspect(bytes, requiredStrings = listOf(marker))
+        assertEquals(listOf(marker), info.matchedStrings)
     }
 
     @Test

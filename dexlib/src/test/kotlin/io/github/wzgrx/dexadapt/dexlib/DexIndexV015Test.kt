@@ -30,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -61,6 +62,25 @@ class DexIndexV015Test {
         val store = MemoryDataStore()
         pool.writeTo(store)
         return store.data.copyOf(store.size)
+    }
+
+    @Test
+    fun `并行解析损坏条目时抛出与单条目相同的异常`() {
+        fun loadBroken(count: Int): RuntimeException {
+            val file = File(dir, "broken-$count.apk")
+            ZipOutputStream(file.outputStream()).use { zip ->
+                repeat(count) { i ->
+                    zip.putNextEntry(ZipEntry(if (i == 0) "classes.dex" else "classes${i + 1}.dex"))
+                    zip.write(ByteArray(128))
+                    zip.closeEntry()
+                }
+            }
+            return assertThrows(RuntimeException::class.java) { DexIndex.load(file, cache = false) }
+        }
+        val single = loadBroken(1)
+        val parallel = loadBroken(2)
+        assertEquals(single.javaClass, parallel.javaClass)
+        assertEquals(single.message, parallel.message)
     }
 
     private fun buildMultiDexApk(): File {

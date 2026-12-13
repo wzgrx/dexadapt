@@ -23,11 +23,11 @@ fun PackageParam.hookSymbol(
     member.hook(priority) {
         before {
             val open = gate.open
-            opened.get()!!.addLast(open)
+            opened.get()?.addLast(open)
             if (open) scope.before?.invoke(this)
         }
         after {
-            val open = opened.get()!!.removeLastOrNull() ?: gate.open
+            val open = opened.get()?.removeLastOrNull() ?: gate.open
             if (open) scope.after?.invoke(this)
             else if (throwable == null) gate.record(instanceOrNull, args.toList(), result, SymbolHooks.onMainThread())
         }

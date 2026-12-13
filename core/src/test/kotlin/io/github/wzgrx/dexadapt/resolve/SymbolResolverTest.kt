@@ -44,6 +44,47 @@ class SymbolResolverTest {
     private val setSpeedAll = MethodSymbol("t.setSpeedAll", MethodQuery(owner = TypeRef.Of(playerCls), shape = MethodShape(params = listOf(type("float")))))
 
     @Test
+    fun `类和方法的前缀与子串索引每次查询只访问一次`() {
+        val calls = mutableListOf<String>()
+        val counted = object : SymbolSource by source {
+            override fun methodsUsingStringPrefix(prefix: String): List<MethodView>? {
+                calls += "前缀 $prefix"
+                return if (prefix == "to") null else source.methodsUsingStringPrefix(prefix)
+            }
+
+            override fun methodsUsingStringContains(substring: String): List<MethodView> {
+                calls += "子串 $substring"
+                return source.methodsUsingStringContains(substring)
+            }
+        }
+        val resolver = SymbolResolver(counted, 1)
+        val prefix = listOf("toStr")
+        val contains = listOf("String:")
+        val cls = ClassSymbol("cls", ClassQuery(stringPrefixes = prefix, stringContains = contains))
+        val method = MethodSymbol("method", MethodQuery(shape = MethodShape(stringContains = contains)))
+        assertEquals(Resolved.Class(player.name), resolver.resolve(cls).getOrThrow())
+        assertEquals("c", (resolver.resolve(method).getOrThrow() as Resolved.Method).name)
+        assertEquals(listOf("前缀 toStr", "子串 String:"), calls)
+
+        calls.clear()
+        val otherClass = ClassSymbol("otherClass", ClassQuery(stringContains = contains))
+        val otherMethod = MethodSymbol("otherMethod", MethodQuery(shape = MethodShape(stringPrefixes = prefix)))
+        assertEquals(Resolved.Class(player.name), resolver.resolve(otherClass).getOrThrow())
+        assertEquals("c", (resolver.resolve(otherMethod).getOrThrow() as Resolved.Method).name)
+        assertEquals(listOf("子串 String:", "前缀 toStr"), calls)
+
+        calls.clear()
+        val fallback = ClassSymbol("fallback", ClassQuery(stringPrefixes = listOf("to"), stringContains = contains))
+        assertEquals(Resolved.Class(player.name), resolver.resolve(fallback).getOrThrow())
+        assertEquals(listOf("前缀 to", "子串 String:"), calls)
+
+        calls.clear()
+        val missing = ClassSymbol("missing", ClassQuery(stringPrefixes = listOf("gone"), stringContains = contains))
+        assertTrue(resolver.resolve(missing).isFailure)
+        assertEquals(listOf("前缀 gone"), calls)
+    }
+
+    @Test
     fun `only a single match resolves`() {
         val r = resolver()
         assertEquals(Resolved.Class("x.a.Player"), r.resolve(playerCls).getOrThrow())

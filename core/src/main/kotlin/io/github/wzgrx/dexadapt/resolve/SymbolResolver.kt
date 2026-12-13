@@ -258,11 +258,10 @@ class SymbolResolver internal constructor(
         }
         if (strictCollisions && blockedIds.isNotEmpty()) {
             // 连带把指向被阻断目标的 AliasSymbol 一并移除，防止悬空引用撞车目标
-            val aliasesToBlock = symbols.filterIsInstance<AliasSymbol>().filter { it.canonicalTarget()?.id in blockedIds }
-            for (alias in aliasesToBlock) {
-                val root = alias.canonicalTarget()!!.id
-                val reason = "depends on $root: ${blockedIds.getValue(root)}"
-                blockedIds[alias.id] = reason
+            for (alias in symbols.filterIsInstance<AliasSymbol>()) {
+                val root = alias.canonicalTarget()?.id ?: continue
+                val reason = blockedIds[root] ?: continue
+                blockedIds[alias.id] = "depends on $root: $reason"
             }
             for ((id, reason) in blockedIds) {
                 entries.remove(id)
@@ -317,7 +316,7 @@ class SymbolResolver internal constructor(
                 } else {
                     when (val pin = pinFor(symbol)) {
                         null -> when (symbol) {
-                            is ClassSymbol -> Resolved.Class(singleClass(symbol, findClasses(symbol.query)).name)
+                            is ClassSymbol -> Resolved.Class(singleClass(symbol).name)
                             is MethodSymbol -> resolveMethod(symbol).let { Resolved.Method(it.owner, it.name, it.params, it.returns) }
                             is FieldSymbol -> singleField(symbol, findFields(symbol.query)).let { Resolved.Field(it.owner, it.name, it.type) }
                             is AliasSymbol -> error("unreachable")
@@ -485,21 +484,22 @@ class SymbolResolver internal constructor(
         return if (real.isEmpty()) found else real
     }
 
-    private fun singleClass(symbol: ClassSymbol, found: List<ClassView>): ClassView = when (found.size) {
-        1 -> found[0]
-        0 -> {
-            val funnel = diagnoseClass(symbol, symbol.query, System.nanoTime())
+    private fun singleClass(symbol: ClassSymbol): ClassView {
+        val q = symbol.query
+        val candidates = classCandidatePool(q, allowScan = false)
+        val found = findClasses(q, candidates = candidates)
+        if (found.size == 1) return found[0]
+        if (found.isEmpty()) {
+            val funnel = diagnoseClass(symbol, q, System.nanoTime(), candidates)
             recordedDiagnostics[symbol.id] = funnel
             log("  ${symbol.id}: 0 matches (${funnel.compactSummary()})")
             throw Unresolved("no match (${funnel.compactSummary()})", funnel = funnel)
         }
-        else -> {
-            val funnel = buildClassAmbiguityFunnel(symbol, found)
-            recordedDiagnostics[symbol.id] = funnel
-            log("  ${symbol.id}: ${found.size} matches")
-            val detail = funnel.compactSummary().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
-            throw Unresolved("${found.size} matches: " + found.take(4).joinToString { describe(it) } + detail, funnel = funnel)
-        }
+        val funnel = buildClassAmbiguityFunnel(symbol, found)
+        recordedDiagnostics[symbol.id] = funnel
+        log("  ${symbol.id}: ${found.size} matches")
+        val detail = funnel.compactSummary().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+        throw Unresolved("${found.size} matches: " + found.take(4).joinToString { describe(it) } + detail, funnel = funnel)
     }
 
     private fun singleMethod(symbol: MethodSymbol, found: List<MethodView>, q: MethodQuery = symbol.query): MethodView = when (found.size) {
@@ -688,13 +688,19 @@ class SymbolResolver internal constructor(
         }
     }
 
-    private fun findClasses(q: ClassQuery, allowScan: Boolean = false): List<ClassView> {
-        q.name?.let { name -> return listOfNotNull(source.classByName(name)).filter { matches(it, q) } }
-        val candidates: Sequence<ClassView> = classCandidatePool(q, allowScan)
-        return candidates.filter { matches(it, q) }.distinctBy { it.name }.toList()
-    }
+    // 空列表表示索引已查过但没有命中。仅在数据源不支持该索引时尝试下一个入口。
+    private fun methodsUsingPattern(prefixes: List<String>, substrings: List<String>): List<MethodView>? =
+        prefixes.firstOrNull()?.let(source::methodsUsingStringPrefix)
+            ?: substrings.firstOrNull()?.let(source::methodsUsingStringContains)
+
+    private fun findClasses(
+        q: ClassQuery,
+        allowScan: Boolean = false,
+        candidates: Sequence<ClassView> = classCandidatePool(q, allowScan),
+    ): List<ClassView> = candidates.filter { matches(it, q) }.distinctBy { it.name }.toList()
 
     private fun classCandidatePool(q: ClassQuery, allowScan: Boolean): Sequence<ClassView> = when {
+        q.name != null -> listOfNotNull(source.classByName(q.name)).asSequence()
         q.declares.isNotEmpty() ->
             sequenceOf(methodView(q.declares.first()).owner).mapNotNull { source.classByName(it) }
         q.instantiatedIn.isNotEmpty() ->
@@ -723,12 +729,10 @@ class SymbolResolver internal constructor(
         q.anyStrings.isNotEmpty() ->
             q.anyStrings.asSequence().flatMap { source.methodsUsingString(it).asSequence() }
                 .map { it.owner }.distinct().mapNotNull { source.classByName(it) }
-        q.stringPrefixes.isNotEmpty() && source.methodsUsingStringPrefix(q.stringPrefixes.first()) != null ->
-            source.methodsUsingStringPrefix(q.stringPrefixes.first())!!.asSequence()
-                .map { it.owner }.distinct().mapNotNull { source.classByName(it) }
-        q.stringContains.isNotEmpty() && source.methodsUsingStringContains(q.stringContains.first()) != null ->
-            source.methodsUsingStringContains(q.stringContains.first())!!.asSequence()
-                .map { it.owner }.distinct().mapNotNull { source.classByName(it) }
+        else -> methodsUsingPattern(q.stringPrefixes, q.stringContains)?.let { methods ->
+            methods.asSequence().map { it.owner }.distinct().mapNotNull { source.classByName(it) }
+        }
+    } ?: when {
         q.samePackageAs != null ->
             source.classesInExactPackage(packageOf(typeName(q.samePackageAs)))
         else -> {
@@ -740,7 +744,7 @@ class SymbolResolver internal constructor(
             ) {
                 "class query needs a name, strings, package, superclass, field names or methods"
             }
-            source.candidateClasses(q, ::typeName)
+            Sequence { source.candidateClasses(q, ::typeName).iterator() }
         }
     }
 
@@ -895,10 +899,8 @@ class SymbolResolver internal constructor(
             }
             q.shape.strings.isNotEmpty() -> methodsUsingAll(q.shape.strings).asSequence()
             q.shape.anyStrings.isNotEmpty() -> methodsUsingAny(q.shape.anyStrings).asSequence()
-            q.shape.stringPrefixes.isNotEmpty() && source.methodsUsingStringPrefix(q.shape.stringPrefixes.first()) != null ->
-                source.methodsUsingStringPrefix(q.shape.stringPrefixes.first())!!.asSequence()
-            q.shape.stringContains.isNotEmpty() && source.methodsUsingStringContains(q.shape.stringContains.first()) != null ->
-                source.methodsUsingStringContains(q.shape.stringContains.first())!!.asSequence()
+            else -> methodsUsingPattern(q.shape.stringPrefixes, q.shape.stringContains)?.asSequence()
+        } ?: when {
             prefix != null -> source.candidateMethodsInPackage(prefix, q, ::typeName, calls, (fields + readFields + writeFields).distinct())
             callers.isNotEmpty() -> callers.first().calls.asSequence().mapNotNull { sig ->
                 val cls = source.classByName(sig.substringBefore('#')) ?: return@mapNotNull null
@@ -1025,13 +1027,21 @@ class SymbolResolver internal constructor(
 
     // ---- 结构化过滤漏斗诊断（0 命中逐谓词回溯 + Top-3 近邻 + 多命中差分） ----
 
-    private fun diagnoseClass(symbol: ClassSymbol, q: ClassQuery, startNanos: Long): ResolutionFunnel {
+    private fun diagnoseClass(
+        symbol: ClassSymbol,
+        q: ClassQuery,
+        startNanos: Long,
+        candidates: Sequence<ClassView>? = null,
+    ): ResolutionFunnel {
         val stages = ArrayList<FunnelStage>()
         var pool: List<ClassView> = when {
             q.name != null -> listOfNotNull(source.classByName(q.name))
             q.packagePrefix != null -> source.classesInPackage(q.packagePrefix).toList()
             q.samePackageAs != null -> source.classesInExactPackage(packageOf(typeName(q.samePackageAs))).toList()
-            else -> runCatching { classCandidatePool(q, allowScan = true).distinctBy { it.name }.toList() }.getOrDefault(emptyList())
+            // 零命中时复用本次查询的候选，避免诊断再次发起原生字符串扫描。
+            else -> runCatching {
+                (candidates ?: classCandidatePool(q, allowScan = true)).distinctBy { it.name }.toList()
+            }.getOrDefault(emptyList())
         }
         stages += FunnelStage("pool", pool.size, 0)
         var lastNonEmpty = pool

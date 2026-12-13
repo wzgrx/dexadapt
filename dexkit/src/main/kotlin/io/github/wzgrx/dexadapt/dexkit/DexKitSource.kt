@@ -67,14 +67,16 @@ class DexKitSource(
     override fun prefetchStrings(strings: Collection<String>) {
         val todo = strings.filter { it !in byString }
         if (todo.isEmpty()) return
-        runCatching {
+        try {
             todo.chunked(BATCH).forEach { chunk ->
                 val found = bridge.batchFindMethodUsingStrings(
                     BatchFindMethodUsingStrings.create().groups(chunk.associateWith { listOf(it) }, StringMatchType.Equals, false),
                 )
                 chunk.forEach { str -> byString[str] = found[str].orEmpty().map(::KMethod) }
             }
-        }.onFailure { warn("batch string lookup failed, falling back to single queries", it) }
+        } catch (e: Throwable) {
+            warn("batch string lookup failed, falling back to single queries", e)
+        }
     }
 
     override fun classesInPackage(packagePrefix: String): Sequence<ClassView> =

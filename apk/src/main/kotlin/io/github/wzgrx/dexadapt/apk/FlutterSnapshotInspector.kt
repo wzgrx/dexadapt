@@ -88,6 +88,19 @@ object FlutterSnapshotInspector {
         libFlutterPresent: Boolean = false,
     ): FlutterSnapshotInfo {
         val elf = Elf.parse(channel, baseOffset, length)
+        return inspectParsed(elf, channel, baseOffset, length, abi, requiredStrings, libFlutterPresent)
+    }
+
+    /** 复用同一通道切片已解析的 ELF，只读取快照头和需要核验的数据段。 */
+    internal fun inspectParsed(
+        elf: Elf,
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        length: Long,
+        abi: String,
+        requiredStrings: List<String>,
+        libFlutterPresent: Boolean,
+    ): FlutterSnapshotInfo {
         return inspectWithReader(elf, abi, libFlutterPresent, requiredStrings) { offset, len ->
             if (offset < 0 || offset >= length || len <= 0) ByteArray(0)
             else {
@@ -153,6 +166,7 @@ object FlutterSnapshotInspector {
             val magic = buf.getInt(0)
             val magicValid = magic == DART_SNAPSHOT_MAGIC || magic == DART_SNAPSHOT_MAGIC_BE
             if (!magicValid) return SnapshotSegment(symName, sym.value, sym.size, fileOff, magicValid = false)
+            if (magic == DART_SNAPSHOT_MAGIC_BE) buf.order(ByteOrder.BIG_ENDIAN)
             val payloadSize = buf.getLong(4)
             val kindCode = buf.getLong(12)
             val kindName = when (kindCode) {
@@ -223,7 +237,7 @@ object FlutterSnapshotInspector {
         )
     }
 
-    /** 64KB 分块滑动窗口扫描快照字符串池，保证大段扫完堆占用 < 128KB。 */
+    /** 默认按 64KB 滑窗扫描。长模式扩大窗口，确保每次至少推进半个常规块。 */
     private fun scanRegion(
         startOffset: Long,
         regionLen: Long,
@@ -231,11 +245,12 @@ object FlutterSnapshotInspector {
         matched: MutableSet<String>,
         readSlice: (Long, Int) -> ByteArray,
     ) {
-        val maxPattern = pending.values.maxOfOrNull { it.size } ?: return
+        val maxPattern = pending.values.asSequence().map { it.size }.filter { it <= regionLen }.maxOrNull() ?: return
         val overlap = (maxPattern - 1).coerceAtLeast(0)
+        val window = maxOf(SCAN_CHUNK_SIZE.toLong(), overlap + SCAN_CHUNK_SIZE / 2L).coerceAtMost(Int.MAX_VALUE.toLong())
         var pos = 0L
         while (pos < regionLen && pending.isNotEmpty()) {
-            val toRead = minOf(SCAN_CHUNK_SIZE.toLong(), regionLen - pos).toInt()
+            val toRead = minOf(window, regionLen - pos).toInt()
             val chunk = readSlice(startOffset + pos, toRead)
             if (chunk.isEmpty()) break
             val foundNow = ArrayList<String>()
@@ -246,9 +261,8 @@ object FlutterSnapshotInspector {
                 }
             }
             foundNow.forEach(pending::remove)
-            val step = (chunk.size - overlap).coerceAtLeast(1)
-            pos += step
-            if (chunk.size < toRead) break
+            if (chunk.size < toRead || chunk.size >= regionLen - pos) break
+            pos += chunk.size - overlap
         }
     }
 
