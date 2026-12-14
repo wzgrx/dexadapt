@@ -18,6 +18,7 @@ dependencyResolutionManagement {
 rootProject.name = "dexadapt"
 
 include(":core")
+include(":apk-lite")
 include(":apk")
 include(":dexlib")
 include(":dexkit")

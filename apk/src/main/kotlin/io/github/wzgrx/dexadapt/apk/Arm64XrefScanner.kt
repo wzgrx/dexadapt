@@ -17,11 +17,28 @@ object Arm64XrefScanner {
     /** `ADRP` 后允许追踪 `ADD` / `LDR` 的最大邻近指令距离。 */
     const val ADRP_WINDOW_INSNS: Int = 4
 
+    /** Dart ObjectPool 大偏移 `ADD Xtmp, X27, #hi, LSL #12` 后允许追踪 `LDR` 的最大邻近指令距离。 */
+    const val DART_PP_ADD_WINDOW_INSNS: Int = 4
+
+    /** 无过滤 ObjectPool 扫描默认收录的不同偏移上限（防止超大二进制内存暴涨；可通过 `scanDartObjectPoolLoadsDetailed` 感知截断或放宽）。 */
+    const val DEFAULT_MAX_UNFILTERED_POOL_OFFSETS: Int = 4096
+
     /** 默认流式扫描块大小（128KB，4 字节对齐）。 */
     private const val CHUNK_SIZE: Int = 128 * 1024
     private const val MAX_REL_RELOCS: Int = 524_288
+    private const val INVALID_INSN_INDEX: Long = -100L
     private const val R_AARCH64_RELATIVE: Int = 1027
     private const val R_X86_64_RELATIVE: Int = 8
+
+    /** ARM64 Dart AOT ObjectPool（`X27 / PP`）加载扫描完整结果，显式暴露无过滤扫描是否触发上限截断。 */
+    data class DartObjectPoolScanResult(
+        /** `poolByteOffset -> 命中指令虚拟地址列表`（偏移与地址均升序去重）。 */
+        val hits: Map<Int, List<Long>>,
+        /** 无过滤扫描是否因触及不同偏移上限而被截断（传入非空 `targetPoolOffsets` 时恒为 `false`）。 */
+        val truncated: Boolean,
+        /** 因触及不同偏移上限而丢弃的加载指令命中次数（O(1) 计数，未截断时恒为 0）。 */
+        val droppedHits: Int = 0,
+    )
 
     /** 命中的 ARM64 字符串交叉引用记录。 */
     data class StringXref(
@@ -191,6 +208,372 @@ object Arm64XrefScanner {
             val list = hits[target]
             if (!list.isNullOrEmpty()) {
                 out[target] = list.sortedBy { it.refVaddr }
+            }
+        }
+        return out
+    }
+
+    /**
+     * 在指定 ELF 字节数组内扫描 ARM64 Dart AOT ObjectPool（`X27 / PP`）加载指令，
+     * 返回 `poolByteOffset -> 命中指令虚拟地址列表` 映射。
+     * 注意：当 [targetPoolOffsets] 为空时默认最多收录 [DEFAULT_MAX_UNFILTERED_POOL_OFFSETS]（4096）个不同偏移；
+     * 若需感知是否发生截断或自定义上限，请调用 [scanDartObjectPoolLoadsDetailed]。
+     */
+    fun scanDartObjectPoolLoads(
+        bytes: ByteArray,
+        targetPoolOffsets: Set<Int> = emptySet(),
+        maxHitsPerOffset: Int = 64,
+    ): Map<Int, List<Long>> =
+        scanDartObjectPoolLoadsDetailed(bytes, targetPoolOffsets, maxHitsPerOffset).hits
+
+    /** 在指定 ELF 字节数组内扫描 ARM64 Dart AOT ObjectPool 加载指令并返回含显式截断状态的 [DartObjectPoolScanResult]。 */
+    fun scanDartObjectPoolLoadsDetailed(
+        bytes: ByteArray,
+        targetPoolOffsets: Set<Int> = emptySet(),
+        maxHitsPerOffset: Int = 64,
+        maxDistinctOffsets: Int = DEFAULT_MAX_UNFILTERED_POOL_OFFSETS,
+    ): DartObjectPoolScanResult {
+        val elf = Elf.parse(bytes)
+        return ByteArrayChannel(bytes).use { ch ->
+            scanDartObjectPoolLoadsDetailed(elf, ch, 0L, bytes.size.toLong(), targetPoolOffsets, maxHitsPerOffset, maxDistinctOffsets)
+        }
+    }
+
+    /**
+     * 流式扫描 ELF 中的 Dart AOT ObjectPool（`X27 / PP`）加载指令：
+     * 优先定位导出符号 `_kDartIsolateSnapshotInstructions`；若无该导出符号则回退扫描全部可执行段。
+     * 无过滤扫描默认上限为 [DEFAULT_MAX_UNFILTERED_POOL_OFFSETS]，如需显式截断状态请使用 [scanDartObjectPoolLoadsDetailed]。
+     */
+    fun scanDartObjectPoolLoads(
+        elf: Elf,
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        length: Long,
+        targetPoolOffsets: Set<Int> = emptySet(),
+        maxHitsPerOffset: Int = 64,
+    ): Map<Int, List<Long>> =
+        scanDartObjectPoolLoadsDetailed(elf, channel, baseOffset, length, targetPoolOffsets, maxHitsPerOffset).hits
+
+    /** 流式扫描 ELF 中的 Dart AOT ObjectPool 加载指令并返回含显式截断状态的 [DartObjectPoolScanResult]。 */
+    fun scanDartObjectPoolLoadsDetailed(
+        elf: Elf,
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        length: Long,
+        targetPoolOffsets: Set<Int> = emptySet(),
+        maxHitsPerOffset: Int = 64,
+        maxDistinctOffsets: Int = DEFAULT_MAX_UNFILTERED_POOL_OFFSETS,
+    ): DartObjectPoolScanResult {
+        if (elf.machine != Elf.EM_AARCH64 || maxHitsPerOffset <= 0 || length < 4L) {
+            return DartObjectPoolScanResult(emptyMap(), truncated = false, droppedHits = 0)
+        }
+        val isoSym = elf.findSymbol(FlutterSnapshotInspector.SYM_ISOLATE_INSTRUCTIONS)
+            ?.takeIf { !it.imported && it.size > 0L }
+        if (isoSym != null) {
+            val fileOff = elf.vaddrToFileOffset(isoSym.value)
+            if (fileOff != null && fileOff in 0L until length) {
+                val regionLen = minOf(isoSym.size, length - fileOff)
+                return scanDartObjectPoolLoadsDetailed(
+                    elf = elf,
+                    channel = channel,
+                    baseOffset = baseOffset,
+                    length = length,
+                    regionFileOffset = fileOff,
+                    regionLength = regionLen,
+                    regionVaddr = isoSym.value,
+                    targetPoolOffsets = targetPoolOffsets,
+                    maxHitsPerOffset = maxHitsPerOffset,
+                    maxDistinctOffsets = maxDistinctOffsets,
+                )
+            }
+        }
+        val collector = PoolHitCollector(targetPoolOffsets, maxHitsPerOffset, maxDistinctOffsets)
+        for ((regOff, regLen) in ElfPatternScanner.executableRegions(elf, length)) {
+            val regVa = elf.fileOffsetToVaddr(regOff) ?: continue
+            scanDartObjectPoolRegion(
+                channel = channel,
+                baseOffset = baseOffset,
+                regionFileOffset = regOff,
+                regionLength = minOf(regLen, (length - regOff).coerceAtLeast(0L)),
+                regionVaddr = regVa,
+                collector = collector,
+            )
+        }
+        return collector.toResult()
+    }
+
+    /**
+     * 在指定文件切片内流式扫描 ARM64 Dart ObjectPool（`X27 / PP`）加载指令：
+     * - 64 位直址：`LDR Xt, [X27, #imm12*8]`；
+     * - 32 位压缩指针直址：`LDR Wt, [X27, #imm12*4]`；
+     * - 大偏移双指令：`ADD Xtmp, X27, #imm12, LSL #12` 后 4 条指令内的 `LDR Xt/Wt, [Xtmp, #lo]`（`Xtmp` 被改写或遇控制流跳转时立即失效）。
+     */
+    fun scanDartObjectPoolLoads(
+        elf: Elf,
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        length: Long,
+        regionFileOffset: Long,
+        regionLength: Long,
+        regionVaddr: Long,
+        targetPoolOffsets: Set<Int> = emptySet(),
+        maxHitsPerOffset: Int = 64,
+    ): Map<Int, List<Long>> = scanDartObjectPoolLoadsDetailed(
+        elf = elf,
+        channel = channel,
+        baseOffset = baseOffset,
+        length = length,
+        regionFileOffset = regionFileOffset,
+        regionLength = regionLength,
+        regionVaddr = regionVaddr,
+        targetPoolOffsets = targetPoolOffsets,
+        maxHitsPerOffset = maxHitsPerOffset,
+    ).hits
+
+    /** 在指定文件切片内流式扫描 ARM64 Dart ObjectPool 加载指令并返回含显式截断状态的 [DartObjectPoolScanResult]。 */
+    fun scanDartObjectPoolLoadsDetailed(
+        elf: Elf,
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        length: Long,
+        regionFileOffset: Long,
+        regionLength: Long,
+        regionVaddr: Long,
+        targetPoolOffsets: Set<Int> = emptySet(),
+        maxHitsPerOffset: Int = 64,
+        maxDistinctOffsets: Int = DEFAULT_MAX_UNFILTERED_POOL_OFFSETS,
+    ): DartObjectPoolScanResult {
+        if (elf.machine != Elf.EM_AARCH64 || maxHitsPerOffset <= 0 || regionFileOffset < 0L || regionLength < 4L || regionFileOffset >= length) {
+            return DartObjectPoolScanResult(emptyMap(), truncated = false, droppedHits = 0)
+        }
+        val clampedLen = minOf(regionLength, length - regionFileOffset)
+        if (clampedLen < 4L) return DartObjectPoolScanResult(emptyMap(), truncated = false, droppedHits = 0)
+        val collector = PoolHitCollector(targetPoolOffsets, maxHitsPerOffset, maxDistinctOffsets)
+        scanDartObjectPoolRegion(
+            channel = channel,
+            baseOffset = baseOffset,
+            regionFileOffset = regionFileOffset,
+            regionLength = clampedLen,
+            regionVaddr = regionVaddr,
+            collector = collector,
+        )
+        return collector.toResult()
+    }
+
+    private class PoolHitCollector(
+        private val targetPoolOffsets: Set<Int>,
+        private val maxHitsPerOffset: Int,
+        maxDistinctOffsets: Int,
+    ) {
+        private val filterTargets = targetPoolOffsets.isNotEmpty()
+        private val offsetLimit = if (maxDistinctOffsets <= 0) Int.MAX_VALUE else maxDistinctOffsets
+        private val hits = LinkedHashMap<Int, MutableList<Long>>()
+        private var truncated = false
+        private var droppedHits = 0
+
+        fun record(poolOffset: Int, pc: Long) {
+            if (filterTargets) {
+                if (poolOffset !in targetPoolOffsets) return
+            } else if (poolOffset !in hits && hits.size >= offsetLimit) {
+                truncated = true
+                if (droppedHits < Int.MAX_VALUE) droppedHits++
+                return
+            }
+            val list = hits.getOrPut(poolOffset) { ArrayList(4) }
+            if (list.size < maxHitsPerOffset && (list.isEmpty() || list.last() != pc)) {
+                list += pc
+            }
+        }
+
+        fun toResult(): DartObjectPoolScanResult = DartObjectPoolScanResult(
+            hits = finalizePoolHits(hits),
+            truncated = truncated,
+            droppedHits = droppedHits,
+        )
+    }
+
+    private fun scanDartObjectPoolRegion(
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        regionFileOffset: Long,
+        regionLength: Long,
+        regionVaddr: Long,
+        collector: PoolHitCollector,
+    ) {
+        if (regionLength < 4L) return
+
+        val ppHiOffset = IntArray(31)
+        val ppHiIdx = LongArray(31) { INVALID_INSN_INDEX }
+        val alignSkip = (4L - (regionVaddr and 3L)) and 3L
+        var pos = alignSkip
+        var instIndex = 0L
+
+        while (pos + 4L <= regionLength) {
+            val rawToRead = minOf(CHUNK_SIZE.toLong(), regionLength - pos).toInt()
+            val alignedToRead = rawToRead and 3.inv()
+            if (alignedToRead < 4) break
+            val chunk = ElfPatternScanner.readSlice(channel, baseOffset + regionFileOffset + pos, alignedToRead)
+            val usable = chunk.size and 3.inv()
+            if (usable < 4) break
+            val buf = ByteBuffer.wrap(chunk, 0, usable).order(ByteOrder.LITTLE_ENDIAN)
+            var off = 0
+            while (off + 4 <= usable) {
+                val pc = regionVaddr + pos + off
+                val insn = buf.getInt(off)
+                val opWithRn = insn and 0xFFC003E0.toInt()
+                when {
+                    // 64 位直址加载：LDR Xt, [X27, #imm12*8]
+                    opWithRn == 0xF9400360.toInt() -> {
+                        val poolOff = ((insn ushr 10) and 0xFFF) shl 3
+                        collector.record(poolOff, pc)
+                        val rt = insn and 0x1F
+                        if (rt < 31) ppHiIdx[rt] = INVALID_INSN_INDEX
+                    }
+                    // 32 位压缩指针加载：LDR Wt, [X27, #imm12*4]
+                    opWithRn == 0xB9400360.toInt() -> {
+                        val poolOff = ((insn ushr 10) and 0xFFF) shl 2
+                        collector.record(poolOff, pc)
+                        val rt = insn and 0x1F
+                        if (rt < 31) ppHiIdx[rt] = INVALID_INSN_INDEX
+                    }
+                    // 大偏移高 12 位页基址：ADD Xtmp, X27, #imm12, LSL #12
+                    opWithRn == 0x91400360.toInt() -> {
+                        val rd = insn and 0x1F
+                        if (rd < 31) {
+                            ppHiOffset[rd] = ((insn ushr 10) and 0xFFF) shl 12
+                            ppHiIdx[rd] = instIndex
+                        }
+                    }
+                    else -> {
+                        val ldrOp = insn and 0xFFC00000.toInt()
+                        if (ldrOp == 0xF9400000.toInt() || ldrOp == 0xB9400000.toInt()) {
+                            val rn = (insn ushr 5) and 0x1F
+                            val rt = insn and 0x1F
+                            if (rn < 31 && (instIndex - ppHiIdx[rn]) in 1L..DART_PP_ADD_WINDOW_INSNS.toLong()) {
+                                val shift = if (ldrOp == 0xF9400000.toInt()) 3 else 2
+                                val lo = ((insn ushr 10) and 0xFFF) shl shift
+                                collector.record(ppHiOffset[rn] + lo, pc)
+                            }
+                            if (rt < 31) ppHiIdx[rt] = INVALID_INSN_INDEX
+                        } else {
+                            invalidateWrittenGpRegs(insn, ppHiIdx)
+                        }
+                    }
+                }
+                instIndex++
+                off += 4
+            }
+            if (chunk.size < alignedToRead) break
+            pos += usable
+        }
+    }
+
+    /**
+     * 保守识别改写通用寄存器或改变控制流的 ARM64 指令并使对应 `Xtmp` 追踪槽失效，避免跨基本块或被改写后的误配：
+     * - 覆盖立即数/寄存器数据处理、FP/SIMD 到通用寄存器搬运与转换（`FMOV`/`FCVT*`/`UMOV`/`SMOV`）、
+     *   全部访存类（含 `LDXR`/`LDXP`/`CASP` 的 `Rt`/`Rt2`/`Rs`、`LDADD`/`SWP`/`LDRAA`/`LDRAB` 原子与 PAC 加载、
+     *   以及 GP/FP `LDP`/`STP`/`LDR`/`STR`/`LD1..LD4` 前后变址写回 `Rn`）；
+     * - 除 `NOP`/`HINT`/`BARRIER`/`MSR`/`SYS` 外，所有分支、条件跳转、间接跳转、调用、返回与异常指令均清空全部追踪槽。
+     */
+    private fun invalidateWrittenGpRegs(insn: Int, ppHiIdx: LongArray) {
+        fun clear(reg: Int) {
+            if (reg in 0 until 31) ppHiIdx[reg] = INVALID_INSN_INDEX
+        }
+        fun clearAll() {
+            for (r in 0 until 31) ppHiIdx[r] = INVALID_INSN_INDEX
+        }
+        val op0 = (insn ushr 25) and 0xF
+        when {
+            // 未分配/陷阱指令（如 UDF）保守全清
+            op0 == 0b0000 -> clearAll()
+            // SVE 指令组可能改写目标通用寄存器 Rd
+            op0 == 0b0010 -> clear(insn and 0x1F)
+            // 立即数数据处理（ADD/SUB/MOVZ/MOVK/MOVN/ADR/ADRP/AND/ORR/EOR/BFM/EXTR 等）
+            op0 == 0b1000 || op0 == 0b1001 -> clear(insn and 0x1F)
+            // 寄存器数据处理（MOV/ADD/SUB/ORR/AND/EOR/CSEL/MUL/MADD/UDIV/SDIV/REV/CLZ/PACGA 等）
+            (op0 and 0b0111) == 0b0101 -> clear(insn and 0x1F)
+            // 浮点与 AdvSIMD 数据处理：识别写入通用寄存器的转换/搬运指令（FMOV/FCVT*S/U/UMOV/SMOV）
+            (op0 and 0b0111) == 0b0111 -> {
+                val isFpToGp = (insn and 0x5F20FC00) == 0x1E200000
+                val isSimdToGp = (insn and 0xBFE0EC00.toInt()) == 0x0E002C00
+                if (isFpToGp || isSimdToGp) {
+                    clear(insn and 0x1F)
+                }
+            }
+            // 访存指令组（含独占/原子/成对/变址写回/PAC 加载/SIMD 结构后变址）
+            (op0 and 0b0101) == 0b0100 -> {
+                val isFp = ((insn ushr 26) and 1) != 0
+                when ((insn ushr 27) and 0x7) {
+                    0b101 -> {
+                        val isLoad = ((insn ushr 22) and 1) != 0
+                        if (!isFp && isLoad) {
+                            clear(insn and 0x1F)
+                            clear((insn ushr 10) and 0x1F)
+                        }
+                        val addrMode = (insn ushr 23) and 0x3
+                        if (addrMode == 0b01 || addrMode == 0b11) {
+                            clear((insn ushr 5) and 0x1F)
+                        }
+                    }
+                    0b111 -> {
+                        val opc = (insn ushr 22) and 0x3
+                        val isUnscaledOrIndex = ((insn ushr 24) and 0x3) == 0
+                        val bit21 = ((insn ushr 21) and 1) != 0
+                        val idxMode = (insn ushr 10) and 0x3
+                        val isAtomicOrPacLoad = isUnscaledOrIndex && bit21 && (idxMode == 0b00 || ((insn ushr 10) and 1) != 0)
+                        if (!isFp && (opc != 0 || isAtomicOrPacLoad)) {
+                            clear(insn and 0x1F)
+                        }
+                        val isImmWriteback = isUnscaledOrIndex && !bit21 && (idxMode == 0b01 || idxMode == 0b11)
+                        val isPacWriteback = isUnscaledOrIndex && bit21 && idxMode == 0b11
+                        if (isImmWriteback || isPacWriteback) {
+                            clear((insn ushr 5) and 0x1F)
+                        }
+                    }
+                    0b011 -> if (!isFp) clear(insn and 0x1F)
+                    0b001 -> {
+                        if (!isFp) {
+                            clear(insn and 0x1F)
+                            clear((insn ushr 10) and 0x1F)
+                            clear((insn ushr 16) and 0x1F)
+                        } else if (((insn ushr 23) and 1) != 0) {
+                            // AdvSIMD 多/单结构后变址访存（LD1..LD4 / ST1..ST4）会写回基址通用寄存器 Rn
+                            clear((insn ushr 5) and 0x1F)
+                        }
+                    }
+                    else -> {
+                        if (!isFp) {
+                            clear(insn and 0x1F)
+                            clear((insn ushr 5) and 0x1F)
+                        }
+                    }
+                }
+            }
+            // 分支、异常与系统指令组
+            op0 == 0b1010 || op0 == 0b1011 -> {
+                if ((insn and 0xFFC00000.toInt()) == 0xD5000000.toInt()) {
+                    // 系统指令：MRS / SYSL 写入目标通用寄存器 Xt；NOP / HINT / DMB / DSB / ISB / MSR 不改写追踪槽
+                    val isSysRead = (insn and 0xFFF00000.toInt()) == 0xD5300000.toInt() ||
+                        (insn and 0xFFF80000.toInt()) == 0xD5280000.toInt()
+                    if (isSysRead) {
+                        clear(insn and 0x1F)
+                    }
+                } else {
+                    // 全部无条件/条件/寄存器分支、调用、返回与异常指令（B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ/BR/BLR/RET/SVC/BRK 等）均终止基本块追踪
+                    clearAll()
+                }
+            }
+            else -> clear(insn and 0x1F)
+        }
+    }
+
+    private fun finalizePoolHits(hits: Map<Int, MutableList<Long>>): Map<Int, List<Long>> {
+        if (hits.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<Int, List<Long>>(hits.size * 2)
+        for (offset in hits.keys.sorted()) {
+            val vaddrs = hits.getValue(offset)
+            if (vaddrs.isNotEmpty()) {
+                out[offset] = vaddrs.distinct().sorted()
             }
         }
         return out

@@ -12,6 +12,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 宿主侧热适配协议协调器（收敛业务仓数百行断线重连 + 待发箱续签胶水代码）：
@@ -123,13 +124,25 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
         }
     }
 
+    private fun closeQuietly(sub: Subscription?) {
+        if (sub == null) return
+        try {
+            sub.closeHandle.close()
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            // 忽略订阅句柄关闭异常
+        }
+    }
+
     private fun connectOnce() {
         if (closed.get()) return
-        // 在 transport.subscribe 返回并完成 gate.subscribe(epoch) 之前暂存早到通知与早到断连，杜绝首条通知竞态丢失
+        // 在 transport.subscribe 返回并完成 gate.subscribe(epoch) 之前暂存早到通知与早到断连，并绑定本次订阅实例身份防旧回调误杀新订阅
         val connectStateLock = Any()
         var gateReady = false
         var disconnectedDuringConnect = false
         val earlyNotices = ArrayList<StageNotice>()
+        val boundSubRef = AtomicReference<Subscription?>(null)
 
         val sub = try {
             transport.subscribe(
@@ -145,15 +158,15 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
                     if (!defer) handleNotice(notice)
                 },
                 onDisconnected = {
-                    val defer = synchronized(connectStateLock) {
+                    val expectedSub = synchronized(connectStateLock) {
                         if (!gateReady) {
                             disconnectedDuringConnect = true
-                            true
+                            null
                         } else {
-                            false
+                            boundSubRef.get()
                         }
                     }
-                    if (!defer) handleDisconnected()
+                    if (expectedSub != null) handleDisconnected(expectedSub)
                 },
             )
         } catch (e: CancellationException) {
@@ -164,30 +177,26 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
             null
         }
         if (sub == null || sub.epoch.isBlank()) {
-            val attempt = reconnectAttempt.getAndIncrement()
-            scheduleConnect(backoffDelayMs(attempt))
+            try {
+                // 无效空 epoch 订阅也必须释放其 closeHandle，杜绝监听器或文件句柄泄漏
+                closeQuietly(sub)
+            } finally {
+                val attempt = reconnectAttempt.getAndIncrement()
+                scheduleConnect(backoffDelayMs(attempt))
+            }
             return
         }
+        boundSubRef.set(sub)
         val old = synchronized(lock) {
             if (closed.get()) {
-                try {
-                    sub.closeHandle.close()
-                } catch (_: Throwable) {
-                    // 忽略关闭异常
-                }
+                closeQuietly(sub)
                 return
             }
             val prev = activeSubscription
             activeSubscription = sub
             prev
         }
-        if (old != null) {
-            try {
-                old.closeHandle.close()
-            } catch (_: Throwable) {
-                // 忽略旧订阅关闭异常
-            }
-        }
+        closeQuietly(old)
         reconnectAttempt.set(0)
         gate.subscribe(sub.epoch)
         val (bufferedNotices, earlyDisconnect) = synchronized(connectStateLock) {
@@ -198,7 +207,7 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
             handleNotice(notice)
         }
         if (earlyDisconnect) {
-            handleDisconnected()
+            handleDisconnected(sub)
             return
         }
         outbox.ready()
@@ -219,20 +228,19 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
         }
     }
 
-    private fun handleDisconnected() {
+    /** 仅当 [expected] 仍是当前活跃订阅实例时才清理并调度重连，防止迟到的旧连接断连事件误杀健康新订阅。 */
+    private fun handleDisconnected(expected: Subscription) {
         if (closed.get()) return
-        val old = synchronized(lock) {
-            val prev = activeSubscription
-            activeSubscription = null
-            prev
-        }
-        if (old != null) {
-            try {
-                old.closeHandle.close()
-            } catch (_: Throwable) {
-                // 忽略断开清理异常
+        val matched = synchronized(lock) {
+            if (activeSubscription !== expected) {
+                false
+            } else {
+                activeSubscription = null
+                true
             }
         }
+        if (!matched) return
+        closeQuietly(expected)
         val attempt = reconnectAttempt.getAndIncrement()
         scheduleConnect(backoffDelayMs(attempt))
     }

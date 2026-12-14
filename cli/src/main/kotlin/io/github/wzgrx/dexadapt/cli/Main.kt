@@ -35,8 +35,8 @@ private const val USAGE = """dexadapt <命令> [参数]
   diagnose --spec <spec.yaml> --apk <安装包> [--id <符号> ...] [--build <构建标识>] [--channel <渠道>] [--engine dexlib|dexkit] [--json]
       单符号过滤漏斗直查：输出指定符号（默认全部未命中/歧义符号）的逐谓词收敛轨迹、瓶颈谓词、近邻候选与歧义差分。
 
-  native-inspect <安装包或.so> [--lib <lib名>] [--abi <abi>] [--pattern <名=AOB> ...] [--xref <字符串> ...] [--json]
-      原生层深度探查：流式解析 ELF 架构/节头/Build-ID/PLT 重定位/C++ Demangle、Flutter 引擎版本、AOB 掩码偏移与 ARM64 字符串交叉引用。
+  native-inspect <安装包或.so> [--lib <lib名>] [--abi <abi>] [--pattern <名=AOB> ...] [--xref <字符串> ...] [--dart-pp-offset <0x...> ...] [--blutter-pp <pp.txt>] [--blutter-query <文本> ...] [--json]
+      原生层深度探查：流式解析 ELF 架构/节头/Build-ID/PLT 重定位/C++ Demangle、Flutter 引擎版本、AOB 掩码偏移、ARM64 字符串交叉引用与 Dart X27(PP) 对象池扫描。
 
   align-dex <输入.dex> [--out <输出.dex>] [--no-checksum] [--json]
       运行态内存 Dump DEX 4 字节尾对齐与头部 file_size / SHA-1 / Adler-32 校验和修复工具。
@@ -44,8 +44,8 @@ private const val USAGE = """dexadapt <命令> [参数]
   probe --spec <spec.yaml> --apk <安装包> [--baseline <旧spec>] [--build <构建标识>] [--channel <渠道>]
       [--id <符号> ...] [--engine dexlib|dexkit] [--json] [--out <报告文件>]
       只解析；指定 --id 时也检查下游依赖。对照旧 spec，退化或目标变化返回 3。
-  audit --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--critical <前缀> ...] [--min-coverage <百分比>] [--max-shape-only <个数>] [--baseline <旧audit.json>] [--max-drift-pct <百分比>] [--parity] [--allow-collisions] [--engine dexlib|dexkit] [--json] [--out <目录>]
-      离线多版本回归预检：四态守恒、碰撞统计、命中率、关键域 100% 门禁、单点脆弱度/漂移/双引擎门禁、缺失过滤漏斗与 Flutter AOT 快照指纹，输出 audit-report.json / audit-report.md；未通过返回 3。
+  audit --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--critical <前缀> ...] [--min-coverage <百分比>] [--max-shape-only <个数>] [--baseline <旧audit.json>] [--max-drift-pct <百分比>] [--parity] [--allow-collisions] [--allow-native-miss] [--engine dexlib|dexkit] [--json] [--out <目录>]
+      离线多版本回归预检：四态守恒、碰撞统计、命中率、关键域 100% 门禁、单点脆弱度/漂移/双引擎/原生符号门禁、缺失过滤漏斗与 Flutter AOT 快照指纹，输出 audit-report.json / audit-report.md；未通过返回 3。
 
   matrix --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--parity] [--parity-known-only] [--incremental] [--out <目录>]
       多个版本一起解析：每个版本的符号表、余量（单点依赖）、版本矩阵（漂移）；--parity 再用 DexKit 解析一遍、
@@ -190,7 +190,7 @@ class Opts(args: List<String>) {
     fun flag(key: String): Boolean = key in flags
 
     private companion object {
-        val BOOLEAN = setOf("json", "parity", "incremental", "verify-repairs", "parity-known-only", "allow-collisions", "no-checksum")
+        val BOOLEAN = setOf("json", "parity", "incremental", "verify-repairs", "parity-known-only", "allow-collisions", "allow-native-miss", "no-checksum")
     }
 }
 
@@ -636,7 +636,7 @@ private fun libs(opts: Opts): Int {
     val path = File(opts.positional.firstOrNull() ?: error("缺少安装包路径"))
     val db = libraryDb(opts) ?: error("没有指纹库：用 --db 指定，或先用 libs-db 建一个")
     val out = File(opts.get("out") ?: "dexadapt-libs").apply { mkdirs() }
-    Engines.open(path, Engine.DEXLIB).use { o ->
+    Engines.openMetadataOnly(path).use { o ->
         val index = o.diffIndex()
         val found = io.github.wzgrx.dexadapt.libs.LibraryScanner(db).scan(index)
         File(out, "libs.md").writeText(io.github.wzgrx.dexadapt.libs.LibraryReport.markdown(o.info.label, found))

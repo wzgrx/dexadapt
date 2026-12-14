@@ -2,6 +2,7 @@ package io.github.wzgrx.dexadapt.cli
 
 import io.github.wzgrx.dexadapt.apk.ApkSet
 import io.github.wzgrx.dexadapt.apk.Arm64XrefScanner
+import io.github.wzgrx.dexadapt.apk.BlutterPoolIndex
 import io.github.wzgrx.dexadapt.apk.BytePattern
 import io.github.wzgrx.dexadapt.apk.Elf
 import io.github.wzgrx.dexadapt.apk.ElfPatternScanner
@@ -64,6 +65,13 @@ internal object NativeInspect {
     )
 
     @Serializable
+    data class DartPoolLoadSummary(
+        val poolOffset: String,
+        val label: String? = null,
+        val instructionVaddrs: List<String>,
+    )
+
+    @Serializable
     data class LibraryReport(
         val library: String,
         val abi: String,
@@ -83,6 +91,7 @@ internal object NativeInspect {
         val patterns: Map<String, List<String>> = emptyMap(),
         val stringXrefs: List<StringXrefSummary> = emptyList(),
         val registerNatives: List<RegisterNativeSummary> = emptyList(),
+        val dartObjectPoolLoads: List<DartPoolLoadSummary> = emptyList(),
     )
 
     @Serializable
@@ -102,8 +111,11 @@ internal object NativeInspect {
         val abiFilter = opts.get("abi")?.trim()?.takeIf { it.isNotEmpty() }
         val patterns = parsePatterns(opts.all("pattern"))
         val xrefs = opts.all("xref").filter { it.isNotEmpty() }.distinct()
+        val dartPpOffsets = parseDartPpOffsets(opts.all("dart-pp-offset"))
+        val blutterPp = opts.get("blutter-pp")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
+        val blutterQueries = opts.all("blutter-query").filter { it.isNotEmpty() }.distinct()
 
-        val report = inspect(target, libFilter, abiFilter, patterns, xrefs)
+        val report = inspect(target, libFilter, abiFilter, patterns, xrefs, dartPpOffsets, blutterPp, blutterQueries)
         if (opts.flag("json")) {
             println(json.encodeToString(Report.serializer(), report))
         } else {
@@ -118,7 +130,26 @@ internal object NativeInspect {
         abiFilter: String? = null,
         patterns: Map<String, BytePattern> = emptyMap(),
         xrefs: List<String> = emptyList(),
+        dartPpOffsets: Set<Int> = emptySet(),
+        blutterPpFile: File? = null,
+        blutterQueries: List<String> = emptyList(),
     ): Report {
+        val blutterIndex = blutterPpFile?.let { file ->
+            require(file.isFile) { "Blutter pp.txt 文件不存在：${file.path}" }
+            BlutterPoolIndex.parsePpTxt(file)
+        }
+        val effectivePpOffsets = LinkedHashSet<Int>(dartPpOffsets)
+        if (blutterIndex != null) {
+            if (blutterQueries.isNotEmpty()) {
+                for (q in blutterQueries) {
+                    effectivePpOffsets.addAll(blutterIndex.findOffsets(q))
+                }
+            } else if (dartPpOffsets.isEmpty()) {
+                effectivePpOffsets.addAll(blutterIndex.byOffset.keys)
+            }
+        }
+        val scanDartPool = dartPpOffsets.isNotEmpty() || blutterIndex != null
+
         if (isRawElfFile(target)) {
             val libReport = FileChannel.open(target.toPath(), StandardOpenOption.READ).use { ch ->
                 inspectChannel(
@@ -130,6 +161,9 @@ internal object NativeInspect {
                     patterns = patterns,
                     xrefs = xrefs,
                     siblingLibFlutter = null,
+                    scanDartPool = scanDartPool,
+                    targetDartPpOffsets = effectivePpOffsets,
+                    blutterIndex = blutterIndex,
                 )
             }
             return Report(
@@ -202,6 +236,9 @@ internal object NativeInspect {
                     xrefs = xrefs,
                     siblingLibFlutter = if (libName == "libapp.so") siblingFlutterInfo else null,
                     hasSiblingLibFlutter = siblingFlutterLoc != null,
+                    scanDartPool = scanDartPool,
+                    targetDartPpOffsets = effectivePpOffsets,
+                    blutterIndex = blutterIndex,
                 )
             }
         }
@@ -223,6 +260,9 @@ internal object NativeInspect {
         xrefs: List<String>,
         siblingLibFlutter: FlutterSnapshotInspector.FlutterEngineInfo?,
         hasSiblingLibFlutter: Boolean = siblingLibFlutter != null,
+        scanDartPool: Boolean = false,
+        targetDartPpOffsets: Set<Int> = emptySet(),
+        blutterIndex: BlutterPoolIndex? = null,
     ): LibraryReport {
         val elf = Elf.parse(channel, baseOffset, length)
 
@@ -281,6 +321,24 @@ internal object NativeInspect {
                 )
             }
 
+        val dartPoolLoads = if (scanDartPool && elf.machine == Elf.EM_AARCH64) {
+            Arm64XrefScanner.scanDartObjectPoolLoads(
+                elf = elf,
+                channel = channel,
+                baseOffset = baseOffset,
+                length = length,
+                targetPoolOffsets = targetDartPpOffsets,
+            ).entries.sortedBy { it.key }.map { (off, vaddrs) ->
+                DartPoolLoadSummary(
+                    poolOffset = "0x" + off.toString(16),
+                    label = blutterIndex?.byOffset?.get(off),
+                    instructionVaddrs = vaddrs.map(::hex),
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         return LibraryReport(
             library = library,
             abi = abi,
@@ -306,7 +364,24 @@ internal object NativeInspect {
             patterns = patternHits,
             stringXrefs = xrefHits,
             registerNatives = jniCandidates,
+            dartObjectPoolLoads = dartPoolLoads,
         )
+    }
+
+    private fun parseDartPpOffsets(raw: List<String>): Set<Int> {
+        val out = LinkedHashSet<Int>()
+        for (item in raw) {
+            val clean = item.trim()
+            if (clean.isEmpty()) continue
+            val value = if (clean.startsWith("0x", ignoreCase = true)) {
+                clean.substring(2).toIntOrNull(16)
+            } else {
+                clean.toIntOrNull()
+            } ?: error("无效的 --dart-pp-offset 偏移值：$item（示例：0x1230）")
+            require(value >= 0) { "--dart-pp-offset 必须为非负偏移：$item" }
+            val _ = out.add(value)
+        }
+        return out
     }
 
     private fun parsePatterns(raw: List<String>): Map<String, BytePattern> {
@@ -395,6 +470,13 @@ internal object NativeInspect {
                 appendLine("RegisterNatives 静态候选（${lib.registerNatives.size} 项）：")
                 for (c in lib.registerNatives.take(16)) {
                     appendLine("  ${c.name}${c.signature} -> fn=${c.fnVaddr} (table=${c.tableVaddr})")
+                }
+            }
+            if (lib.dartObjectPoolLoads.isNotEmpty()) {
+                appendLine("Flutter ARM64 X27(PP) 对象池引用（${lib.dartObjectPoolLoads.size} 项）：")
+                for (d in lib.dartObjectPoolLoads.take(32)) {
+                    val tag = d.label?.let { " ($it)" }.orEmpty()
+                    appendLine("  [pp+${d.poolOffset}]$tag <- ${d.instructionVaddrs.joinToString()}")
                 }
             }
         }

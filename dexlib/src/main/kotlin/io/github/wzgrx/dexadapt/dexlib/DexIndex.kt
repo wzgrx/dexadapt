@@ -44,6 +44,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Arrays
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
@@ -185,7 +186,7 @@ class MethodInfo internal constructor(
     override val signature: String get() = MethodView.signature(owner, name, params, returns)
 
     companion object {
-        private val EMPTY_OPS = ByteArray(0)
+        internal val EMPTY_OPS = ByteArray(0)
 
         fun signature(owner: String, name: String, params: List<String>, returns: String) = MethodView.signature(owner, name, params, returns)
     }
@@ -263,6 +264,8 @@ class DexIndex private constructor(
     private val subclassesBySuper: Map<String, List<ClassInfo>>,
     private val implementersByInterface: Map<String, List<ClassInfo>>,
     private val classesBySourceFile: Map<String, List<ClassInfo>>,
+    /** 为 true 时表示仅加载了类/字段/方法签名、注解与字符串常量元数据，未加载调用/字段访问/操作码/指令锚点等方法体详情。 */
+    val isMetadataOnly: Boolean = false,
 ) : SymbolSource {
     /** 惰性字典序字符串数组，将前缀查询复杂度由 O(N) 降至 O(log N + K)。 */
     private val sortedStrings: Array<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -299,6 +302,10 @@ class DexIndex private constructor(
 
     /** 查询调用了 [methodSignature] 的所有方法（基于惰性反向索引 [callersByCallee]）。 */
     fun callersOf(methodSignature: String): List<MethodInfo> = callersByCallee[methodSignature].orEmpty()
+
+    override fun callerSignaturesOf(calleeSignature: String, limit: Int): List<String> =
+        if (limit <= 0) emptyList()
+        else callersOf(calleeSignature).asSequence().map { it.signature }.distinct().sorted().take(limit).toList()
 
     /** 查询读写了字段 [fieldKey]（`owner#name`）的所有方法（基于惰性反向索引 [methodsByFieldRef]）。 */
     fun methodsTouchingField(fieldKey: String): List<MethodInfo> = methodsByFieldRef[fieldKey].orEmpty()
@@ -381,8 +388,8 @@ class DexIndex private constructor(
     ): Sequence<MethodView> = classesIn(packagePrefix).flatMap { it.methods.asSequence() }
 
     companion object {
-        /** 手工构造的类组成的索引（解析器单测、合成场景用）。 */
-        fun of(classes: List<ClassInfo>): DexIndex = buildIndex(classes.associateByTo(HashMap(classes.size * 2)) { it.name }, "")
+        /** 手工构造的类组成的索引（解析器单测、合成场景用），与其他入口统一保持 `first-definition-wins` 语义。 */
+        fun of(classes: List<ClassInfo>): DexIndex = assemble(classes, "")
 
         /**
          * 直接从内存 DEX 字节数组列表构建索引（支持脱壳/内存 dump DEX、动态加载 DEX 的离线验证），
@@ -415,19 +422,23 @@ class DexIndex private constructor(
                     val _ = classes.putIfAbsent(name, info)
                 }
             }
-            return buildIndex(classes, identity)
+            return buildIndex(classes, identity, isMetadataOnly = sources.any { it.isMetadataOnly })
         }
 
         /** 拼装（索引记录读回来时用）：构建字符串反查表与轻量二级索引。 */
-        internal fun assemble(classes: List<ClassInfo>, dexSha256: String): DexIndex {
+        internal fun assemble(classes: List<ClassInfo>, dexSha256: String, isMetadataOnly: Boolean = false): DexIndex {
             val map = HashMap<String, ClassInfo>((classes.size * 1.4f).toInt().coerceAtLeast(16))
             for (c in classes) {
                 val _ = map.putIfAbsent(c.name, c)
             }
-            return buildIndex(map, dexSha256)
+            return buildIndex(map, dexSha256, isMetadataOnly)
         }
 
-        private fun buildIndex(classes: Map<String, ClassInfo>, dexSha256: String): DexIndex {
+        private fun buildIndex(
+            classes: Map<String, ClassInfo>,
+            dexSha256: String,
+            isMetadataOnly: Boolean = false,
+        ): DexIndex {
             val byString = HashMap<String, MutableList<MethodInfo>>(maxOf(16, classes.size * 2))
             val byExactPkg = HashMap<String, MutableList<ClassInfo>>(maxOf(16, classes.size / 8))
             val trie = PackageTrie()
@@ -446,7 +457,7 @@ class DexIndex private constructor(
                     for (s in m.strings) byString.getOrPut(s) { ArrayList(2) } += m
                 }
             }
-            return DexIndex(classes, byString, dexSha256, byExactPkg, trie, bySuper, byIface, bySource)
+            return DexIndex(classes, byString, dexSha256, byExactPkg, trie, bySuper, byIface, bySource, isMetadataOnly)
         }
 
         /**
@@ -454,29 +465,56 @@ class DexIndex private constructor(
          * [cache] 为 false 时总是重新解析（不读也不写记录）。
          */
         fun load(apk: File, cache: Boolean = true): DexIndex {
-            val digest = if (apk.extension.lowercase() != "dex") {
-                try {
-                    DexDigest.of(apk)
-                } catch (_: Exception) {
-                    null
-                }
-            } else {
-                null
-            }
-            return if (cache) loadWithIdentity(apk, digest) else parse(apk, digest)
+            val digest = computeDigestOrNull(apk)
+            return if (cache) loadWithIdentity(apk, digest) else parse(apk, digest, metadataOnly = false)
         }
 
         /** 调用方已经计算过实际 DEX 摘要；不再次读取 APK 求摘要（彻底消除冷解析重复算两次 DexDigest）。 */
         fun loadWithIdentity(apk: File, digest: String?): DexIndex {
             val key = digest?.let(IndexCache::keyForDigest)
             key?.let { IndexCache.read(it, digest) }?.let { return it }
-            return parse(apk, digest).also { index ->
+            return parse(apk, digest, metadataOnly = false).also { index ->
                 require(digest == null || index.dexSha256 == digest) { "索引与已核对的 DEX 身份不一致" }
                 key?.let { IndexCache.write(it, index) }
             }
         }
 
-        private fun parse(apk: File, knownDigest: String?): DexIndex {
+        /**
+         * 轻量元数据快速模式：仅加载类、字段、方法签名、注解与字符串常量，适用于库识别、包级扫描等无需方法体详情的场景。
+         * - [cache] 为 true 且命中 v5 缓存时仅读取 Section 1 并返回 `isMetadataOnly = true`；
+         * - 缓存未命中时解析并写入完整 v5 缓存，供后续完整与轻量查询共享复用；
+         * - [cache] 为 false 时直接跳过方法体指令解析并返回 `isMetadataOnly = true`。
+         */
+        fun loadMetadataOnly(apk: File, cache: Boolean = true): DexIndex {
+            val digest = computeDigestOrNull(apk)
+            return if (cache) loadMetadataOnlyWithIdentity(apk, digest) else parse(apk, digest, metadataOnly = true)
+        }
+
+        /** 调用方已经计算过实际 DEX 摘要的轻量元数据加载入口（缓存命中直接读 v5 Section 1）。 */
+        fun loadMetadataOnlyWithIdentity(apk: File, digest: String?): DexIndex {
+            val key = digest?.let(IndexCache::keyForDigest)
+            key?.let { IndexCache.readMetadataOnly(it, digest) }?.let { return it }
+            return parse(apk, digest, metadataOnly = false).also { index ->
+                require(digest == null || index.dexSha256 == digest) { "索引与已核对的 DEX 身份不一致" }
+                key?.let { IndexCache.write(it, index) }
+            }
+        }
+
+        private fun computeDigestOrNull(apk: File): String? = if (apk.extension.lowercase() != "dex") {
+            try {
+                DexDigest.of(apk)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+
+        private fun parse(apk: File, knownDigest: String?, metadataOnly: Boolean = false): DexIndex {
             val isZip = apk.extension.lowercase() != "dex" && isZipFile(apk)
             val shards: List<List<ClassInfo>>
             val digest: String
@@ -487,14 +525,14 @@ class DexIndex private constructor(
                         .filter { it.name.matches(CLASSES_DEX) }
                         .sortedWith(compareBy({ it.name.length }, { it.name }))
                         .toList()
-                    parseZipEntriesParallel(zip, entries)
+                    parseZipEntriesParallel(zip, entries, metadataOnly)
                 }
             } else {
                 val container = DexFileFactory.loadDexContainer(apk, Opcodes.getDefault())
                 val entryNames = container.dexEntryNames.sortedWith(compareBy({ it.length }, { it }))
                 shards = entryNames.map { entryName ->
                     val entry = container.getEntry(entryName) ?: throw IOException("找不到 DEX 条目 $entryName")
-                    parseDexFile(entry.dexFile)
+                    parseDexFile(entry.dexFile, metadataOnly)
                 }
                 digest = knownDigest ?: Hex.of(MessageDigest.getInstance("SHA-256").digest(apk.readBytes()))
             }
@@ -507,7 +545,7 @@ class DexIndex private constructor(
                     val _ = classes.putIfAbsent(info.name, info)
                 }
             }
-            return buildIndex(classes, digest)
+            return buildIndex(classes, digest, isMetadataOnly = metadataOnly)
         }
 
         private fun isZipFile(file: File): Boolean = try {
@@ -515,15 +553,19 @@ class DexIndex private constructor(
                 val sig = ByteArray(4)
                 input.read(sig) == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4b.toByte()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
         } catch (_: Exception) {
             false
         }
 
-        private fun parseZipEntriesParallel(zip: ZipFile, entries: List<ZipEntry>): List<List<ClassInfo>> {
+        private fun parseZipEntriesParallel(zip: ZipFile, entries: List<ZipEntry>, metadataOnly: Boolean): List<List<ClassInfo>> {
             fun parseEntry(entry: ZipEntry): List<ClassInfo> {
                 val input = zip.getInputStream(entry) ?: throw IOException("找不到 DEX 条目 ${entry.name}")
                 val bytes = input.use { it.readBytes() }
-                return parseDexFile(DexBackedDexFile(Opcodes.getDefault(), bytes))
+                return parseDexFile(DexBackedDexFile(Opcodes.getDefault(), bytes), metadataOnly)
             }
             if (entries.size <= 1) return entries.map(::parseEntry)
             val threads = minOf(entries.size, Runtime.getRuntime().availableProcessors().coerceIn(2, 8))
@@ -541,7 +583,7 @@ class DexIndex private constructor(
             }
         }
 
-        private fun parseDexFile(dex: DexFile): List<ClassInfo> {
+        private fun parseDexFile(dex: DexFile, metadataOnly: Boolean = false): List<ClassInfo> {
             val interner = HashMap<String, String>(4096)
             fun intern(s: String) = interner.getOrPut(s) { s }
             val out = ArrayList<ClassInfo>(dex.classes.size)
@@ -573,80 +615,91 @@ class DexIndex private constructor(
                     var ops: ByteBufferBuilder? = null
                     var anchors: ArrayList<InstructionAnchor>? = null
                     var opIndex = 0
-                    m.implementation?.instructions?.forEach { insn ->
-                        // switch / 数组的数据块（payload）和对齐用的 nop 不算指令（DexKit 把数据块报成 nop，两边都去掉）。
-                        val op = insn.opcode.name
-                        val isEffectiveOp = op != "nop" && !op.endsWith("-payload")
-                        val curIdx = opIndex
-                        if (isEffectiveOp) {
-                            (ops ?: ByteBufferBuilder().also { ops = it }).add(OpcodeNames.id(op))
-                            opIndex++
-                        }
-                        when (insn) {
-                            is WideLiteralInstruction -> {
-                                val lit = insn.wideLiteral
-                                (numbers ?: HashSet<Long>().also { numbers = it }) += lit
-                                if (isEffectiveOp) {
-                                    (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
-                                        InstructionAnchor(curIdx, InstructionAnchor.KIND_NUMBER, number = lit)
-                                }
-                            }
-                            is NarrowLiteralInstruction -> {
-                                val lit = insn.narrowLiteral.toLong()
-                                (numbers ?: HashSet<Long>().also { numbers = it }) += lit
-                                if (isEffectiveOp) {
-                                    (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
-                                        InstructionAnchor(curIdx, InstructionAnchor.KIND_NUMBER, number = lit)
+                    if (metadataOnly) {
+                        m.implementation?.instructions?.forEach { insn ->
+                            if (insn is ReferenceInstruction) {
+                                val ref = insn.reference
+                                if (ref is StringReference) {
+                                    (strings ?: HashSet<String>().also { strings = it }) += intern(ref.string)
                                 }
                             }
                         }
-                        if (insn is ReferenceInstruction) {
-                            when (val ref = insn.reference) {
-                                is StringReference -> {
-                                    val value = intern(ref.string)
-                                    (strings ?: HashSet<String>().also { strings = it }) += value
-                                    (orderedStrings ?: ArrayList<String>().also { orderedStrings = it }) += value
+                    } else {
+                        m.implementation?.instructions?.forEach { insn ->
+                            // switch / 数组的数据块（payload）和对齐用的 nop 不算指令（DexKit 把数据块报成 nop，两边都去掉）。
+                            val op = insn.opcode.name
+                            val isEffectiveOp = op != "nop" && !op.endsWith("-payload")
+                            val curIdx = opIndex
+                            if (isEffectiveOp) {
+                                (ops ?: ByteBufferBuilder().also { ops = it }).add(OpcodeNames.id(op))
+                                opIndex++
+                            }
+                            when (insn) {
+                                is WideLiteralInstruction -> {
+                                    val lit = insn.wideLiteral
+                                    (numbers ?: HashSet<Long>().also { numbers = it }) += lit
                                     if (isEffectiveOp) {
                                         (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
-                                            InstructionAnchor(curIdx, InstructionAnchor.KIND_STRING, text = value)
+                                            InstructionAnchor(curIdx, InstructionAnchor.KIND_NUMBER, number = lit)
                                     }
                                 }
-                                is MethodReference -> {
-                                    val sig = intern(
-                                        MethodInfo.signature(
-                                            jvmName(ref.definingClass),
-                                            ref.name,
-                                            ref.parameterTypes.map { jvmName(it.toString()) },
-                                            jvmName(ref.returnType),
-                                        ),
-                                    )
-                                    (calls ?: HashSet<String>().also { calls = it }) += sig
+                                is NarrowLiteralInstruction -> {
+                                    val lit = insn.narrowLiteral.toLong()
+                                    (numbers ?: HashSet<Long>().also { numbers = it }) += lit
                                     if (isEffectiveOp) {
                                         (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
-                                            InstructionAnchor(curIdx, InstructionAnchor.KIND_CALL, text = sig)
+                                            InstructionAnchor(curIdx, InstructionAnchor.KIND_NUMBER, number = lit)
                                     }
                                 }
-                                is FieldReference -> {
-                                    val key = intern(jvmName(ref.definingClass) + "#" + ref.name)
-                                    (fieldRefs ?: HashSet<String>().also { fieldRefs = it }) += key
-                                    val kind: Byte = when {
-                                        op.startsWith("iget") || op.startsWith("sget") -> {
-                                            (fieldReads ?: HashSet<String>().also { fieldReads = it }) += key
-                                            InstructionAnchor.KIND_FIELD_READ
-                                        }
-                                        op.startsWith("iput") || op.startsWith("sput") -> {
-                                            (fieldWrites ?: HashSet<String>().also { fieldWrites = it }) += key
-                                            InstructionAnchor.KIND_FIELD_WRITE
-                                        }
-                                        else -> {
-                                            (fieldReads ?: HashSet<String>().also { fieldReads = it }) += key
-                                            (fieldWrites ?: HashSet<String>().also { fieldWrites = it }) += key
-                                            InstructionAnchor.KIND_FIELD_ANY
+                            }
+                            if (insn is ReferenceInstruction) {
+                                when (val ref = insn.reference) {
+                                    is StringReference -> {
+                                        val value = intern(ref.string)
+                                        (strings ?: HashSet<String>().also { strings = it }) += value
+                                        (orderedStrings ?: ArrayList<String>().also { orderedStrings = it }) += value
+                                        if (isEffectiveOp) {
+                                            (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                                InstructionAnchor(curIdx, InstructionAnchor.KIND_STRING, text = value)
                                         }
                                     }
-                                    if (isEffectiveOp) {
-                                        (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
-                                            InstructionAnchor(curIdx, kind, text = key)
+                                    is MethodReference -> {
+                                        val sig = intern(
+                                            MethodInfo.signature(
+                                                jvmName(ref.definingClass),
+                                                ref.name,
+                                                ref.parameterTypes.map { jvmName(it.toString()) },
+                                                jvmName(ref.returnType),
+                                            ),
+                                        )
+                                        (calls ?: HashSet<String>().also { calls = it }) += sig
+                                        if (isEffectiveOp) {
+                                            (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                                InstructionAnchor(curIdx, InstructionAnchor.KIND_CALL, text = sig)
+                                        }
+                                    }
+                                    is FieldReference -> {
+                                        val key = intern(jvmName(ref.definingClass) + "#" + ref.name)
+                                        (fieldRefs ?: HashSet<String>().also { fieldRefs = it }) += key
+                                        val kind: Byte = when {
+                                            op.startsWith("iget") || op.startsWith("sget") -> {
+                                                (fieldReads ?: HashSet<String>().also { fieldReads = it }) += key
+                                                InstructionAnchor.KIND_FIELD_READ
+                                            }
+                                            op.startsWith("iput") || op.startsWith("sput") -> {
+                                                (fieldWrites ?: HashSet<String>().also { fieldWrites = it }) += key
+                                                InstructionAnchor.KIND_FIELD_WRITE
+                                            }
+                                            else -> {
+                                                (fieldReads ?: HashSet<String>().also { fieldReads = it }) += key
+                                                (fieldWrites ?: HashSet<String>().also { fieldWrites = it }) += key
+                                                InstructionAnchor.KIND_FIELD_ANY
+                                            }
+                                        }
+                                        if (isEffectiveOp) {
+                                            (anchors ?: ArrayList<InstructionAnchor>(4).also { anchors = it }) +=
+                                                InstructionAnchor(curIdx, kind, text = key)
+                                        }
                                     }
                                 }
                             }

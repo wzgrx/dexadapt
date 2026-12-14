@@ -25,6 +25,7 @@ import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.TypeRef
 import io.github.wzgrx.dexadapt.spec.SpecLint
+import java.util.IdentityHashMap
 import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
@@ -81,6 +82,7 @@ class SymbolResolver internal constructor(
     private var jointGroups: List<JointGroup> = emptyList()
     private var recordConfidenceScores: Boolean = false
     private var recordEngineEpoch: Boolean = false
+    private var recordInlineCallers: Boolean = false
 
     private fun flushCacheCounts() {
         cacheCounts.forEach { (id, counter) ->
@@ -146,6 +148,13 @@ class SymbolResolver internal constructor(
         return this
     }
 
+    /** 是否为高内联风险方法（`private`/`final`/操作码数 ≤ 16）自动附带调用者签名表至 [SymbolTable.deoptimizeCallers]（默认 false，服务 ART 15–17 反优化调用者）。 */
+    fun withInlineCallers(enabled: Boolean): SymbolResolver {
+        check(done.isEmpty())
+        recordInlineCallers = enabled
+        return this
+    }
+
     class Unresolved(
         message: String,
         val dependencyId: String? = null,
@@ -177,9 +186,6 @@ class SymbolResolver internal constructor(
 
         /** 近邻打分最多评估前 256 个候选，防止巨型池诊断卡顿。 */
         private const val NEAR_MISS_CAP = 256
-
-        /** R8 水平类合并注入的合成字段名。 */
-        private const val R8_CLASS_ID_FIELD = "\$r8\$classId"
 
         internal fun inferChannel(build: String?, explicitChannel: String?): String? {
             explicitChannel?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -233,10 +239,15 @@ class SymbolResolver internal constructor(
         catalog: Catalog,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SymbolTable {
-        if (done.isEmpty()) {
-            if (coupledGroups.isEmpty() && catalog.coupledGroups.isNotEmpty()) coupledGroups = catalog.coupledGroups
-            if (multiSymbols.isEmpty() && catalog.multiSymbols.isNotEmpty()) multiSymbols = catalog.multiSymbols
-            if (jointGroups.isEmpty() && catalog.jointGroups.isNotEmpty()) jointGroups = catalog.jointGroups
+        if (coupledGroups.isEmpty() && catalog.coupledGroups.isNotEmpty()) coupledGroups = catalog.coupledGroups
+        if (multiSymbols.isEmpty() && catalog.multiSymbols.isNotEmpty()) multiSymbols = catalog.multiSymbols
+        if (jointGroups.isEmpty() && catalog.jointGroups.isNotEmpty()) {
+            jointGroups = catalog.jointGroups
+            // 若此前调用过单个 resolve() 且首次引入联合求解组，清空已有单点缓存以避免复用到联合消歧前的旧歧义/阻塞结果
+            if (done.isNotEmpty()) {
+                done.clear()
+                recordedDiagnostics.clear()
+            }
         }
         return tableWithVerifiedEntries(catalog.symbols, emptyMap(), onProgress)
     }
@@ -271,7 +282,6 @@ class SymbolResolver internal constructor(
         val entries = sortedMapOf<String, Resolved>()
         val missing = sortedMapOf<String, String>()
         val diagOut = sortedMapOf<String, ResolutionFunnel>()
-        val multiOut = sortedMapOf<String, List<Resolved>>()
 
         val activeSymbols = symbols.filter { !isSkipped(it) && it.id !in verifiedEntries }
         val activeMulti = multiSymbols.filter { !isSkippedMulti(it) }
@@ -384,6 +394,27 @@ class SymbolResolver internal constructor(
             }
         }
 
+        return finishTable(
+            symbols = symbols,
+            absentList = absentList,
+            entries = entries,
+            missing = missing,
+            diagOut = diagOut,
+            onMultiProgress = { onProgress(completed.incrementAndGet(), totalProgress) },
+        )
+    }
+
+    /** 统一执行多命中符号求解、全局碰撞阻断、耦合组不动点回滚、多命中级联回滚、共享诊断提交与表元数据组装。 */
+    private fun finishTable(
+        symbols: List<Symbol>,
+        absentList: List<String>,
+        entries: MutableMap<String, Resolved>,
+        missing: MutableMap<String, String>,
+        diagOut: MutableMap<String, ResolutionFunnel>,
+        onMultiProgress: () -> Unit,
+    ): SymbolTable {
+        val multiOut = sortedMapOf<String, List<Resolved>>()
+
         // 3. 求解多命中符号（MultiClassSymbol / MultiMethodSymbol）
         for (ms in multiSymbols) {
             if (!isSkippedMulti(ms)) {
@@ -396,18 +427,53 @@ class SymbolResolver internal constructor(
                     },
                 )
             }
-            onProgress(completed.incrementAndGet(), totalProgress)
+            onMultiProgress()
         }
+
+        val initiallyResolved = entries.keys.toSet()
 
         // 4. 全局碰撞检测与 BFS 传递级联阻断
-        val collisions = enforceCollisions(symbols, entries, missing, diagOut)
+        val collisions = enforceCollisions(symbols, entries, missing, diagOut, recordGlobally = true)
 
-        // 5. 耦合原子组校验与全组回滚（含下游级联清理）
+        // 5. 耦合原子组不动点校验与全组回滚（含下游级联清理）
         if (coupledGroups.isNotEmpty()) {
-            enforceCoupledGroups(symbols, absentList.toSet(), entries, missing, diagOut)
+            enforceCoupledGroups(symbols, absentList.toSet(), entries, missing, diagOut, recordGlobally = true)
         }
 
-        // 6. 裁剪内部锚点（internal = true）：不落入最终 entries / missing / absent / diagnostics / confidenceScores
+        // 5.5 单符号因碰撞或耦合回滚被移除后，级联撤销依赖该单符号的 MultiSymbol 结果
+        val removed = initiallyResolved - entries.keys
+        if (removed.isNotEmpty() && multiOut.isNotEmpty()) {
+            for (ms in multiSymbols) {
+                val dep = SymbolGraph.dependencies(ms)
+                    .mapNotNull { it.second?.id }
+                    .firstOrNull { it in removed } ?: continue
+                if (multiOut.remove(ms.id) != null) {
+                    val parentReason = missing[dep] ?: "依赖符号已回滚"
+                    val reason = "depends on $dep: $parentReason"
+                    missing[ms.id] = reason
+                    val status = diagOut[dep]?.status ?: "coupled_incomplete"
+                    val funnel = ResolutionFunnel(
+                        symbolId = ms.id,
+                        status = status,
+                        confidence = Confidence.UNRESOLVED,
+                        summary = reason,
+                    )
+                    diagOut[ms.id] = funnel
+                    recordedDiagnostics[ms.id] = funnel
+                }
+            }
+        }
+
+        // 同步最终共享诊断快照，清除已被最终解覆盖的阶段性历史诊断
+        for (id in entries.keys) {
+            val _ = recordedDiagnostics.remove(id)
+        }
+        for (id in multiOut.keys) {
+            val _ = recordedDiagnostics.remove(id)
+        }
+        recordedDiagnostics.putAll(diagOut)
+
+        // 6. 裁剪内部锚点（internal = true）：不落入最终 entries / missing / absent / diagnostics / confidenceScores / deoptimizeCallers
         val internalIds = symbols.filter { it.internal }.mapTo(HashSet()) { it.id }
         if (internalIds.isNotEmpty()) {
             for (id in internalIds) {
@@ -430,6 +496,12 @@ class SymbolResolver internal constructor(
             map
         }
 
+        val deoptOut = if (!recordInlineCallers) {
+            emptyMap()
+        } else {
+            collectInlineCallers(symbols, entries)
+        }
+
         flushCacheCounts()
         return SymbolTable(
             versionCode = versionCode,
@@ -442,13 +514,40 @@ class SymbolResolver internal constructor(
             multiEntries = multiOut,
             confidenceScores = scoresOut,
             engineEpoch = if (recordEngineEpoch) DexAdaptEngine.RESOLVER_EPOCH else null,
+            deoptimizeCallers = deoptOut,
         )
+    }
+
+    /** 为已解析的高内联风险短方法采集调用者签名（服务 ART 15–17 运行时批量反优化调用者）。 */
+    private fun collectInlineCallers(
+        symbols: List<Symbol>,
+        entries: Map<String, Resolved>,
+    ): Map<String, List<String>> {
+        val out = sortedMapOf<String, List<String>>()
+        for (s in symbols) {
+            if (s.internal) continue
+            val resolved = entries[s.id] as? Resolved.Method ?: continue
+            if (resolved.name == "<clinit>") continue
+            val mv = source.classByName(resolved.owner)?.methods?.firstOrNull {
+                it.name == resolved.name && it.params == resolved.params && it.returns == resolved.returns
+            } ?: continue
+            val isAbstractOrNative = (mv.flags and (AccessFlag.ABSTRACT or AccessFlag.NATIVE)) != 0
+            if (isAbstractOrNative) continue
+            val highInlineRisk = (mv.flags and (AccessFlag.PRIVATE or AccessFlag.FINAL)) != 0 ||
+                (mv.opcodes.isNotEmpty() && mv.opcodes.size <= 16)
+            if (!highInlineRisk) continue
+            val callers = source.callerSignaturesOf(mv.signature, limit = 16)
+            if (callers.isNotEmpty()) {
+                out[s.id] = callers
+            }
+        }
+        return out
     }
 
     /**
      * 按需解析（设计 10.8）：按 [stages] 的顺序一批批解析（例如先解析开着的功能要用的符号），每批解析完交出一张
      * 到目前为止的部分表（[SymbolTable.partial] = true 且 [SymbolTable.staged] = true），最后返回完整表。
-     * 依赖只解析一次（后面的批次直接用结果）。
+     * 依赖只解析一次（后面的批次直接用结果），最终表与 [table] 保持联合求解、多命中与置信度完全一致。
      */
     fun tableInStages(
         stages: List<List<Symbol>>,
@@ -460,16 +559,44 @@ class SymbolResolver internal constructor(
         val entries = sortedMapOf<String, Resolved>()
         val missing = sortedMapOf<String, String>()
         val diagOut = sortedMapOf<String, ResolutionFunnel>()
-        val absent = all.filter { isSkipped(it) && !it.internal }.map { it.id }.sorted()
-        absent.forEach { timing.record("symbol_absent", 0, symbol = it) }
+        val absentList = ArrayList<String>()
+        for (s in all) {
+            if (isSkipped(s)) {
+                absentList += s.id
+                timing.record("symbol_absent", 0, symbol = s.id)
+            }
+        }
+        for (ms in multiSymbols) {
+            if (isSkippedMulti(ms)) {
+                absentList += ms.id
+                timing.record("symbol_absent", 0, symbol = ms.id)
+            }
+        }
+        val stageAbsentPublic = absentList.filterNot { it in internalIds }.distinct().sorted()
+        val totalProgress = all.size + multiSymbols.size
+
+        // 先对联合求解组预取并完成求解，确保分阶段出表与全量 table() 具备一致的联合消歧语义
+        if (jointGroups.isNotEmpty()) {
+            val activeAll = all.filterNot(::isSkipped)
+            val plan = buildPrefetchPlan(activeAll, multiSymbols.filterNot(::isSkippedMulti))
+            timing.measure("stage_strings_prefetch") {
+                if (!source.prefetch(plan)) {
+                    source.prefetchStrings(plan.exactStrings + plan.classExactStrings)
+                }
+            }
+            solveJointGroups(all)
+        }
+
         var count = 0
         val visited = HashSet<String>()
         stages.forEachIndexed { i, stage ->
             val pending = stage.filter { visited.add(it.id) }
-            val plan = buildPrefetchPlan(pending.filterNot(::isSkipped), emptyList())
-            timing.measure("stage_strings_prefetch") {
-                if (!source.prefetch(plan)) {
-                    source.prefetchStrings(plan.exactStrings + plan.classExactStrings)
+            if (jointGroups.isEmpty()) {
+                val plan = buildPrefetchPlan(pending.filterNot(::isSkipped), emptyList())
+                timing.measure("stage_strings_prefetch") {
+                    if (!source.prefetch(plan)) {
+                        source.prefetchStrings(plan.exactStrings + plan.classExactStrings)
+                    }
                 }
             }
             for (s in pending) {
@@ -483,7 +610,7 @@ class SymbolResolver internal constructor(
                         },
                     )
                 }
-                onProgress(++count, all.size)
+                onProgress(++count, totalProgress)
             }
             flushCacheCounts()
             if (i < stages.lastIndex) {
@@ -491,9 +618,9 @@ class SymbolResolver internal constructor(
                 val stageMissing = missing.toSortedMap()
                 val stageDiags = diagOut.toSortedMap()
                 val stageSymbols = all.filter { it.id in visited }
-                val stageCollisions = enforceCollisions(stageSymbols, stageEntries, stageMissing, stageDiags)
+                val stageCollisions = enforceCollisions(stageSymbols, stageEntries, stageMissing, stageDiags, recordGlobally = false)
                 if (coupledGroups.isNotEmpty()) {
-                    enforceCoupledGroups(stageSymbols, absent.toSet(), stageEntries, stageMissing, stageDiags)
+                    enforceCoupledGroups(stageSymbols, absentList.toSet(), stageEntries, stageMissing, stageDiags, recordGlobally = false)
                 }
                 for (id in internalIds) {
                     val _ = stageEntries.remove(id)
@@ -506,7 +633,7 @@ class SymbolResolver internal constructor(
                         dexSha256 = source.dexSha256,
                         entries = stageEntries,
                         missing = stageMissing,
-                        absent = absent,
+                        absent = stageAbsentPublic,
                         partial = true,
                         staged = true,
                         collisions = stageCollisions,
@@ -516,83 +643,134 @@ class SymbolResolver internal constructor(
                 )
             }
         }
-        val collisions = enforceCollisions(all, entries, missing, diagOut)
-        if (coupledGroups.isNotEmpty()) {
-            enforceCoupledGroups(all, absent.toSet(), entries, missing, diagOut)
-        }
-        for (id in internalIds) {
-            val _ = entries.remove(id)
-            val _ = missing.remove(id)
-            val _ = diagOut.remove(id)
-        }
-        flushCacheCounts()
-        return SymbolTable(
-            versionCode = versionCode,
-            dexSha256 = source.dexSha256,
+        return finishTable(
+            symbols = all,
+            absentList = absentList,
             entries = entries,
             missing = missing,
-            absent = absent,
-            collisions = collisions,
-            diagnostics = diagOut,
-            engineEpoch = if (recordEngineEpoch) DexAdaptEngine.RESOLVER_EPOCH else null,
+            diagOut = diagOut,
+            onMultiProgress = { onProgress(++count, totalProgress) },
         )
     }
 
     /**
      * 求解全部显式联合子图（[JointGroup]）：
-     * 对每个子图先用各成员独立谓词收集候选域，再运行 AC-3 弧相容 + MRV 有界回溯，
-     * 仅在全组恰好存在唯一合法赋值时将结果写入 [done]。
+     * 先基于传递外部依赖构造组间依赖图并按确定性拓扑序（同层按 `id` 字典序）求解，
+     * 避免目录声明顺序影响解析正确性；仅在全组恰好存在唯一合法赋值时将结果写入 [done]。
      */
     private fun solveJointGroups(allSymbols: List<Symbol>) {
         val byId = allSymbols.associateBy { it.id }
+        val extDepsByGroup = IdentityHashMap<JointGroup, Set<String>>(jointGroups.size)
+        val memberIdsByGroup = IdentityHashMap<JointGroup, Set<String>>(jointGroups.size)
         for (jg in jointGroups) {
-            val memberIds = jg.members.mapTo(HashSet()) { it.id }
-            // 先确保子图成员依赖的外部符号已提前解析
-            for (m in jg.members) {
-                for ((_, dep) in SymbolGraph.dependencies(m)) {
-                    if (dep != null && dep.id !in memberIds && !isSkipped(dep)) {
-                        val _ = resolve(byId[dep.id] ?: dep)
-                    }
+            val mIds = jg.members.mapTo(HashSet()) { it.id }
+            memberIdsByGroup[jg] = mIds
+            extDepsByGroup[jg] = transitiveExternalDependencies(jg, mIds, byId)
+        }
+
+        // 先按组 ID 确定性排序，再执行组间拓扑排序（与 Catalog.fingerprint 顺序一致）
+        val pending = jointGroups.sortedBy { it.id }.toMutableList()
+        while (pending.isNotEmpty()) {
+            val next = pending.firstOrNull { group ->
+                val deps = extDepsByGroup[group].orEmpty()
+                pending.none { other ->
+                    other !== group && memberIdsByGroup[other].orEmpty().any { it in deps }
                 }
             }
-            val skippedMember = jg.members.firstOrNull(::isSkipped)
-            if (skippedMember != null) continue
-
-            val domainError = arrayOfNulls<Throwable>(1)
-            val outcome = safeResolveCatch {
-                JointSolver.solve(
-                    group = jg,
-                    domainsProvider = { member -> collectJointCandidates(member) },
-                    isSubclass = ::isSubclassOf,
-                    invokes = ::invokes,
-                )
-            }.getOrElse { err ->
-                domainError[0] = err
-                JointSolver.Outcome.Failed(
-                    reason = "joint group '${jg.id}': ${err.message ?: err}",
-                    status = if ((err as? Unresolved)?.dependencyId != null) "blocked" else "error",
-                )
-            }
-
-            when (outcome) {
-                is JointSolver.Outcome.Unique -> {
-                    for ((id, resolved) in outcome.assignment) {
-                        done[id] = Result.success(resolved)
-                    }
-                }
-                is JointSolver.Outcome.Failed -> {
+            if (next == null) {
+                val cycleGroups = pending.joinToString { it.id }
+                for (jg in pending) {
+                    val reason = "joint group '${jg.id}': cyclic dependency among joint groups [$cycleGroups]"
                     for (member in jg.members) {
-                        val diffs = outcome.diffsByMember[member.id].orEmpty()
                         val funnel = ResolutionFunnel(
                             symbolId = member.id,
-                            status = outcome.status,
+                            status = "error",
                             confidence = Confidence.UNRESOLVED,
-                            ambiguityDiffs = diffs,
-                            summary = outcome.reason,
+                            summary = reason,
                         )
                         recordedDiagnostics[member.id] = funnel
-                        done[member.id] = Result.failure(Unresolved(outcome.reason, cause = domainError[0], funnel = funnel))
+                        done[member.id] = Result.failure(Unresolved(reason, funnel = funnel))
                     }
+                }
+                break
+            }
+            val _ = pending.remove(next)
+            solveOneJointGroup(next, memberIdsByGroup.getValue(next), byId)
+        }
+    }
+
+    /** 收集联合组经由普通符号传递到达的全部外部符号 ID（用于组间拓扑排序）。 */
+    private fun transitiveExternalDependencies(
+        group: JointGroup,
+        memberIds: Set<String>,
+        byId: Map<String, Symbol>,
+    ): Set<String> {
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<Symbol>()
+        for (m in group.members) {
+            for ((_, dep) in SymbolGraph.dependencies(m)) {
+                if (dep != null && dep.id !in memberIds && visited.add(dep.id)) {
+                    queue.addLast(byId[dep.id] ?: dep)
+                }
+            }
+        }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for ((_, dep) in SymbolGraph.dependencies(cur)) {
+                if (dep != null && dep.id !in memberIds && visited.add(dep.id)) {
+                    queue.addLast(byId[dep.id] ?: dep)
+                }
+            }
+        }
+        return visited
+    }
+
+    private fun solveOneJointGroup(jg: JointGroup, memberIds: Set<String>, byId: Map<String, Symbol>) {
+        // 先确保子图成员依赖的外部符号已提前解析
+        for (m in jg.members) {
+            for ((_, dep) in SymbolGraph.dependencies(m)) {
+                if (dep != null && dep.id !in memberIds && !isSkipped(dep)) {
+                    val _ = resolve(byId[dep.id] ?: dep)
+                }
+            }
+        }
+        val skippedMember = jg.members.firstOrNull(::isSkipped)
+        if (skippedMember != null) return
+
+        val domainError = arrayOfNulls<Throwable>(1)
+        val outcome = safeResolveCatch {
+            JointSolver.solve(
+                group = jg,
+                domainsProvider = { member -> collectJointCandidates(member) },
+                isSubclass = ::isSubclassOf,
+                invokes = ::invokes,
+            )
+        }.getOrElse { err ->
+            domainError[0] = err
+            JointSolver.Outcome.Failed(
+                reason = "joint group '${jg.id}': ${err.message ?: err}",
+                status = if ((err as? Unresolved)?.dependencyId != null) "blocked" else "error",
+            )
+        }
+
+        when (outcome) {
+            is JointSolver.Outcome.Unique -> {
+                for ((id, resolved) in outcome.assignment) {
+                    done[id] = Result.success(resolved)
+                }
+            }
+            is JointSolver.Outcome.Failed -> {
+                for (member in jg.members) {
+                    val diffs = outcome.diffsByMember[member.id].orEmpty()
+                    val funnel = ResolutionFunnel(
+                        symbolId = member.id,
+                        status = outcome.status,
+                        confidence = Confidence.UNRESOLVED,
+                        ambiguityDiffs = diffs,
+                        summary = outcome.reason,
+                    )
+                    recordedDiagnostics[member.id] = funnel
+                    done[member.id] = Result.failure(Unresolved(outcome.reason, cause = domainError[0], funnel = funnel))
                 }
             }
         }
@@ -624,6 +802,7 @@ class SymbolResolver internal constructor(
         entries: MutableMap<String, Resolved>,
         missing: MutableMap<String, String>,
         diagOut: MutableMap<String, ResolutionFunnel>,
+        recordGlobally: Boolean = true,
     ): List<Collision> {
         val byId = symbols.associateBy { it.id }
         val byTarget = entries.entries.groupBy({ it.value }, { it.key })
@@ -648,8 +827,9 @@ class SymbolResolver internal constructor(
                         confidence = Confidence.UNRESOLVED,
                         summary = reason,
                         r8Merged = r8Merged,
+                        r8MergedHint = r8Merged,
                     )
-                    recordedDiagnostics[id] = funnel
+                    if (recordGlobally) recordedDiagnostics[id] = funnel
                     diagOut[id] = funnel
                 }
             }
@@ -673,7 +853,7 @@ class SymbolResolver internal constructor(
                         confidence = Confidence.UNRESOLVED,
                         summary = cascadeReason,
                     )
-                    recordedDiagnostics[childId] = funnel
+                    if (recordGlobally) recordedDiagnostics[childId] = funnel
                     diagOut[childId] = funnel
                     queue.addLast(childId)
                 }
@@ -686,15 +866,31 @@ class SymbolResolver internal constructor(
         return collisions
     }
 
-    /** 耦合原子组校验：任一非缺席成员未命中时，整组原子回滚并级联失效依赖该组成员的下游符号。 */
+    /** 耦合原子组校验：迭代执行至不动点，确保跨组级联失效不会破坏其余耦合组的原子完整性。 */
     private fun enforceCoupledGroups(
         symbols: List<Symbol>,
         absentIds: Set<String>,
         entries: MutableMap<String, Resolved>,
         missing: MutableMap<String, String>,
         diagOut: MutableMap<String, ResolutionFunnel>,
+        recordGlobally: Boolean = true,
     ) {
         val dependents = SymbolGraph.dependentsMap(symbols)
+        while (true) {
+            val before = entries.size
+            enforceCoupledGroupsOnce(dependents, absentIds, entries, missing, diagOut, recordGlobally)
+            if (entries.size == before) break
+        }
+    }
+
+    private fun enforceCoupledGroupsOnce(
+        dependents: Map<String, List<String>>,
+        absentIds: Set<String>,
+        entries: MutableMap<String, Resolved>,
+        missing: MutableMap<String, String>,
+        diagOut: MutableMap<String, ResolutionFunnel>,
+        recordGlobally: Boolean,
+    ) {
         val rolledBack = LinkedHashMap<String, String>()
         for (cg in coupledGroups) {
             val applicable = cg.symbolIds.filter { it !in absentIds }
@@ -713,7 +909,7 @@ class SymbolResolver internal constructor(
                         confidence = Confidence.UNRESOLVED,
                         summary = reason,
                     )
-                    recordedDiagnostics[id] = funnel
+                    if (recordGlobally) recordedDiagnostics[id] = funnel
                     diagOut[id] = funnel
                 }
             }
@@ -736,7 +932,7 @@ class SymbolResolver internal constructor(
                         confidence = Confidence.UNRESOLVED,
                         summary = cascadeReason,
                     )
-                    recordedDiagnostics[childId] = funnel
+                    if (recordGlobally) recordedDiagnostics[childId] = funnel
                     diagOut[childId] = funnel
                     queue.addLast(childId)
                 }
@@ -1102,7 +1298,7 @@ class SymbolResolver internal constructor(
     }.getOrDefault(SymbolMargin.UNKNOWN)
 
     private fun isR8MergedClass(c: ClassView?): Boolean =
-        c != null && c.fields.any { it.name == R8_CLASS_ID_FIELD }
+        c != null && R8MergeDetector.isHorizontallyMerged(c)
 
     private fun singleClass(symbol: ClassSymbol): ClassView {
         val q = symbol.query
@@ -1228,12 +1424,29 @@ class SymbolResolver internal constructor(
             val child = typeName(TypeRef.Of(ownerRef.symbol))
             actualOwner == child || isSubclassOf(child, actualOwner)
         }
-        is TypeRef.OneOf -> ownerRef.options.any { ownerMatches(actualOwner, it, searchHierarchy) }
+        is TypeRef.OneOf -> evalOneOf(ownerRef.options) { ownerMatches(actualOwner, it, searchHierarchy) }
         is TypeRef.SubtypeOf -> matchesSubtype(actualOwner, ownerRef.base)
         else -> {
             val targetOwner = typeName(ownerRef)
             actualOwner == targetOwner || (searchHierarchy && isSubclassOf(targetOwner, actualOwner))
         }
+    }
+
+    /** 跨版本 `TypeRef.OneOf` 容错求值：任一候选项能正常解析即合法，仅全部候选项均无法解析时才抛出首个依赖异常。 */
+    private inline fun evalOneOf(options: List<TypeRef>, predicate: (TypeRef) -> Boolean): Boolean {
+        var anyResolved = false
+        var firstError: Unresolved? = null
+        for (opt in options) {
+            try {
+                val matched = predicate(opt)
+                anyResolved = true
+                if (matched) return true
+            } catch (e: Unresolved) {
+                if (firstError == null) firstError = e
+            }
+        }
+        if (!anyResolved && firstError != null) throw firstError
+        return false
     }
 
     private fun typeName(ref: TypeRef): String = when (ref) {
@@ -1279,7 +1492,7 @@ class SymbolResolver internal constructor(
     /** 通用类型匹配（完整支持 `Any`/`OneOf`/`SubtypeOf`/`OuterOf`/`HierarchyOf` 及全部既有精确 `TypeRef`）。 */
     private fun matchesType(actual: String, expected: TypeRef): Boolean = when (expected) {
         TypeRef.Any -> true
-        is TypeRef.OneOf -> expected.options.any { matchesType(actual, it) }
+        is TypeRef.OneOf -> evalOneOf(expected.options) { matchesType(actual, it) }
         is TypeRef.SubtypeOf -> matchesSubtype(actual, expected.base)
         is TypeRef.HierarchyOf -> {
             val start = typeName(TypeRef.Of(expected.symbol))
@@ -1290,7 +1503,7 @@ class SymbolResolver internal constructor(
 
     private fun matchesSubtype(actual: String, base: TypeRef): Boolean = when (base) {
         TypeRef.Any -> true
-        is TypeRef.OneOf -> base.options.any { matchesSubtype(actual, it) }
+        is TypeRef.OneOf -> evalOneOf(base.options) { matchesSubtype(actual, it) }
         is TypeRef.SubtypeOf -> matchesSubtype(actual, base.base)
         else -> {
             val baseName = typeName(base)
@@ -1298,33 +1511,38 @@ class SymbolResolver internal constructor(
         }
     }
 
-    /** 展开作为 `MethodQuery.owner` / `FieldQuery.owner` 时的全部目标类视图（支持 `HierarchyOf` 与 `OneOf`）。 */
-    private fun resolveOwnerClasses(owner: TypeRef, searchHierarchy: Boolean): List<ClassView> = when (owner) {
+    /** 展开作为 `MethodQuery.owner` / `FieldQuery.owner` 时的全部目标类视图（支持 `HierarchyOf` 与跨版本容错 `OneOf`）。 */
+    private fun resolveOwnerClassesOrEmpty(owner: TypeRef, searchHierarchy: Boolean): List<ClassView> = when (owner) {
         is TypeRef.HierarchyOf -> {
             val start = typeName(TypeRef.Of(owner.symbol))
-            val chain = hierarchyClasses(start)
-            if (chain.isEmpty()) throw Unresolved("owner $start missing")
-            chain
+            hierarchyClasses(start)
         }
         is TypeRef.OneOf -> {
             val out = LinkedHashMap<String, ClassView>()
+            var anyOptionResolved = false
+            var firstError: Unresolved? = null
             for (opt in owner.options) {
-                for (c in resolveOwnerClasses(opt, searchHierarchy)) out.putIfAbsent(c.name, c)
+                try {
+                    val found = resolveOwnerClassesOrEmpty(opt, searchHierarchy)
+                    anyOptionResolved = true
+                    for (c in found) out.putIfAbsent(c.name, c)
+                } catch (e: Unresolved) {
+                    if (firstError == null) firstError = e
+                }
             }
-            if (out.isEmpty()) throw Unresolved("owner $owner missing")
+            if (out.isEmpty() && !anyOptionResolved && firstError != null) throw firstError
             out.values.toList()
         }
         else -> {
             val ownerName = typeName(owner)
-            if (searchHierarchy) {
-                val chain = hierarchyClasses(ownerName)
-                if (chain.isEmpty()) throw Unresolved("owner $ownerName missing")
-                chain
-            } else {
-                val cls = source.classByName(ownerName) ?: throw Unresolved("owner $ownerName missing")
-                listOf(cls)
-            }
+            if (searchHierarchy) hierarchyClasses(ownerName) else listOfNotNull(source.classByName(ownerName))
         }
+    }
+
+    private fun resolveOwnerClasses(owner: TypeRef, searchHierarchy: Boolean): List<ClassView> {
+        val out = resolveOwnerClassesOrEmpty(owner, searchHierarchy)
+        if (out.isEmpty()) throw Unresolved("owner $owner missing")
+        return out
     }
 
     private fun resolvedMethod(symbol: MethodSymbol): Resolved.Method =
@@ -1849,7 +2067,19 @@ class SymbolResolver internal constructor(
     private fun checkTypeRefDependencies(t: TypeRef?) {
         when (t) {
             null, TypeRef.Any, is TypeRef.Exact -> {}
-            is TypeRef.OneOf -> t.options.forEach(::checkTypeRefDependencies)
+            is TypeRef.OneOf -> {
+                var anyResolved = false
+                var firstError: Unresolved? = null
+                for (opt in t.options) {
+                    try {
+                        checkTypeRefDependencies(opt)
+                        anyResolved = true
+                    } catch (e: Unresolved) {
+                        if (firstError == null) firstError = e
+                    }
+                }
+                if (!anyResolved && firstError != null) throw firstError
+            }
             is TypeRef.SubtypeOf -> checkTypeRefDependencies(t.base)
             else -> {
                 val _ = typeName(t)
@@ -1901,6 +2131,20 @@ class SymbolResolver internal constructor(
 
     private fun hierarchyClasses(startClass: String): List<ClassView> = source.hierarchy(startClass, maxDepth = 64)
 
+    /** 将调用签名解析为实际声明的方法视图（普通方法支持沿继承链向上解析，覆盖 R8 member rebinding 继承方法）。 */
+    private fun resolveCalledSignature(sig: String): MethodView? {
+        val hash = sig.indexOf('#')
+        if (hash <= 0) return null
+        val owner = sig.substring(0, hash)
+        val suffix = sig.substring(hash + 1)
+        val direct = source.classByName(owner)?.methods?.firstOrNull { it.signature == sig }
+        if (direct != null) return direct
+        if (suffix.startsWith("<")) return null
+        return hierarchyClasses(owner).firstNotNullOfOrNull { cls ->
+            cls.methods.firstOrNull { it.signature.substringAfter('#') == suffix }
+        }
+    }
+
     private fun findMethods(q: MethodQuery): List<MethodView> = findMethodsWithPool(q).first
 
     private fun findMethodsWithPool(q: MethodQuery): Pair<List<MethodView>, List<MethodView>> {
@@ -1927,10 +2171,7 @@ class SymbolResolver internal constructor(
             prefix != null -> source.candidateMethodsInPackage(
                 prefix, q, ::typeName, callSigs, fields, readFields, writeFields, excludedCallSigs, callerSigs,
             )
-            callers.isNotEmpty() -> callers.first().calls.asSequence().mapNotNull { sig ->
-                val cls = source.classByName(sig.substringBefore('#')) ?: return@mapNotNull null
-                cls.methods.firstOrNull { it.signature == sig }
-            }
+            callers.isNotEmpty() -> callers.first().calls.asSequence().mapNotNull(::resolveCalledSignature)
             else -> throw Unresolved("method query needs an owner, strings, package or callers")
         }
 
@@ -1957,16 +2198,15 @@ class SymbolResolver internal constructor(
             if (ok) base += m
         }
 
-        var filtered: List<MethodView> = base
-        // calls 对称支持 R8 member rebinding：先要求精确调用，0 命中时再放宽允许子类重绑定。
-        if (callTargets.isNotEmpty()) {
-            filtered = filtered.filter { m -> callTargets.all { t -> m.calls.any { matchesMethodCall(it, t, allowSubclass = false) } } }
-                .ifEmpty { filtered.filter { m -> callTargets.all { t -> m.calls.any { matchesMethodCall(it, t, allowSubclass = true) } } } }
-        }
-        // callsExact 保持同样两阶段精确优先、无精确回退子类重绑定（R6）。
-        if (q.callsExact.isNotEmpty()) {
-            filtered = filtered.filter { m -> q.callsExact.all { exact -> m.calls.any { matchesExactCall(it, exact, allowSubclass = false) } } }
-                .ifEmpty { filtered.filter { m -> q.callsExact.all { exact -> m.calls.any { matchesExactCall(it, exact, allowSubclass = true) } } } }
+        // calls 与 callsExact 合并为联合谓词统一执行严格匹配与子类重绑定回退，避免先按 calls 严格截断丢弃合法组合候选
+        val filtered: List<MethodView> = if (callTargets.isEmpty() && q.callsExact.isEmpty()) {
+            base
+        } else {
+            fun accepts(m: MethodView, allowSubclass: Boolean): Boolean =
+                callTargets.all { t -> m.calls.any { matchesMethodCall(it, t, allowSubclass) } } &&
+                    q.callsExact.all { exact -> m.calls.any { matchesExactCall(it, exact, allowSubclass) } }
+            base.filter { accepts(it, allowSubclass = false) }
+                .ifEmpty { base.filter { accepts(it, allowSubclass = true) } }
         }
         return filtered to bufferedPool
     }
@@ -2118,6 +2358,7 @@ class SymbolResolver internal constructor(
         val predicates = ArrayList<Pair<String, (ClassView) -> Boolean>>()
         fun pred(label: String, fn: (ClassView) -> Boolean) { predicates += (label to fn) }
 
+        q.name?.let { expected -> pred("name($expected)") { it.name == expected } }
         q.packagePrefix?.let { p -> pred("packagePrefix($p)") { matchesPackagePrefix(it.name, p) } }
         if (q.excludePackagePrefixes.isNotEmpty()) pred("excludePackagePrefixes") { c -> q.excludePackagePrefixes.none { matchesPackagePrefix(c.name, it) } }
         q.samePackageAs?.let { ref -> val pkg = packageOf(typeName(ref)); pred("samePackageAs") { packageOf(it.name) == pkg } }
@@ -2188,6 +2429,7 @@ class SymbolResolver internal constructor(
             }
             0 -> {
                 val near = if (bottleneckIdx >= 0) rankNearMisses(lastNonEmpty, predicates.drop(bottleneckIdx)) { it.name } else emptyList()
+                val anyMerged = lastNonEmpty.take(NEAR_MISS_CAP).any(::isR8MergedClass)
                 ResolutionFunnel(
                     symbolId = symbol.id,
                     status = "no_match",
@@ -2197,6 +2439,8 @@ class SymbolResolver internal constructor(
                     elapsedMicros = elapsed,
                     summary = "dropped to 0 at $bottleneck",
                     score = 0.0,
+                    r8Merged = anyMerged,
+                    r8MergedHint = anyMerged,
                 )
             }
             else -> buildClassAmbiguityFunnel(symbol, pool, stages, elapsed)
@@ -2222,9 +2466,7 @@ class SymbolResolver internal constructor(
             else -> methodsUsingPattern(q.shape.stringPrefixes, q.shape.stringContains)
                 ?: when {
                     q.packagePrefix != null -> source.classesInPackage(q.packagePrefix).flatMap { it.methods.asSequence() }.toList()
-                    q.calledBy.isNotEmpty() -> methodView(q.calledBy.first()).calls.mapNotNull { sig ->
-                        source.classByName(sig.substringBefore('#'))?.methods?.firstOrNull { it.signature == sig }
-                    }
+                    q.calledBy.isNotEmpty() -> methodView(q.calledBy.first()).calls.mapNotNull(::resolveCalledSignature)
                     else -> emptyList()
                 }
         }.distinctBy { it.signature }
@@ -2418,6 +2660,7 @@ class SymbolResolver internal constructor(
             }
             CandidateDiff(c.name, distinguishingFeatures = feats)
         }
+        val anyMerged = sample.any(::isR8MergedClass)
         return ResolutionFunnel(
             symbolId = symbol.id,
             status = "ambiguous",
@@ -2427,7 +2670,8 @@ class SymbolResolver internal constructor(
             elapsedMicros = elapsedMicros,
             summary = "${found.size} class candidates",
             score = 0.0,
-            r8Merged = sample.any(::isR8MergedClass),
+            r8Merged = anyMerged,
+            r8MergedHint = anyMerged,
         )
     }
 

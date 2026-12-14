@@ -13,6 +13,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
 /**
@@ -94,7 +95,7 @@ class SafeNativeLibraryLoader @JvmOverloads constructor(
         require(candidates.isNotEmpty()) { "未找到包含 $libName 的模块 APK 路径" }
 
         val mappedFileName = "lib$libName.so"
-        val abis = supportedAbis().ifEmpty { FALLBACK_ABIS }
+        val abis = supportedAbis().ifEmpty { defaultFallbackAbis() }
         val located = locateEntry(candidates, abis, mappedFileName)
             ?: throw IOException("在模块 APK 中未找到适配 ABI(${abis.joinToString()}) 的 $mappedFileName")
 
@@ -156,72 +157,82 @@ class SafeNativeLibraryLoader @JvmOverloads constructor(
             throw SecurityException("文件锁路径不安全：${lockFile.absolutePath}")
         }
 
-        return RandomAccessFile(lockFile, "rw").use { raf ->
-            raf.channel.lock().use {
-                val sourceDigest = computeZipEntrySha256(apk, entryName)
-                if (expectedSha256 != null && !sourceDigest.equals(expectedSha256, ignoreCase = true)) {
-                    throw SecurityException("APK 内 $entryName SHA-256 校验失败：期望 $expectedSha256，实际 $sourceDigest")
-                }
-                val targetName = "lib${libName}_${abi}_${sourceDigest.take(16)}.so"
-                val target = File(cacheRoot, targetName)
-                if (target.exists()) {
-                    if (!osOps.verifyOwnedNonSymlink(target, uid)) {
-                        throw SecurityException("缓存原生库所有权或符号链接校验失败：${target.absolutePath}")
-                    }
-                    val existingDigest = try {
-                        computeFileSha256(target)
-                    } catch (_: IOException) {
-                        null
-                    }
-                    if (existingDigest != null && existingDigest.equals(sourceDigest, ignoreCase = true)) {
-                        osOps.setReadOnly0400(target)
-                        return@use ExtractedSo(target, sourceDigest, reused = true)
-                    }
-                }
+        val lockKey = try {
+            lockFile.canonicalPath
+        } catch (_: IOException) {
+            lockFile.absolutePath
+        }
+        val inProcessLock = inProcessLocks.computeIfAbsent(lockKey) { Any() }
 
-                val tmpPath = Files.createTempFile(cacheRoot.toPath(), ".so-$libName-", ".tmp")
-                var moved = false
-                try {
-                    val actualDigest = ZipFile(apk).use { zip ->
-                        val entry = zip.getEntry(entryName) ?: throw IOException("ZIP 条目丢失：$entryName")
-                        val md = MessageDigest.getInstance("SHA-256")
-                        zip.getInputStream(entry).use { input ->
-                            tmpPath.toFile().outputStream().use { out ->
-                                val buf = ByteArray(64 * 1024)
-                                var written = 0L
-                                while (true) {
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    written += n
-                                    if (written > MAX_SO_BYTES) {
-                                        throw SecurityException("原生库超过最大安全解压上限（$MAX_SO_BYTES 字节）：$entryName")
-                                    }
-                                    md.update(buf, 0, n)
-                                    out.write(buf, 0, n)
-                                }
-                                out.fd.sync()
-                            }
+        // 先按规范路径获取进程内互斥锁，再获取跨进程 FileChannel.lock()，彻底杜绝同进程多线程 OverlappingFileLockException
+        return synchronized(inProcessLock) {
+            RandomAccessFile(lockFile, "rw").use { raf ->
+                raf.channel.lock().use {
+                    val sourceDigest = computeZipEntrySha256(apk, entryName)
+                    if (expectedSha256 != null && !sourceDigest.equals(expectedSha256, ignoreCase = true)) {
+                        throw SecurityException("APK 内 $entryName SHA-256 校验失败：期望 $expectedSha256，实际 $sourceDigest")
+                    }
+                    val targetName = "lib${libName}_${abi}_${sourceDigest.take(16)}.so"
+                    val target = File(cacheRoot, targetName)
+                    if (target.exists()) {
+                        if (!osOps.verifyOwnedNonSymlink(target, uid)) {
+                            throw SecurityException("缓存原生库所有权或符号链接校验失败：${target.absolutePath}")
                         }
-                        Hex.of(md.digest())
+                        val existingDigest = try {
+                            computeFileSha256(target)
+                        } catch (_: IOException) {
+                            null
+                        }
+                        if (existingDigest != null && existingDigest.equals(sourceDigest, ignoreCase = true)) {
+                            osOps.setReadOnly0400(target)
+                            return@use ExtractedSo(target, sourceDigest, reused = true)
+                        }
                     }
-                    if (!actualDigest.equals(sourceDigest, ignoreCase = true)) {
-                        throw SecurityException("解压后 SHA-256 不一致：$entryName")
-                    }
-                    osOps.setReadOnly0400(tmpPath.toFile())
-                    AtomicFiles.moveReplace(tmpPath, target.toPath())
-                    moved = true
-                    osOps.setReadOnly0400(target)
-                    if (!osOps.verifyOwnedNonSymlink(target, uid)) {
-                        throw SecurityException("落盘原生库所有权二次核验失败：${target.absolutePath}")
-                    }
-                    ExtractedSo(target, actualDigest, reused = false)
-                } finally {
-                    if (!moved) {
-                        try {
-                            val _ = tmpPath.toFile().setWritable(true)
-                            val _ = Files.deleteIfExists(tmpPath)
-                        } catch (_: Exception) {
-                            // 忽略临时文件清理异常
+
+                    val tmpPath = Files.createTempFile(cacheRoot.toPath(), ".so-$libName-", ".tmp")
+                    var moved = false
+                    try {
+                        val actualDigest = ZipFile(apk).use { zip ->
+                            val entry = zip.getEntry(entryName) ?: throw IOException("ZIP 条目丢失：$entryName")
+                            val md = MessageDigest.getInstance("SHA-256")
+                            zip.getInputStream(entry).use { input ->
+                                tmpPath.toFile().outputStream().use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    var written = 0L
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        written += n
+                                        if (written > MAX_SO_BYTES) {
+                                            throw SecurityException("原生库超过最大安全解压上限（$MAX_SO_BYTES 字节）：$entryName")
+                                        }
+                                        md.update(buf, 0, n)
+                                        out.write(buf, 0, n)
+                                    }
+                                    out.fd.sync()
+                                }
+                            }
+                            Hex.of(md.digest())
+                        }
+                        if (!actualDigest.equals(sourceDigest, ignoreCase = true)) {
+                            throw SecurityException("解压后 SHA-256 不一致：$entryName")
+                        }
+                        osOps.setReadOnly0400(tmpPath.toFile())
+                        AtomicFiles.moveReplace(tmpPath, target.toPath())
+                        moved = true
+                        osOps.setReadOnly0400(target)
+                        if (!osOps.verifyOwnedNonSymlink(target, uid)) {
+                            throw SecurityException("落盘原生库所有权二次核验失败：${target.absolutePath}")
+                        }
+                        ExtractedSo(target, actualDigest, reused = false)
+                    } finally {
+                        if (!moved) {
+                            try {
+                                val _ = tmpPath.toFile().setWritable(true)
+                                val _ = Files.deleteIfExists(tmpPath)
+                            } catch (_: Exception) {
+                                // 忽略临时文件清理异常
+                            }
                         }
                     }
                 }
@@ -317,15 +328,60 @@ class SafeNativeLibraryLoader @JvmOverloads constructor(
     companion object {
         private const val CACHE_SUBDIR = "da-native-so"
         private const val MAX_SO_BYTES = 128L * 1024 * 1024
+        private val FALLBACK_64_BIT_ABIS = listOf("arm64-v8a", "x86_64")
+        private val FALLBACK_32_BIT_ABIS = listOf("armeabi-v7a", "x86")
         private val FALLBACK_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
         private val APK_PATH_REGEX = Regex("""(?:/[^:\s,\[\]"]+?\.(?:apk|zip|jar))""")
+        private val inProcessLocks = ConcurrentHashMap<String, Any>()
 
-        internal fun defaultSupportedAbis(): List<String> = try {
-            Build.SUPPORTED_ABIS?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: FALLBACK_ABIS
+        /** 按当前 Android SDK 版本与进程位数精准选择 ABI 列表（纯函数，便于 JVM 确定性单测）。 */
+        internal fun selectAbisForBitness(
+            sdkInt: Int,
+            is64Bit: Boolean,
+            abis64: Array<String>?,
+            abis32: Array<String>?,
+            abisAll: Array<String>?,
+        ): List<String> {
+            val raw = if (sdkInt >= 23) {
+                if (is64Bit) abis64 else abis32
+            } else {
+                abisAll
+            }
+            val cleaned = raw?.filter { it.isNotBlank() }.orEmpty()
+            if (cleaned.isNotEmpty()) return cleaned
+            return if (sdkInt >= 23) {
+                if (is64Bit) FALLBACK_64_BIT_ABIS else FALLBACK_32_BIT_ABIS
+            } else {
+                FALLBACK_ABIS
+            }
+        }
+
+        internal fun defaultFallbackAbis(): List<String> = try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                if (Process.is64Bit()) FALLBACK_64_BIT_ABIS else FALLBACK_32_BIT_ABIS
+            } else {
+                FALLBACK_ABIS
+            }
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Throwable) {
             FALLBACK_ABIS
+        }
+
+        internal fun defaultSupportedAbis(): List<String> = try {
+            val sdk = Build.VERSION.SDK_INT
+            val is64 = if (sdk >= 23) Process.is64Bit() else false
+            selectAbisForBitness(
+                sdkInt = sdk,
+                is64Bit = is64,
+                abis64 = Build.SUPPORTED_64_BIT_ABIS,
+                abis32 = Build.SUPPORTED_32_BIT_ABIS,
+                abisAll = Build.SUPPORTED_ABIS,
+            )
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            defaultFallbackAbis()
         }
 
         /** 只读从 `BaseDexClassLoader` / `URLClassLoader` 文本与字段提取宿主/模块 APK 路径。 */

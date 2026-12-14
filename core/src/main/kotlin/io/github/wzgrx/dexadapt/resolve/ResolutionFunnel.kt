@@ -63,6 +63,8 @@ data class ResolutionFunnel(
     val score: Double? = null,
     /** 目标类是否包含 R8 水平类合并特征字段（`$r8$classId`）。 */
     val r8Merged: Boolean = false,
+    /** 诊断命中/歧义/碰撞候选疑似 R8 水平合并类时的分支锚定提示标志。 */
+    val r8MergedHint: Boolean = false,
 ) {
     /** 把候选降到 0 的瓶颈谓词名称（仅 0 命中时非空）。 */
     val bottleneckStage: String?
@@ -93,5 +95,9 @@ data class ResolutionFunnel(
             append(']')
         }
         if (isEmpty() && summary.isNotEmpty()) append(summary)
+        if (r8MergedHint) {
+            if (isNotEmpty()) append("; ")
+            append("目标类疑似被 R8 水平合并（含 \$r8\$classId），建议开启 mergedClassHint = true 并结合 instructionSteps 按分支锚定")
+        }
     }
 }

@@ -1,0 +1,183 @@
+public final class io/github/wzgrx/dexadapt/dexkit/DexKitConfig {
+	public fun <init> ()V
+	public fun <init> (IIZI)V
+	public synthetic fun <init> (IIZIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun component3 ()Z
+	public final fun component4 ()I
+	public final fun copy (IIZI)Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;IIZIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getClassCacheMaxEntries ()I
+	public final fun getInitFullCache ()Z
+	public final fun getMaxConcurrentQueries ()I
+	public final fun getThreadNum ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/DexKitScan : java/io/Closeable {
+	public static final field Companion Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;
+	public fun <init> (Ljava/util/List;Ljava/lang/String;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ZLkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Ljava/util/List;Ljava/lang/String;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ZLkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getSource ()Lio/github/wzgrx/dexadapt/resolve/SymbolSource;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion {
+	public final fun installed (Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function0;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun installed (Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun installed$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun ofClassLoader (Ljava/lang/ClassLoader;ZLkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun ofClassLoader (Ljava/lang/ClassLoader;ZLkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun ofClassLoader$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/lang/ClassLoader;ZLkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun ofClassLoader$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/lang/ClassLoader;ZLkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun ofDexBytes (Ljava/util/List;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun ofDexBytes (Ljava/util/List;Lkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun ofDexBytes$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/util/List;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun ofDexBytes$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/util/List;Lkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun verified (Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun verified (Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun verified$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun verified$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public final fun withVerifiedDigest (Ljava/util/List;Ljava/lang/String;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+	public static synthetic fun withVerifiedDigest$default (Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;Ljava/util/List;Ljava/lang/String;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/DexKitScan;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/DexKitSource : io/github/wzgrx/dexadapt/resolve/SymbolSource {
+	public static final field Companion Lio/github/wzgrx/dexadapt/dexkit/DexKitSource$Companion;
+	public fun <init> (Lorg/luckypray/dexkit/DexKitBridge;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;)V
+	public synthetic fun <init> (Lorg/luckypray/dexkit/DexKitBridge;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun callerSignaturesOf (Ljava/lang/String;I)Ljava/util/List;
+	public fun candidateClasses (Lio/github/wzgrx/dexadapt/ClassQuery;Lkotlin/jvm/functions/Function1;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public fun classByName (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/ClassView;
+	public fun classesInExactPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesInPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesUsingString (Ljava/lang/String;)Ljava/util/List;
+	public fun findFieldInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public fun findMethodInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public fun getDexSha256 ()Ljava/lang/String;
+	public fun hasAncestor (Ljava/lang/String;Ljava/lang/String;I)Z
+	public fun hierarchy (Ljava/lang/String;I)Ljava/util/List;
+	public fun methodsUsingString (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringContains (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringPrefix (Ljava/lang/String;)Ljava/util/List;
+	public fun prefetch (Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;)Z
+	public fun prefetchStrings (Ljava/util/Collection;)V
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/CallRef;I)Lio/github/wzgrx/dexadapt/resolve/MethodView;
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/FieldRef;I)Lio/github/wzgrx/dexadapt/resolve/FieldView;
+	public fun resourceId (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Integer;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/DexKitSource$Companion {
+	public final fun descriptor (Ljava/lang/String;)Ljava/lang/String;
+	public final fun methodDescriptor (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/DynamicDexIdentity {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/dexkit/DynamicDexIdentity;
+	public static final field PREFIX Ljava/lang/String;
+	public final fun isValidSha256 (Ljava/lang/String;)Z
+	public final fun ofClassLoader (Ljava/lang/ClassLoader;Lorg/luckypray/dexkit/DexKitBridge;)Ljava/lang/String;
+	public static synthetic fun ofClassLoader$default (Lio/github/wzgrx/dexadapt/dexkit/DynamicDexIdentity;Ljava/lang/ClassLoader;Lorg/luckypray/dexkit/DexKitBridge;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun ofDexBytes (Ljava/util/List;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine {
+	public static final field DEFAULT_FAILURE_COOLDOWN_MS J
+	public static final field DEFAULT_THREAD_NAME Ljava/lang/String;
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine;
+	public final fun clearFailureCooldown (Ljava/io/File;Ljava/lang/String;)V
+	public final fun isInFailureCooldown (Ljava/io/File;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;JJ)Z
+	public static synthetic fun isInFailureCooldown$default (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine;Ljava/io/File;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;JJILjava/lang/Object;)Z
+	public final fun readCachedVerified (Ljava/io/File;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun scheduleFallback (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Ljava/lang/AutoCloseable;
+	public static synthetic fun scheduleFallback$default (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine;Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/AutoCloseable;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/util/List;Ljava/lang/ClassLoader;Ljava/io/File;Ljava/lang/String;JLio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function0;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Ljava/util/concurrent/ExecutorService;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/util/List;Ljava/lang/ClassLoader;Ljava/io/File;Ljava/lang/String;JLio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function0;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Ljava/util/concurrent/ExecutorService;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/io/File;
+	public final fun component11 ()Ljava/lang/String;
+	public final fun component12 ()J
+	public final fun component13 ()Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;
+	public final fun component14 ()Lkotlin/jvm/functions/Function0;
+	public final fun component15 ()Ljava/lang/String;
+	public final fun component16 ()Ljava/lang/String;
+	public final fun component17 ()Lkotlin/jvm/functions/Function0;
+	public final fun component18 ()Lkotlin/jvm/functions/Function1;
+	public final fun component19 ()Ljava/util/concurrent/ExecutorService;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component20 ()Lkotlin/jvm/functions/Function3;
+	public final fun component21 ()Lkotlin/jvm/functions/Function2;
+	public final fun component3 ()J
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Lio/github/wzgrx/dexadapt/Catalog;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;
+	public final fun component8 ()Ljava/util/List;
+	public final fun component9 ()Ljava/lang/ClassLoader;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/util/List;Ljava/lang/ClassLoader;Ljava/io/File;Ljava/lang/String;JLio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function0;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Ljava/util/concurrent/ExecutorService;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/util/List;Ljava/lang/ClassLoader;Ljava/io/File;Ljava/lang/String;JLio/github/wzgrx/dexadapt/dexkit/DexKitConfig;Lkotlin/jvm/functions/Function0;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Ljava/util/concurrent/ExecutorService;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getApkIdentity ()Ljava/lang/String;
+	public final fun getCacheDir ()Ljava/io/File;
+	public final fun getCatalog ()Lio/github/wzgrx/dexadapt/Catalog;
+	public final fun getCatalogFingerprint ()Ljava/lang/String;
+	public final fun getClockMs ()Lkotlin/jvm/functions/Function0;
+	public final fun getConfig ()Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;
+	public final fun getCooldownMs ()J
+	public final fun getEnsureNativeLoaded ()Lkotlin/jvm/functions/Function0;
+	public final fun getExecutor ()Ljava/util/concurrent/ExecutorService;
+	public final fun getHostApkPaths ()Ljava/util/List;
+	public final fun getHostClassLoader ()Ljava/lang/ClassLoader;
+	public final fun getHostCode ()Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;
+	public final fun getModuleVersion ()Ljava/lang/String;
+	public final fun getOnPermissions ()Lkotlin/jvm/functions/Function1;
+	public final fun getOpenApkScan ()Lkotlin/jvm/functions/Function3;
+	public final fun getOpenClassLoaderScan ()Lkotlin/jvm/functions/Function2;
+	public final fun getPackageName ()Ljava/lang/String;
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getTargetId ()Ljava/lang/String;
+	public final fun getVerifiedBuildTag ()Ljava/lang/String;
+	public final fun getVersionCode ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Result {
+	public fun <init> (Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;JZ)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun component4 ()Z
+	public final fun copy (Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;JZ)Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Result;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Result;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;JZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Result;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getElapsedMs ()J
+	public final fun getPersisted ()Z
+	public final fun getSource ()Ljava/lang/String;
+	public final fun getTable ()Lio/github/wzgrx/dexadapt/SymbolTable;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/dexkit/RecyclableScan {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/dexkit/RecyclableScan;
+	public final fun configureCache (Lorg/luckypray/dexkit/DexKitCacheBridge$Cache;)V
+	public final fun getIdleMillis ()J
+	public final fun releaseAll ()V
+	public final fun run (Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ZLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;
+	public final fun run (Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;
+	public static synthetic fun run$default (Lio/github/wzgrx/dexadapt/dexkit/RecyclableScan;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ZLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun run$default (Lio/github/wzgrx/dexadapt/dexkit/RecyclableScan;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun setIdleMillis (J)V
+}
+

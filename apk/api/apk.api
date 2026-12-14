@@ -1,0 +1,731 @@
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/ApkInfo$Companion;
+	public fun <init> (Ljava/lang/String;JLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/List;Ljava/util/List;ZLjava/util/List;ZLjava/util/List;Lio/github/wzgrx/dexadapt/apk/Manifest;Ljava/util/List;Ljava/util/List;Ljava/util/List;IJLjava/util/List;ZLjava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;JLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/List;Ljava/util/List;ZLjava/util/List;ZLjava/util/List;Lio/github/wzgrx/dexadapt/apk/Manifest;Ljava/util/List;Ljava/util/List;Ljava/util/List;IJLjava/util/List;ZLjava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/util/List;
+	public final fun component11 ()Z
+	public final fun component12 ()Ljava/util/List;
+	public final fun component13 ()Lio/github/wzgrx/dexadapt/apk/Manifest;
+	public final fun component14 ()Ljava/util/List;
+	public final fun component15 ()Ljava/util/List;
+	public final fun component16 ()Ljava/util/List;
+	public final fun component17 ()I
+	public final fun component18 ()J
+	public final fun component19 ()Ljava/util/List;
+	public final fun component2 ()J
+	public final fun component20 ()Z
+	public final fun component21 ()Ljava/util/List;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/Integer;
+	public final fun component5 ()Ljava/lang/Integer;
+	public final fun component6 ()Ljava/lang/Integer;
+	public final fun component7 ()Ljava/util/List;
+	public final fun component8 ()Ljava/util/List;
+	public final fun component9 ()Z
+	public final fun copy (Ljava/lang/String;JLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/List;Ljava/util/List;ZLjava/util/List;ZLjava/util/List;Lio/github/wzgrx/dexadapt/apk/Manifest;Ljava/util/List;Ljava/util/List;Ljava/util/List;IJLjava/util/List;ZLjava/util/List;)Lio/github/wzgrx/dexadapt/apk/ApkInfo;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/ApkInfo;Ljava/lang/String;JLjava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/List;Ljava/util/List;ZLjava/util/List;ZLjava/util/List;Lio/github/wzgrx/dexadapt/apk/Manifest;Ljava/util/List;Ljava/util/List;Ljava/util/List;IJLjava/util/List;ZLjava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/ApkInfo;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbis ()Ljava/util/Set;
+	public final fun getCompileSdk ()Ljava/lang/Integer;
+	public final fun getDex ()Ljava/util/List;
+	public final fun getExtraDex ()Ljava/util/List;
+	public final fun getFiles ()Ljava/util/List;
+	public final fun getFromPlay ()Z
+	public final fun getLabel ()Ljava/lang/String;
+	public final fun getManifest ()Lio/github/wzgrx/dexadapt/apk/Manifest;
+	public final fun getMinSdk ()Ljava/lang/Integer;
+	public final fun getNativeLibs ()Ljava/util/List;
+	public final fun getOtherBytes ()J
+	public final fun getOtherFiles ()I
+	public final fun getPackageName ()Ljava/lang/String;
+	public final fun getSignatureFiles ()Ljava/util/List;
+	public final fun getSignatureSchemes ()Ljava/util/List;
+	public final fun getSigners ()Ljava/util/List;
+	public final fun getSourceStamp ()Z
+	public final fun getSplitDex ()Ljava/util/List;
+	public final fun getSplitSignatureErrors ()Ljava/util/List;
+	public final fun getSplitSignaturesConsistent ()Z
+	public final fun getTargetSdk ()Ljava/lang/Integer;
+	public final fun getVerified ()Z
+	public final fun getVersionCode ()J
+	public final fun getVersionName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/ApkInfo$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/ApkInfo$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/ApkInfo;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/ApkInfo;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry$Companion;
+	public fun <init> (Ljava/lang/String;J)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun copy (Ljava/lang/String;J)Lio/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry;Ljava/lang/String;JILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSize ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo$FileEntry$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;JJ)Lio/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib;Ljava/lang/String;Ljava/lang/String;JJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbi ()Ljava/lang/String;
+	public final fun getCrc ()J
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSize ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo$NativeLib$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo$Signer {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/ApkInfo$Signer$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/ApkInfo$Signer;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/ApkInfo$Signer;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/ApkInfo$Signer;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSha256 ()Ljava/lang/String;
+	public final fun getSubject ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/ApkInfo$Signer$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/ApkInfo$Signer$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/ApkInfo$Signer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/ApkInfo$Signer;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInfo$Signer$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ApkInspector {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/ApkInspector;
+	public final fun hasDex (Ljava/io/File;)Z
+	public final fun inspect (Lio/github/wzgrx/dexadapt/apk/ApkSet;)Lio/github/wzgrx/dexadapt/apk/ApkInfo;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner {
+	public static final field ADRP_WINDOW_INSNS I
+	public static final field DART_PP_ADD_WINDOW_INSNS I
+	public static final field DEFAULT_MAX_UNFILTERED_POOL_OFFSETS I
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;
+	public final fun scanDartObjectPoolLoads (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJJJLjava/util/Set;I)Ljava/util/Map;
+	public final fun scanDartObjectPoolLoads (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/Set;I)Ljava/util/Map;
+	public final fun scanDartObjectPoolLoads ([BLjava/util/Set;I)Ljava/util/Map;
+	public static synthetic fun scanDartObjectPoolLoads$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJJJLjava/util/Set;IILjava/lang/Object;)Ljava/util/Map;
+	public static synthetic fun scanDartObjectPoolLoads$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/Set;IILjava/lang/Object;)Ljava/util/Map;
+	public static synthetic fun scanDartObjectPoolLoads$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;[BLjava/util/Set;IILjava/lang/Object;)Ljava/util/Map;
+	public final fun scanDartObjectPoolLoadsDetailed (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJJJLjava/util/Set;II)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public final fun scanDartObjectPoolLoadsDetailed (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/Set;II)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public final fun scanDartObjectPoolLoadsDetailed ([BLjava/util/Set;II)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public static synthetic fun scanDartObjectPoolLoadsDetailed$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJJJLjava/util/Set;IIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public static synthetic fun scanDartObjectPoolLoadsDetailed$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/Set;IIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public static synthetic fun scanDartObjectPoolLoadsDetailed$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;[BLjava/util/Set;IIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public final fun scanRegisterNatives (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJI)Ljava/util/List;
+	public final fun scanRegisterNatives ([BI)Ljava/util/List;
+	public static synthetic fun scanRegisterNatives$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJIILjava/lang/Object;)Ljava/util/List;
+	public static synthetic fun scanRegisterNatives$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;[BIILjava/lang/Object;)Ljava/util/List;
+	public final fun scanStringXrefs (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/List;I)Ljava/util/Map;
+	public final fun scanStringXrefs ([BLjava/util/List;I)Ljava/util/Map;
+	public static synthetic fun scanStringXrefs$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/List;IILjava/lang/Object;)Ljava/util/Map;
+	public static synthetic fun scanStringXrefs$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;[BLjava/util/List;IILjava/lang/Object;)Ljava/util/Map;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult {
+	public fun <init> (Ljava/util/Map;ZI)V
+	public synthetic fun <init> (Ljava/util/Map;ZIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/Map;
+	public final fun component2 ()Z
+	public final fun component3 ()I
+	public final fun copy (Ljava/util/Map;ZI)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;Ljava/util/Map;ZIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDroppedHits ()I
+	public final fun getHits ()Ljava/util/Map;
+	public final fun getTruncated ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner$JniNativeCandidate {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;JJ)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$JniNativeCandidate;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$JniNativeCandidate;Ljava/lang/String;Ljava/lang/String;JJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$JniNativeCandidate;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFnVaddr ()J
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSignature ()Ljava/lang/String;
+	public final fun getTableVaddr ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner$StringXref {
+	public fun <init> (Ljava/lang/String;JJJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun copy (Ljava/lang/String;JJJ)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$StringXref;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$StringXref;Ljava/lang/String;JJJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$StringXref;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAdrpVaddr ()J
+	public final fun getRefVaddr ()J
+	public final fun getStringVaddr ()J
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/BlutterPoolEntry {
+	public fun <init> (ILjava/lang/String;)V
+	public final fun component1 ()I
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (ILjava/lang/String;)Lio/github/wzgrx/dexadapt/apk/BlutterPoolEntry;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/BlutterPoolEntry;ILjava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/BlutterPoolEntry;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getOffset ()I
+	public final fun getRaw ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/BlutterPoolIndex {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/BlutterPoolIndex$Companion;
+	public fun <init> (Ljava/util/List;)V
+	public final fun findOffsets (Ljava/lang/String;Z)Ljava/util/Set;
+	public static synthetic fun findOffsets$default (Lio/github/wzgrx/dexadapt/apk/BlutterPoolIndex;Ljava/lang/String;ZILjava/lang/Object;)Ljava/util/Set;
+	public final fun findOffsetsForAll (Ljava/util/Collection;Z)Ljava/util/Map;
+	public static synthetic fun findOffsetsForAll$default (Lio/github/wzgrx/dexadapt/apk/BlutterPoolIndex;Ljava/util/Collection;ZILjava/lang/Object;)Ljava/util/Map;
+	public final fun getByOffset ()Ljava/util/Map;
+	public final fun getEntries ()Ljava/util/List;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/BlutterPoolIndex$Companion {
+	public final fun parsePpText (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/BlutterPoolIndex;
+	public final fun parsePpTxt (Ljava/io/File;)Lio/github/wzgrx/dexadapt/apk/BlutterPoolIndex;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ByteAhoCorasick {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/ByteAhoCorasick$Companion;
+	public final fun findAllPatternIndices ([BII)Ljava/util/Set;
+	public static synthetic fun findAllPatternIndices$default (Lio/github/wzgrx/dexadapt/apk/ByteAhoCorasick;[BIIILjava/lang/Object;)Ljava/util/Set;
+	public final fun findMatches ([BIILkotlin/jvm/functions/Function2;)V
+	public static synthetic fun findMatches$default (Lio/github/wzgrx/dexadapt/apk/ByteAhoCorasick;[BIILkotlin/jvm/functions/Function2;ILjava/lang/Object;)V
+	public final fun getMaxPatternLength ()I
+	public final fun getPatternCount ()I
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ByteAhoCorasick$Companion {
+	public final fun compile (Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/ByteAhoCorasick;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/BytePattern {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/BytePattern$Companion;
+	public fun <init> ([B[B)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBytes ()[B
+	public final fun getLength ()I
+	public final fun getMask ()[B
+	public fun hashCode ()I
+	public final fun matchesAt ([BI)Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/BytePattern$Companion {
+	public final fun parse (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/BytePattern;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/Elf$Companion;
+	public static final field EM_386 I
+	public static final field EM_AARCH64 I
+	public static final field EM_ARM I
+	public static final field EM_MIPS I
+	public static final field EM_RISCV I
+	public static final field EM_X86_64 I
+	public static final field PF_R I
+	public static final field PF_W I
+	public static final field PF_X I
+	public static final field SHF_ALLOC J
+	public static final field SHF_EXECINSTR J
+	public static final field SHF_WRITE J
+	public static final field SHT_DYNAMIC I
+	public static final field SHT_DYNSYM I
+	public static final field SHT_NOTE I
+	public static final field SHT_REL I
+	public static final field SHT_RELA I
+	public static final field SHT_STRTAB I
+	public final fun fileOffsetToVaddr (J)Ljava/lang/Long;
+	public final fun findSymbol (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Elf$Sym;
+	public final fun getBuildId ()Ljava/lang/String;
+	public final fun getExported ()Ljava/util/List;
+	public final fun getExportedSymbols ()Ljava/util/List;
+	public final fun getImported ()Ljava/util/List;
+	public final fun getLoads ()Ljava/util/List;
+	public final fun getMachine ()I
+	public final fun getMachineName ()Ljava/lang/String;
+	public final fun getNeeded ()Ljava/util/List;
+	public final fun getPltImports ()Ljava/util/List;
+	public final fun getSections ()Ljava/util/List;
+	public final fun getSoname ()Ljava/lang/String;
+	public final fun getSymbols ()Ljava/util/List;
+	public final fun is64 ()Z
+	public final fun isLittleEndian ()Z
+	public final fun section (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Elf$Section;
+	public final fun vaddrToFileOffset (J)Ljava/lang/Long;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf$Companion {
+	public final fun demangle (Ljava/lang/String;)Ljava/lang/String;
+	public final fun machineNameOf (I)Ljava/lang/String;
+	public final fun parse (Ljava/io/File;)Lio/github/wzgrx/dexadapt/apk/Elf;
+	public final fun parse (Ljava/nio/channels/SeekableByteChannel;JJ)Lio/github/wzgrx/dexadapt/apk/Elf;
+	public final fun parse ([B)Lio/github/wzgrx/dexadapt/apk/Elf;
+	public static synthetic fun parse$default (Lio/github/wzgrx/dexadapt/apk/Elf$Companion;Ljava/nio/channels/SeekableByteChannel;JJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Elf;
+	public final fun parseFromZip (Ljava/io/File;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Elf;
+	public final fun withZipEntryChannel (Ljava/io/File;Ljava/lang/String;Lkotlin/jvm/functions/Function3;)Ljava/lang/Object;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf$LoadSegment {
+	public fun <init> (JJJJI)V
+	public synthetic fun <init> (JJJJIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()J
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun component5 ()I
+	public final fun copy (JJJJI)Lio/github/wzgrx/dexadapt/apk/Elf$LoadSegment;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Elf$LoadSegment;JJJJIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Elf$LoadSegment;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFilesz ()J
+	public final fun getFlags ()I
+	public final fun getMemsz ()J
+	public final fun getOffset ()J
+	public final fun getVaddr ()J
+	public fun hashCode ()I
+	public final fun isExecutable ()Z
+	public final fun isReadable ()Z
+	public final fun isWritable ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf$PltRelocation {
+	public fun <init> (Ljava/lang/String;JIJ)V
+	public synthetic fun <init> (Ljava/lang/String;JIJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()I
+	public final fun component4 ()J
+	public final fun copy (Ljava/lang/String;JIJ)Lio/github/wzgrx/dexadapt/apk/Elf$PltRelocation;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Elf$PltRelocation;Ljava/lang/String;JIJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Elf$PltRelocation;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAddend ()J
+	public final fun getOffset ()J
+	public final fun getSymbolName ()Ljava/lang/String;
+	public final fun getType ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf$Section {
+	public fun <init> (Ljava/lang/String;IJJJJJ)V
+	public synthetic fun <init> (Ljava/lang/String;IJJJJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun component5 ()J
+	public final fun component6 ()J
+	public final fun component7 ()J
+	public final fun copy (Ljava/lang/String;IJJJJJ)Lio/github/wzgrx/dexadapt/apk/Elf$Section;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Elf$Section;Ljava/lang/String;IJJJJJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Elf$Section;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getEntsize ()J
+	public final fun getFlags ()J
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOffset ()J
+	public final fun getSize ()J
+	public final fun getType ()I
+	public final fun getVaddr ()J
+	public fun hashCode ()I
+	public final fun isAlloc ()Z
+	public final fun isExecutable ()Z
+	public final fun isWritable ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf$Sym {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;ZJJ)V
+	public synthetic fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;ZJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+	public final fun component4 ()Z
+	public final fun component5 ()J
+	public final fun component6 ()J
+	public final fun copy (Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;ZJJ)Lio/github/wzgrx/dexadapt/apk/Elf$Sym;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Elf$Sym;Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;ZJJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Elf$Sym;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBinding ()Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+	public final fun getImported ()Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSize ()J
+	public final fun getType ()Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public final fun getValue ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf$Sym$Binding : java/lang/Enum {
+	public static final field GLOBAL Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+	public static final field LOCAL Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+	public static final field OTHER Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+	public static final field WEAK Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Binding;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Elf$Sym$Type : java/lang/Enum {
+	public static final field COMMON Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static final field FILE Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static final field FUNC Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static final field NOTYPE Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static final field OBJECT Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static final field OTHER Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static final field SECTION Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static final field TLS Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/apk/Elf$Sym$Type;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ElfPatternScanner {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/ElfPatternScanner;
+	public static final field SCAN_WINDOW_SIZE I
+	public final fun executableRegions (Lio/github/wzgrx/dexadapt/apk/Elf;J)Ljava/util/List;
+	public final fun findRodataStrings (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/List;I)Ljava/util/Map;
+	public static synthetic fun findRodataStrings$default (Lio/github/wzgrx/dexadapt/apk/ElfPatternScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/List;IILjava/lang/Object;)Ljava/util/Map;
+	public final fun readOnlyDataRegions (Lio/github/wzgrx/dexadapt/apk/Elf;J)Ljava/util/List;
+	public final fun scanExecutable (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLio/github/wzgrx/dexadapt/apk/BytePattern;I)Ljava/util/List;
+	public static synthetic fun scanExecutable$default (Lio/github/wzgrx/dexadapt/apk/ElfPatternScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLio/github/wzgrx/dexadapt/apk/BytePattern;IILjava/lang/Object;)Ljava/util/List;
+	public final fun scanRegion (Ljava/nio/channels/SeekableByteChannel;JJJLio/github/wzgrx/dexadapt/apk/BytePattern;I)Ljava/util/List;
+	public final fun scanRegion ([BIILio/github/wzgrx/dexadapt/apk/BytePattern;I)Ljava/util/List;
+	public static synthetic fun scanRegion$default (Lio/github/wzgrx/dexadapt/apk/ElfPatternScanner;Ljava/nio/channels/SeekableByteChannel;JJJLio/github/wzgrx/dexadapt/apk/BytePattern;IILjava/lang/Object;)Ljava/util/List;
+	public static synthetic fun scanRegion$default (Lio/github/wzgrx/dexadapt/apk/ElfPatternScanner;[BIILio/github/wzgrx/dexadapt/apk/BytePattern;IILjava/lang/Object;)Ljava/util/List;
+	public final fun scanSliceToVaddrs (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJLio/github/wzgrx/dexadapt/apk/BytePattern;I)Ljava/util/List;
+	public static synthetic fun scanSliceToVaddrs$default (Lio/github/wzgrx/dexadapt/apk/ElfPatternScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJLio/github/wzgrx/dexadapt/apk/BytePattern;IILjava/lang/Object;)Ljava/util/List;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector {
+	public static final field DART_SNAPSHOT_MAGIC I
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector;
+	public static final field SYM_ISOLATE_DATA Ljava/lang/String;
+	public static final field SYM_ISOLATE_INSTRUCTIONS Ljava/lang/String;
+	public static final field SYM_VM_DATA Ljava/lang/String;
+	public static final field SYM_VM_INSTRUCTIONS Ljava/lang/String;
+	public final fun inspect (Ljava/io/File;Ljava/lang/String;Ljava/util/List;ZLjava/util/Map;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public final fun inspect (Ljava/nio/channels/SeekableByteChannel;JJLjava/lang/String;Ljava/util/List;ZLjava/util/Map;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public final fun inspect ([BLjava/lang/String;Ljava/util/List;ZLjava/util/Map;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public static synthetic fun inspect$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector;Ljava/io/File;Ljava/lang/String;Ljava/util/List;ZLjava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public static synthetic fun inspect$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector;Ljava/nio/channels/SeekableByteChannel;JJLjava/lang/String;Ljava/util/List;ZLjava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public static synthetic fun inspect$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector;[BLjava/lang/String;Ljava/util/List;ZLjava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public final fun inspectApk (Lio/github/wzgrx/dexadapt/apk/ApkSet;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public static synthetic fun inspectApk$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector;Lio/github/wzgrx/dexadapt/apk/ApkSet;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public final fun inspectLibFlutter (Ljava/io/File;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;
+	public final fun inspectLibFlutter (Ljava/nio/channels/SeekableByteChannel;JJ)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;
+	public final fun inspectLibFlutter ([B)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;
+	public final fun inspectParsed (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/lang/String;Ljava/util/List;ZLjava/util/Map;Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public static synthetic fun inspectParsed$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/lang/String;Ljava/util/List;ZLjava/util/Map;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDartSdkVersion ()Ljava/lang/String;
+	public final fun getEngineVersion ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/util/List;
+	public final fun component11 ()Ljava/lang/String;
+	public final fun component12 ()Ljava/lang/String;
+	public final fun component13 ()Ljava/util/Map;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Z
+	public final fun component5 ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public final fun component6 ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public final fun component7 ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public final fun component8 ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbi ()Ljava/lang/String;
+	public final fun getBuildId ()Ljava/lang/String;
+	public final fun getDartSdkVersion ()Ljava/lang/String;
+	public final fun getFeatures ()Ljava/lang/String;
+	public final fun getFlutterEngineVersion ()Ljava/lang/String;
+	public final fun getInstructionOffsets ()Ljava/util/Map;
+	public final fun getIsolateSnapshotData ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public final fun getIsolateSnapshotInstructions ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public final fun getLibFlutterPresent ()Z
+	public final fun getLibrary ()Ljava/lang/String;
+	public final fun getMatchedStrings ()Ljava/util/List;
+	public final fun getMissingStrings ()Ljava/util/List;
+	public final fun getSnapshotHash ()Ljava/lang/String;
+	public final fun getVmSnapshotData ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public final fun getVmSnapshotInstructions ()Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public fun hashCode ()I
+	public final fun isValidAotSnapshot ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterSnapshotInfo$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment$Companion;
+	public fun <init> (Ljava/lang/String;JJLjava/lang/Long;ZLjava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;JJLjava/lang/Long;ZLjava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun component4 ()Ljava/lang/Long;
+	public final fun component5 ()Z
+	public final fun component6 ()Ljava/lang/Long;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;JJLjava/lang/Long;ZLjava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;Ljava/lang/String;JJLjava/lang/Long;ZLjava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAddress ()J
+	public final fun getFeatures ()Ljava/lang/String;
+	public final fun getFileOffset ()Ljava/lang/Long;
+	public final fun getMagicValid ()Z
+	public final fun getPayloadSize ()Ljava/lang/Long;
+	public final fun getSize ()J
+	public final fun getSnapshotHash ()Ljava/lang/String;
+	public final fun getSnapshotKind ()Ljava/lang/String;
+	public final fun getSymbol ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$SnapshotSegment$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/ItaniumDemangler {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/ItaniumDemangler;
+	public final fun demangle (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Manifest {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/Manifest$Companion;
+	public fun <init> (Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Map;Ljava/lang/String;Z)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/util/Map;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Z
+	public final fun copy (Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Map;Ljava/lang/String;Z)Lio/github/wzgrx/dexadapt/apk/Manifest;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Manifest;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Map;Ljava/lang/String;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Manifest;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getApplicationClass ()Ljava/lang/String;
+	public final fun getComponents ()Ljava/util/List;
+	public final fun getDebuggable ()Z
+	public final fun getMetaData ()Ljava/util/Map;
+	public final fun getPermissions ()Ljava/util/List;
+	public final fun getUsesPermissions ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/Manifest$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/Manifest$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/Manifest;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/Manifest;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Manifest$Companion {
+	public final fun of (Lio/github/wzgrx/dexadapt/apk/XmlElement;)Lio/github/wzgrx/dexadapt/apk/Manifest;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Manifest$Component {
+	public static final field Companion Lio/github/wzgrx/dexadapt/apk/Manifest$Component$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/Boolean;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/util/List;
+	public final fun component8 ()Ljava/util/List;
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/Manifest$Component;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Manifest$Component;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Boolean;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Manifest$Component;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getActions ()Ljava/util/List;
+	public final fun getAuthorities ()Ljava/lang/String;
+	public final fun getCategories ()Ljava/util/List;
+	public final fun getData ()Ljava/util/List;
+	public final fun getExported ()Ljava/lang/Boolean;
+	public final fun getKind ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPermission ()Ljava/lang/String;
+	public final fun getProcess ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/apk/Manifest$Component$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/Manifest$Component$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/apk/Manifest$Component;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/apk/Manifest$Component;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Manifest$Component$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/NativeSymbolResolver {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/NativeSymbolResolver;
+	public final fun verify (Lio/github/wzgrx/dexadapt/apk/ApkSet;Ljava/util/List;)Lio/github/wzgrx/dexadapt/NativeVerificationResult;
+	public final fun verifyFile (Ljava/io/File;Lio/github/wzgrx/dexadapt/NativeSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;)Lkotlin/Pair;
+	public static synthetic fun verifyFile$default (Lio/github/wzgrx/dexadapt/apk/NativeSymbolResolver;Ljava/io/File;Lio/github/wzgrx/dexadapt/NativeSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/apk/FlutterSnapshotInspector$FlutterEngineInfo;ILjava/lang/Object;)Lkotlin/Pair;
+}
+

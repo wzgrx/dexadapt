@@ -6,6 +6,7 @@ import io.github.wzgrx.dexadapt.dexlib.DexIndex
 import io.github.wzgrx.dexadapt.resolve.AccessFlag
 import io.github.wzgrx.dexadapt.resolve.ClassView
 import io.github.wzgrx.dexadapt.resolve.MethodView
+import io.github.wzgrx.dexadapt.resolve.R8MergeDetector
 import kotlinx.serialization.Serializable
 
 /**
@@ -31,6 +32,10 @@ data class SymbolDiff(val rows: List<Row>) {
         val semanticEvidence:List<String> = emptyList(),
         val beforeStringLoads:List<String> = emptyList(),
         val afterStringLoads:List<String> = emptyList(),
+        /** 结构化 Hook 风险分类（含 `INLINE_RISK` / `R8_MERGED_CLASS` / `ABSTRACT` / `NATIVE`）。 */
+        val riskKinds: List<HookRisk.Kind> = emptyList(),
+        /** ART 15–17 高内联风险方法建议同步反优化的调用者签名列表（基于 `DexIndex.callersByCallee`）。 */
+        val deoptimizeCandidates: List<String> = emptyList(),
     )
 
     enum class Status {
@@ -50,7 +55,6 @@ data class SymbolDiff(val rows: List<Row>) {
 
     companion object {
         fun of(old: SymbolTable, new: SymbolTable, mapping: ClassMatcher.Result?, oldIndex: DexIndex? = null, newIndex: DexIndex? = null): SymbolDiff {
-            val callers = newIndex?.let { idx -> callerCounts(idx, new.entries.values.filterIsInstance<Resolved.Method>().map(::text).toSet()) }.orEmpty()
             val ids = (old.entries.keys + old.missing.keys + new.entries.keys + new.missing.keys).toSortedSet()
             val methodMap = mapping?.methods?.associate { it.old to it.new }.orEmpty()
             return SymbolDiff(ids.map { id ->
@@ -65,11 +69,22 @@ data class SymbolDiff(val rows: List<Row>) {
                             is Resolved.Class -> newIndex?.classes?.get(b.name)
                             is Resolved.Field -> newIndex?.classes?.get(b.owner)
                         }
+                        val callerList = if (mb != null && newIndex != null) {
+                            newIndex.callersOf(mb.signature).map { it.signature }.distinct().sorted()
+                        } else {
+                            emptyList()
+                        }
                         val risk = when {
-                            mb != null -> HookRisk.of(mb, callers[text(b)] ?: 0, ownerNew)
+                            mb != null -> HookRisk.of(mb, callerList.size, ownerNew)
                             b is Resolved.Class && HookRisk.isR8MergedClass(ownerNew) ->
                                 "目标类为 R8 水平合并类（含 \$r8\$classId），该物理类承载多个原逻辑类，Hook 时需按 \$r8\$classId 区分分支"
                             else -> null
+                        }
+                        val kinds = HookRisk.kindsOf(mb, callerList.size, ownerNew)
+                        val deoptCands = if (mb != null && HookRisk.Kind.INLINE_RISK in kinds) {
+                            callerList.take(HookRisk.MAX_DEOPTIMIZE_CANDIDATES)
+                        } else {
+                            emptyList()
                         }
                         Row(
                             id, if (a == b) Status.SAME else Status.MOVED, text(a), text(b),
@@ -85,6 +100,8 @@ data class SymbolDiff(val rows: List<Row>) {
                             } else emptyList(),
                             beforeStringLoads=if(ma!=null && mb!=null && ma.orderedStrings!=mb.orderedStrings)ma.orderedStrings.take(32).map { it.take(256) } else emptyList(),
                             afterStringLoads=if(ma!=null && mb!=null && ma.orderedStrings!=mb.orderedStrings)mb.orderedStrings.take(32).map { it.take(256) } else emptyList(),
+                            riskKinds = kinds,
+                            deoptimizeCandidates = deoptCands,
                         )
                     }
                     a != null -> Row(id, Status.LOST, text(a), null, new.missing[id], mapping?.let { guess(a, it.byOld, methodMap) })
@@ -96,13 +113,6 @@ data class SymbolDiff(val rows: List<Row>) {
 
         private fun method(index: DexIndex?, r: Resolved.Method) =
             index?.classes?.get(r.owner)?.methods?.firstOrNull { it.name == r.name && it.params == r.params && it.returns == r.returns }
-
-        /** [targets]（方法签名）各被多少个方法调用。 */
-        private fun callerCounts(index: DexIndex, targets: Set<String>): Map<String, Int> {
-            val counts = HashMap<String, Int>()
-            for (c in index.classes.values) for (m in c.methods) for (call in m.calls) if (call in targets) counts.merge(call, 1, Int::plus)
-            return counts
-        }
 
         fun text(r: Resolved): String = when (r) {
             is Resolved.Class -> r.name
@@ -168,15 +178,58 @@ object BodySimilarity {
  * Hook 不触发（可以改 Hook 调用者，或让框架对调用者反优化）。抽象方法、native 方法以及 R8 水平合并类同理需要特别注意。
  */
 object HookRisk {
+    /** 结构化 Hook 风险分类枚举。 */
+    @Serializable
+    enum class Kind {
+        ABSTRACT,
+        NATIVE,
+        INLINE_RISK,
+        R8_MERGED_CLASS,
+    }
+
     /** 指令数在这以内的方法，ART 很可能内联（ART 的内联上限按代码单元算，十几条指令就在范围里）。 */
     const val SMALL = 10
     /** `private` / `final` 非虚方法在单调用者场景下，ART 内联阈值相对更宽。 */
     const val NON_VIRTUAL_SINGLE_CALLER_SMALL = 16
-    private const val R8_CLASS_ID_FIELD = "\$r8\$classId"
+    /** 建议同步反优化的调用者签名输出上限。 */
+    const val MAX_DEOPTIMIZE_CANDIDATES = 16
+    private const val R8_CLASS_ID_FIELD = R8MergeDetector.CLASS_ID_FIELD
 
-    /** 判断类是否为 R8 水平类合并产物（含 `$r8$classId` 分发字段）。 */
+    /** 判断类是否为 R8 水平类合并产物（委托 [R8MergeDetector.isHorizontallyMerged]，同时兼容显式 `$r8$classId` 与混淆鉴别字段）。 */
     fun isR8MergedClass(ownerClass: ClassView?): Boolean =
-        ownerClass != null && ownerClass.fields.any { it.name == R8_CLASS_ID_FIELD }
+        ownerClass != null && R8MergeDetector.isHorizontallyMerged(ownerClass)
+
+    /** 判断方法在 ART 15–17 下是否存在较高内联风险。 */
+    fun isInlineRisk(m: MethodView, callers: Int): Boolean {
+        if ((m.flags and (AccessFlag.ABSTRACT or AccessFlag.NATIVE)) != 0) return false
+        if (m.name == "<init>" || m.name == "<clinit>") return false
+        if (m.opcodes.size <= SMALL) return true
+        val isNonVirtual = (m.flags and (AccessFlag.PRIVATE or AccessFlag.FINAL)) != 0
+        return isNonVirtual && m.opcodes.size <= NON_VIRTUAL_SINGLE_CALLER_SMALL && callers <= 1
+    }
+
+    /** 返回目标方法/所属类的结构化风险分类列表。 */
+    fun kindsOf(m: MethodView?, callers: Int, ownerClass: ClassView? = null): List<Kind> = buildList {
+        if (m != null) {
+            if ((m.flags and AccessFlag.ABSTRACT) != 0) {
+                add(Kind.ABSTRACT)
+            } else if ((m.flags and AccessFlag.NATIVE) != 0) {
+                add(Kind.NATIVE)
+            } else if (isInlineRisk(m, callers)) {
+                add(Kind.INLINE_RISK)
+            }
+        }
+        if (isR8MergedClass(ownerClass)) {
+            add(Kind.R8_MERGED_CLASS)
+        }
+    }
+
+    /** 静态推导高内联风险方法 [m] 在 [index] 中需同步反优化的调用者签名列表。 */
+    fun deoptimizeCandidatesOf(m: MethodView, index: DexIndex, limit: Int = MAX_DEOPTIMIZE_CANDIDATES): List<String> {
+        val callers = index.callersOf(m.signature)
+        if (!isInlineRisk(m, callers.size)) return emptyList()
+        return callers.asSequence().map { it.signature }.distinct().sorted().take(limit.coerceAtLeast(0)).toList()
+    }
 
     fun of(m: MethodView, callers: Int, ownerClass: ClassView? = null): String? {
         if (m.flags and AccessFlag.ABSTRACT != 0) {

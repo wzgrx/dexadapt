@@ -2,10 +2,10 @@
 
 当前版本：[0.17.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.17.0)。
 
-- **双引擎解析与规格引擎强化（`:core` / `:dexlib` / `:dexkit` / `:dexkit-desktop`）**：新增统一原子写 `AtomicFiles` 与统一版本/摘要门面 `DexAdaptEngine`；扩展 `SymbolTable`（`isStagedPartial`、`notApplicable`、`dexProofs`、`multiEntries`）、`SymbolResolver.isAbsentInBuild`、`MarginReport.forBuild`/`ofBuilds`、`Spec.apps`、`MultiSymbol`（多目标批量绑定）、`InstructionStep` 与 `MethodShape.usesResources`；`DexIndex` 新增字段/指令缓存与注解/反调用索引；`DexKitSource` 补齐 `notApplicable`、`usesResources`、精确描述符与注解下推，`RecyclableScan` 支持可配置内存预算与分片扫描。
-- **宿主运行时熔断、防崩溃隔离与 libxposed API 102（`:runtime` / `:android-runtime` / `:hooks`）**：新增 `HookCircuitBreaker`、`DynamicDexObserver`、`SymbolLinker` 多 `ClassLoader` 优先级链与热叠加 `mergeOverlay` + 线程局部 `MissRecorder`、`InstalledDexIdentityCache` 包上下文票据与零忙等 `awaitTicket`、`AdaptPolicy` `equivalentDelivery` 等价表退出观察模式；修复 `StageChannel` 多进程宿主覆盖 Bug 与 `DigestChannel` Single-Flight 合并，内置 `SafeNativeLibraryLoader` / `DynamicDexAdapter` / `FileContractStore` / `RemoteFileTableChannel` / `IsolatedScanPolicy` / `PreFlightScanner` / `HostRuntimeAdapterClient`；`:hooks` 沉入 `SafeHook`、`ActiveHookStack` + `CrashGuard` + `FeatureQuarantineStore`、`LibXposedHooks`（API 102 `setId`/`withSnapshot`/`hookClassInitializer`/`deoptimize`/`invoker`/`replaceHook`）、修复 `YukiHooks` 栈泄漏并补齐 `KavaRefBridge`。
-- **流式 ELF / ARM64 Xref / Flutter 引擎与 ARSC 解析（`:apk` / `:diff` / `:synth` / `:libs`）**：`ApkSet` 支持 `bundletool` `splits/*.apk`，新增 `ArscTable` 贯通 `MethodShape.usesResources`；`Elf` 补齐 `machine`、节头表、`pltImports`、C++ Itanium Demangler，新增 `ElfPatternScanner`（128KB 滑窗 AOB + `ByteAhoCorasick`）与 `Arm64XrefScanner`（ARM64 `ADRP+ADD/LDR` 交叉引用与 `RegisterNatives` 候选表）；`FlutterSnapshotInspector` 新增 `libflutter.so` 引擎/Dart SDK 版本扫描与指令段 AOB 偏移锚定；`NativeDiff` 消除双重 ELF 解析、`ClassMatcher` 宽容分桶与 R8 `$r8$classId` 合并类识别；`Suggester`/`Repair` 接入 `ResolutionFunnel` 自动生成负向排斥与 `MethodVariant`；`LibraryDb`/`LibraryScanner` 切换 `BitSet` 破除 64 版本硬上限。
-- **CLI / MCP / JADX 插件全面升级（`:cli` / `:jadx-plugin`）**：新增 `dexadapt diagnose`（单符号漏斗直查）、`dexadapt native-inspect`（ELF/PLT/Flutter/AOB/ARM64 Xref 探查，同步暴露为 MCP `diagnose` / `native_inspect`）与 `dexadapt align-dex`（运行态 Dump DEX 4 字节尾对齐与校验和修复）；`resolve`/`probe`/`lint` 支持 `--channel`，增量 `matrix` 修复渠道 `absent` 判定，`audit` 强化 `--max-shape-only` / `--baseline` / `--max-drift-pct` / `--parity` 门禁；`jadx-plugin` 支持 YAML / Kotlin DSL 双格式导出与 Split-APK 提示。
+- **双引擎解析与规格引擎强化（`:core` / `:dexlib` / `:dexkit` / `:dexkit-desktop`）**：新增统一原子写 `AtomicFiles` 与统一版本/摘要门面 `DexAdaptEngine`；扩展 `SymbolTable`（`isStagedPartial`、`notApplicable`、`dexProofs`、`multiEntries`、`deoptimizeCallers`）、`SymbolResolver.isAbsentInBuild`/`withInlineCallers`、`MarginReport.forBuild`/`ofBuilds`、`Spec.apps`、`Spec.nativeSymbols`（`dexadapt: 4` 扩展并贯通 `AuditEngine` / `cli audit` / MCP）、`MultiSymbol`、`InstructionStep`、`MethodShape.usesResources` 与 `R8MergeDetector`；`IndexCache` 升级 `FORMAT = 5` 两段式流式布局并开放 `DexIndex.loadMetadataOnly()`；`DexKitSource` 补齐 `usesResources`、精确描述符与注解下推，`DynamicDexIdentity` 彻底消除 ASLR `mCookie` 漂移，新增 `HostDexKitAdaptEngine`（单线程防 OOM + 退避冷却 + 内存 DEX 回退）。
+- **宿主运行时熔断、防崩溃黑匣子与 libxposed API 102（`:runtime` / `:android-runtime` / `:hooks`）**：新增 `HookCircuitBreaker`（带 `ExecutionPermit` 探针代际防护）、`DynamicDexObserver`、`SymbolLinker` 多 `ClassLoader` 优先级链与热叠加 `mergeOverlay` + `resolveExecutableOrNull` + 线程局部 `MissRecorder`、`InstalledDexIdentityCache` 包上下文票据与零忙等 `awaitTicket`、`AdaptPolicy` `equivalentDelivery` 等价表退出观察模式；`:android-runtime` 依赖轻量 `:apk-lite`，内置 `StageChannel`（多进程/多包共享 Binder 隔离与脏包增量派发）、`DigestChannel`、`SafeNativeLibraryLoader`（按规范路径互斥 + `Process.is64Bit()` 精准 ABI 选择）、`DynamicDexAdapter`、`FileContractStore`、`RemoteFileTableChannel`、`IsolatedScanPolicy`、`PreFlightScanner`、`HostRuntimeAdapterClient`、`AndroidHostAdapterCoordinator` 与 `HostApkInspector`/`HostVersion`；`:hooks` 沉入 `SafeHook`（无 Lambda `HostCallBridge`）、`ActiveHookStack`（全屏障 Seqlock）+ `CrashGuard` + `FeatureQuarantineStore` + `BlackBoxFlightRecorder` + `BootGuard` + `MainThreadAnrWatchdog`（后台零唤醒）、`LibXposedHooks`（API 102 `setId`/`withSnapshot`/`hookClassInitializer`/`deoptimize`/`deoptimizeCallers`/`invoker`/`replaceHook`）与 `KavaRefBridge`。
+- **轻量 `:apk-lite` 与流式 ELF / ARM64 Xref / Flutter 引擎（`:apk-lite` / `:apk` / `:diff` / `:synth` / `:libs`）**：拆分零 `apksig` 依赖的 `:apk-lite` 模块（`BinaryXml`、`ArscTable`、`ApkSet`、`ApkLiteInspector`）并由 `:apk` 无缝 `api` 暴露；`Elf` 补齐 `machine`、节头表、`pltImports`、C++ Itanium Demangler 与零拷贝 `STORED` `.so` 定位；`ElfPatternScanner`（128KB 滑窗 AOB + `ByteAhoCorasick`）与 `Arm64XrefScanner`（ARM64 `ADRP+ADD/LDR` Xref、`RegisterNatives` 候选表与 Flutter `X27(PP)` ObjectPool 偏移扫描）；`FlutterSnapshotInspector` 新增 `libflutter.so` 引擎/Dart SDK 版本扫描、AOB 锚定与 `BlutterPoolIndex`；`SymbolDiff`/`HookRisk` 输出 `R8_MERGED_CLASS` 与 `deoptimizeCandidates`；`Suggester`/`Repair` 接入 `ResolutionFunnel`；`LibraryDb` 切换 `BitSet` 破除 64 版本硬上限。
+- **CLI / MCP / JADX 插件与 Kotlin 2.5.0 原生 ABI 门禁（`:cli` / `:jadx-plugin`）**：新增 `dexadapt diagnose`、`dexadapt native-inspect`（支持 `--dart-pp-offset`/`--blutter-pp`/`--blutter-query`，同步注册 MCP）与 `dexadapt align-dex`；`libs` 启用元数据段极速加载，`audit` 支持原生符号核验与 `--allow-native-miss`；`jadx-plugin` 支持 YAML / Kotlin DSL 双格式导出；8 个核心公开库模块接入 Kotlin 2.5.0 原生 `abiValidation`（`checkKotlinAbi`）。
 
 已验证完整表可通过宿主桥接直达，缺表才进入后台扫描。
 
@@ -54,17 +54,18 @@ DexAdapt 让 Hook 点只写一次、跟着版本走：升级时告诉你变了�
 
 | 模块 | 内容 |
 |---|---|
-| `core` | 查询模型（Kotlin DSL / YAML / JSON）、解析器、符号表、目录指纹、依赖图检查、余量分析、版本矩阵 |
-| `apk` | 安装包档案：二进制清单、签名（apksig）、拆分包 / `.apks` / `.xapk`、原生库、另外加载的 dex |
-| `dexlib` | dexlib2 全量索引（电脑） |
-| `dexkit` | DexKit 数据源和 `DexKitScan`（手机；电脑上配 `dexkit-desktop`） |
+| `core` | 查询模型（Kotlin DSL / YAML / JSON，含 `nativeSymbols`）、解析器（含 `R8MergeDetector`）、符号表、目录指纹、依赖图检查、余量分析、审计引擎、版本矩阵 |
+| `apk-lite` | 零 `apksig` 轻量 APK 工具：二进制 `AndroidManifest.xml`（`BinaryXml`）、`resources.arsc`（`ArscTable`）、拆分包（`ApkSet`）与快速清单/DEX 探测（`ApkLiteInspector`） |
+| `apk` | 完整安装包档案（`api` 暴露 `apk-lite`）：签名（apksig）、流式 ELF/PLT/Demangler、AOB、`Arm64XrefScanner`（含 Flutter `X27` PP 扫描）、`FlutterSnapshotInspector`（含 `BlutterPoolIndex`）与原生符号核验 |
+| `dexlib` | dexlib2 全量索引与 `FORMAT = 5` 两段式流式缓存（支持 `loadMetadataOnly()` 元数据极速加载） |
+| `dexkit` | DexKit 数据源、`DexKitScan`、稳定 `DynamicDexIdentity` 与 `HostDexKitAdaptEngine`（手机；电脑上配 `dexkit-desktop`） |
 | `dexkit-desktop` | 电脑上用 DexKit：JVM 类 + 桌面原生库加载 |
-| `runtime` | 手机运行时：`SymbolLinker`（多 `ClassLoader` 链、热叠加、线程局部 `MissRecorder`）、`HookCircuitBreaker`（熔断）、`DynamicDexObserver`、`AdaptPolicy`（选表/等价交付）、`InstalledDexIdentityCache` |
-| `android-runtime` | Android 宿主适配层：`StageChannel`（多进程隔离）、`DigestChannel`（Single-Flight）、`SafeNativeLibraryLoader`、`DynamicDexAdapter`、`FileContractStore`、`RemoteFileTableChannel`、`IsolatedScanPolicy`、`PreFlightScanner`、`HostRuntimeAdapterClient` |
-| `diff` | 升级分析：包和清单、代码、网络接口、字符串、混淆映射（含宽容分桶与 R8 合并类）、模块视角、方法体相似度、Hook 风险、原生库 ELF/Build-ID/符号大小/Flutter 漂移 |
+| `runtime` | 手机运行时：`SymbolLinker`（多 `ClassLoader` 链、热叠加、`resolveExecutableOrNull`、线程局部 `MissRecorder`）、`HookCircuitBreaker`（带代际防护熔断）、`DynamicDexObserver`、`AdaptPolicy`、`InstalledDexIdentityCache` |
+| `android-runtime` | Android 宿主适配层（依赖 `apk-lite`）：`StageChannel`、`DigestChannel`、`SafeNativeLibraryLoader`、`DynamicDexAdapter`、`FileContractStore`、`RemoteFileTableChannel`、`IsolatedScanPolicy`、`PreFlightScanner`、`HostRuntimeAdapterClient`、`AndroidHostAdapterCoordinator`、`HostApkInspector`/`HostVersion` |
+| `diff` | 升级分析：包和清单、代码、网络接口、字符串、混淆映射（含宽容分桶与 R8 合并类）、模块视角、方法体相似度、Hook 风险（含 `R8_MERGED_CLASS` 与 `deoptimizeCandidates`）、原生库 ELF/Build-ID/符号大小/Flutter 漂移 |
 | `synth` | `suggest`（自动写查询与漏斗消歧）、`repair`（瓶颈导向放宽、`MethodVariant` 与负向排斥修查询） |
 | `libs` | 开源库识别：Maven 官方构件 `BitSet` 无上限版本指纹库、版本判断、类对应 |
-| `hooks` | 生产级 Hook 框架适配：`SafeHook`、`ActiveHookStack` + `CrashGuard` + `FeatureQuarantineStore`、libxposed API 102、传统 Xposed API、YukiHookAPI、EzXHelper、`KavaRefBridge`（框架 compileOnly，不打包） |
+| `hooks` | 生产级 Hook 框架适配：`SafeHook`、`ActiveHookStack` + `CrashGuard` + `FeatureQuarantineStore` + `BlackBoxFlightRecorder` + `BootGuard` + `MainThreadAnrWatchdog`、libxposed API 102（含 `deoptimizeCallers`）、传统 Xposed API、YukiHookAPI、EzXHelper、`KavaRefBridge`（框架 compileOnly，不打包） |
 | `cli` | 命令行和 MCP 服务（含 `diagnose`、`native-inspect`、`align-dex`、`audit` 等） |
 | `jadx-plugin` | jadx 插件：右键类 / 方法 / 字段生成 YAML 或 Kotlin DSL 查询，支持 Split-APK 提示 |
 
@@ -194,4 +195,4 @@ linker.clazz(MySymbols.feed).resolve().firstField { name = "poi" }            //
 
 本次不改SymbolResolver/SymbolSource/DexKitSource匹配规则，旧消费者不必因解析语义变化强制重扫；升级依赖仍应固定提交并执行各自矩阵回归。
 
-Android 传输模块 `android-runtime` 只依赖运行时与编译期 android.jar，提供阶段通知，不引入 Hook 框架。
+Android 传输模块 `android-runtime` 只依赖 `runtime`、`apk-lite`（零 `apksig`）与编译期 `android.jar`，不引入 Hook 框架。

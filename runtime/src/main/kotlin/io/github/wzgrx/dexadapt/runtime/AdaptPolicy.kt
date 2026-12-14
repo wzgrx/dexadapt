@@ -174,11 +174,13 @@ object AdaptPolicy {
     data class CheckResult(val same: Int, val different: List<String>, val onlyBundled: List<String>, val onlyLocal: List<String>, val seconds: Long)
 
     fun compare(bundled: SymbolTable, local: SymbolTable, seconds: Long): CheckResult {
-        val ids = bundled.entries.keys + local.entries.keys
-        val same = ids.count { bundled.entries[it] != null && bundled.entries[it] == local.entries[it] }
-        val different = ids.filter { bundled.entries[it] != null && local.entries[it] != null && bundled.entries[it] != local.entries[it] }.sorted()
-        val onlyBundled = bundled.entries.keys.filter { it !in local.entries }.sorted()
-        val onlyLocal = local.entries.keys.filter { it !in bundled.entries }.sorted()
+        val left: Map<String, Any> = bundled.entries + bundled.multiEntries
+        val right: Map<String, Any> = local.entries + local.multiEntries
+        val ids = left.keys + right.keys
+        val same = ids.count { it in left && it in right && left[it] == right[it] }
+        val different = ids.filter { it in left && it in right && left[it] != right[it] }.sorted()
+        val onlyBundled = left.keys.filter { it !in right }.sorted()
+        val onlyLocal = right.keys.filter { it !in left }.sorted()
         return CheckResult(same, different, onlyBundled, onlyLocal, seconds)
     }
 }

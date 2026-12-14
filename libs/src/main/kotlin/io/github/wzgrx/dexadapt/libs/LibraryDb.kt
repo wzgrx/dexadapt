@@ -107,8 +107,18 @@ data class LibraryDb(
             return features.filter { it.hasVersion(idx) }
         }
 
-        /** 指定版本的类（有特征字符串的，全版本无上限支持）。 */
-        fun classCount(version: String): Int = features(version).flatMap { it.c }.toSet().size
+        /** 指定版本的类（有特征字符串的，全版本无上限支持；若历史格式缺失类版本位集则回退按特征聚合）。 */
+        fun classCount(version: String): Int {
+            val idx = versionIndex(version)
+            if (classVersionBits.isEmpty() && classVersions.isEmpty()) {
+                return features.asSequence()
+                    .filter { it.hasVersion(idx) }
+                    .flatMap { it.c.asSequence() }
+                    .toSet()
+                    .size
+            }
+            return classes.indices.count { ci -> classHasVersion(ci, idx) }
+        }
     }
 
     /**

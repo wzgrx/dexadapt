@@ -1,3 +1,6 @@
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
+
 plugins {
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.serialization) apply false
@@ -8,6 +11,9 @@ allprojects {
     version = "0.17.0"
 }
 
+// 公开库模块开启 Kotlin 2.5.0 原生 JVM 二进制 ABI 守卫（自动挂入 check -> checkKotlinAbi）
+val abiCheckedModules = setOf("core", "runtime", "android-runtime", "dexkit", "dexlib", "apk", "apk-lite", "hooks")
+
 // 每个模块：JVM 17 字节码（Android 也能用）、JUnit 4、发布到本地 Maven（红薯助手先用复合构建直接引用源码）。
 subprojects {
     plugins.withId("org.jetbrains.kotlin.jvm") {
@@ -17,10 +23,16 @@ subprojects {
             targetCompatibility = JavaVersion.VERSION_17
             withSourcesJar()
         }
-        extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+        extensions.configure<KotlinJvmProjectExtension> {
             compilerOptions {
                 jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
                 allWarningsAsErrors.set(true)
+            }
+            if (project.name in abiCheckedModules) {
+                @OptIn(ExperimentalAbiValidation::class)
+                abiValidation {
+                    referenceDumpDir.set(layout.projectDirectory.dir("api"))
+                }
             }
         }
         // dexkit-desktop 用 System.load 载入本机库：JDK 24 起不声明会警告，以后的 JDK 会直接拦下

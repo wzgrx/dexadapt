@@ -1,0 +1,104 @@
+public final class io/github/wzgrx/dexadapt/dexlib/ClassInfo : io/github/wzgrx/dexadapt/resolve/ClassView {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/String;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/String;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun getAnnotations ()Ljava/util/List;
+	public fun getFields ()Ljava/util/List;
+	public fun getFlags ()I
+	public fun getInterfaces ()Ljava/util/List;
+	public fun getMethods ()Ljava/util/List;
+	public fun getName ()Ljava/lang/String;
+	public fun getSourceFile ()Ljava/lang/String;
+	public fun getSuperName ()Ljava/lang/String;
+	public fun isAbstract ()Z
+	public fun isInterface ()Z
+}
+
+public final class io/github/wzgrx/dexadapt/dexlib/DexIndex : io/github/wzgrx/dexadapt/resolve/SymbolSource {
+	public static final field Companion Lio/github/wzgrx/dexadapt/dexlib/DexIndex$Companion;
+	public fun callerSignaturesOf (Ljava/lang/String;I)Ljava/util/List;
+	public final fun callersOf (Ljava/lang/String;)Ljava/util/List;
+	public fun candidateClasses (Lio/github/wzgrx/dexadapt/ClassQuery;Lkotlin/jvm/functions/Function1;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public fun classByName (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/ClassView;
+	public final fun classesIn (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesInExactPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesInPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesUsingString (Ljava/lang/String;)Ljava/util/List;
+	public final fun classesWithSourceFile (Ljava/lang/String;)Ljava/util/List;
+	public final fun directImplementersOf (Ljava/lang/String;)Ljava/util/List;
+	public final fun directSubclassesOf (Ljava/lang/String;)Ljava/util/List;
+	public fun findFieldInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public fun findMethodInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public final fun getCallersByCallee ()Ljava/util/Map;
+	public final fun getClasses ()Ljava/util/Map;
+	public fun getDexSha256 ()Ljava/lang/String;
+	public final fun getMethodsByFieldRef ()Ljava/util/Map;
+	public final fun getMethodsByString ()Ljava/util/Map;
+	public fun hasAncestor (Ljava/lang/String;Ljava/lang/String;I)Z
+	public fun hierarchy (Ljava/lang/String;I)Ljava/util/List;
+	public final fun isMetadataOnly ()Z
+	public final fun methodsTouchingField (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingString (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringContains (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringPrefix (Ljava/lang/String;)Ljava/util/List;
+	public fun prefetch (Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;)Z
+	public fun prefetchStrings (Ljava/util/Collection;)V
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/CallRef;I)Lio/github/wzgrx/dexadapt/resolve/MethodView;
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/FieldRef;I)Lio/github/wzgrx/dexadapt/resolve/FieldView;
+	public fun resourceId (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Integer;
+}
+
+public final class io/github/wzgrx/dexadapt/dexlib/DexIndex$Companion {
+	public final fun combine (Ljava/util/List;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public final fun jvmName (Ljava/lang/String;)Ljava/lang/String;
+	public final fun load (Ljava/io/File;Z)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public static synthetic fun load$default (Lio/github/wzgrx/dexadapt/dexlib/DexIndex$Companion;Ljava/io/File;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public final fun loadMetadataOnly (Ljava/io/File;Z)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public static synthetic fun loadMetadataOnly$default (Lio/github/wzgrx/dexadapt/dexlib/DexIndex$Companion;Ljava/io/File;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public final fun loadMetadataOnlyWithIdentity (Ljava/io/File;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public final fun loadWithIdentity (Ljava/io/File;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public final fun of (Ljava/util/List;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public final fun ofDexBytes (Ljava/util/List;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+	public static synthetic fun ofDexBytes$default (Lio/github/wzgrx/dexadapt/dexlib/DexIndex$Companion;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/dexlib/DexIndex;
+}
+
+public final class io/github/wzgrx/dexadapt/dexlib/FieldInfo : io/github/wzgrx/dexadapt/resolve/FieldView {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/util/List;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/util/List;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun getAnnotations ()Ljava/util/List;
+	public fun getConstantValue ()Ljava/lang/String;
+	public fun getFlags ()I
+	public fun getName ()Ljava/lang/String;
+	public fun getOwner ()Ljava/lang/String;
+	public fun getType ()Ljava/lang/String;
+	public fun isStatic ()Z
+}
+
+public final class io/github/wzgrx/dexadapt/dexlib/MethodInfo : io/github/wzgrx/dexadapt/resolve/MethodView {
+	public static final field Companion Lio/github/wzgrx/dexadapt/dexlib/MethodInfo$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ILjava/util/Set;Ljava/util/Set;Ljava/util/Set;[BLjava/util/Set;Ljava/util/List;Ljava/util/List;Ljava/util/Set;Ljava/util/Set;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ILjava/util/Set;Ljava/util/Set;Ljava/util/Set;[BLjava/util/Set;Ljava/util/List;Ljava/util/List;Ljava/util/Set;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun getAnnotations ()Ljava/util/List;
+	public fun getCalls ()Ljava/util/Set;
+	public fun getFieldReads ()Ljava/util/Set;
+	public fun getFieldRefs ()Ljava/util/Set;
+	public fun getFieldWrites ()Ljava/util/Set;
+	public fun getFlags ()I
+	public fun getInstructions ()Ljava/util/List;
+	public fun getName ()Ljava/lang/String;
+	public fun getNumbers ()Ljava/util/Set;
+	public fun getOpcodes ()Ljava/util/List;
+	public final fun getOrderedStrings ()Ljava/util/List;
+	public fun getOwner ()Ljava/lang/String;
+	public fun getParams ()Ljava/util/List;
+	public fun getReturns ()Ljava/lang/String;
+	public fun getSignature ()Ljava/lang/String;
+	public fun getStrings ()Ljava/util/Set;
+	public fun isStatic ()Z
+}
+
+public final class io/github/wzgrx/dexadapt/dexlib/MethodInfo$Companion {
+	public final fun signature (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+}
+

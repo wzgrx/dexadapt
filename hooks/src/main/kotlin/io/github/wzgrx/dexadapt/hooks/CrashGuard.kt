@@ -266,6 +266,9 @@ object CrashGuard {
 
     const val DEFAULT_BREADCRUMB_WINDOW_MS = 3_000L
 
+    /** 运行时 SafeHook 真实类名（R8 混淆后自动匹配混淆名，绝不硬编码明文包名）。 */
+    private val SAFE_HOOK_CLASS_NAME: String = SafeHook::class.java.name
+
     /**
      * 对一次未捕获异常执行四级归因与 `HOST_CALL_BOUNDARY` 截断。
      */
@@ -280,17 +283,89 @@ object CrashGuard {
         boundaryClassName: String = SafeHook.HOST_CALL_BOUNDARY,
     ): Attribution {
         val activeFrames = activeStack?.snapshot(thread).orEmpty()
+        val boundaries = buildBoundarySet(boundaryClassName)
+        val (aboveBoundary, crossedBoundary) = collectFramesBeforeHostBoundary(throwable, boundaries)
+        val redactedSummary = DiagnosticRedact.redact("${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
+        return classifyFrames(
+            aboveBoundary = aboveBoundary,
+            crossedBoundary = crossedBoundary,
+            moduleClassLoader = moduleClassLoader,
+            activeFrames = activeFrames,
+            recentBreadcrumb = recentBreadcrumb,
+            breadcrumbWindowMs = breadcrumbWindowMs,
+            nowMs = nowMs,
+            boundaries = boundaries,
+            redactedSummary = redactedSummary,
+        )
+    }
+
+    /**
+     * 对任意线程堆栈快照（如 ANR 主线程堆栈）执行与崩溃一致的 `HOST_CALL_BOUNDARY` 截断与 R8 混淆免疫归因。
+     */
+    fun attributeStackTrace(
+        stackTrace: Array<StackTraceElement>,
+        moduleClassLoader: ClassLoader,
+        activeFrames: List<ActiveHookStack.Frame> = emptyList(),
+        recentBreadcrumb: Breadcrumb? = null,
+        breadcrumbWindowMs: Long = DEFAULT_BREADCRUMB_WINDOW_MS,
+        nowMs: Long = System.currentTimeMillis(),
+        boundaryClassName: String = SafeHook.HOST_CALL_BOUNDARY,
+        summary: String = "thread_stack_sample",
+    ): Attribution {
+        val boundaries = buildBoundarySet(boundaryClassName)
+        val aboveBoundary = ArrayList<StackTraceElement>(stackTrace.size)
+        var crossed = false
+        for (el in stackTrace) {
+            if (matchesBoundary(el.className, boundaries)) {
+                crossed = true
+                break
+            }
+            aboveBoundary.add(el)
+        }
+        return classifyFrames(
+            aboveBoundary = aboveBoundary,
+            crossedBoundary = crossed,
+            moduleClassLoader = moduleClassLoader,
+            activeFrames = activeFrames,
+            recentBreadcrumb = recentBreadcrumb,
+            breadcrumbWindowMs = breadcrumbWindowMs,
+            nowMs = nowMs,
+            boundaries = boundaries,
+            redactedSummary = DiagnosticRedact.redact(summary),
+        )
+    }
+
+    private fun buildBoundarySet(boundaryClassName: String): Set<String> {
+        val registered = SafeHook.hostCallBoundaries()
+        return if (boundaryClassName in registered) registered else registered + boundaryClassName
+    }
+
+    private fun matchesBoundary(className: String, boundaries: Set<String>): Boolean =
+        boundaries.any { b -> className == b || className.startsWith("$b$") }
+
+    private fun isSafeHookInternalClass(className: String): Boolean =
+        className == SAFE_HOOK_CLASS_NAME || className.startsWith("$SAFE_HOOK_CLASS_NAME$")
+
+    private fun classifyFrames(
+        aboveBoundary: List<StackTraceElement>,
+        crossedBoundary: Boolean,
+        moduleClassLoader: ClassLoader,
+        activeFrames: List<ActiveHookStack.Frame>,
+        recentBreadcrumb: Breadcrumb?,
+        breadcrumbWindowMs: Long,
+        nowMs: Long,
+        boundaries: Set<String>,
+        redactedSummary: String,
+    ): Attribution {
         val topActive = activeFrames.lastOrNull()
-        val (aboveBoundary, crossedBoundary) = collectFramesBeforeHostBoundary(throwable, boundaryClassName)
 
         // 1. DIRECT_STACK：在 HOST_CALL_BOUNDARY 之上的调用帧中直接命中模块 ClassLoader
         val directModuleFrame = aboveBoundary.firstOrNull { frame ->
             val cls = frame.className
-            cls != boundaryClassName &&
-                !cls.startsWith("io.github.wzgrx.dexadapt.hooks.SafeHook") &&
+            !matchesBoundary(cls, boundaries) &&
+                !isSafeHookInternalClass(cls) &&
                 ActiveHookStack.isModuleClass(cls, moduleClassLoader)
         }
-        val redactedSummary = DiagnosticRedact.redact("${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
 
         if (directModuleFrame != null) {
             return Attribution(
@@ -356,13 +431,13 @@ object CrashGuard {
     }
 
     /**
-     * 遍历异常链提取位于 [boundaryClassName] 之上的栈帧（顶帧向下，遇到边界立即截断）：
-     * - 当堆栈穿过 `ChainCall` 时，边界之前的帧属于宿主原方法内部抛出的栈，边界之后（更外层）才是 Hook 调用方。
-     * - 因此只在截断前（顶部到边界之间）检查模块帧：若顶部全是宿主代码直到遇见 `ChainCall`，说明崩溃发生在宿主原方法内部。
+     * 遍历异常链提取位于已注册宿主调用边界之上的栈帧（顶帧向下，遇到边界立即截断）：
+     * - 当堆栈穿过 `ChainCall` 或无 Lambda 桥接边界时，边界之前的帧属于宿主原方法内部抛出的栈，边界之后才是 Hook 调用方。
+     * - 因此只在截断前（顶部到边界之间）检查模块帧：若顶部全是宿主代码直到遇见边界，说明崩溃发生在宿主原方法内部。
      */
     private fun collectFramesBeforeHostBoundary(
         throwable: Throwable,
-        boundaryClassName: String,
+        boundaries: Set<String>,
     ): Pair<List<StackTraceElement>, Boolean> {
         val frames = ArrayList<StackTraceElement>()
         var crossed = false
@@ -370,7 +445,7 @@ object CrashGuard {
         var cur: Throwable? = throwable
         while (cur != null && seen.add(cur)) {
             for (el in cur.stackTrace) {
-                if (el.className == boundaryClassName || el.className.startsWith("$boundaryClassName$")) {
+                if (matchesBoundary(el.className, boundaries)) {
                     crossed = true
                     return frames to true
                 }

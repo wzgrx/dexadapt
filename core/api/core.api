@@ -1,0 +1,2502 @@
+public final class io/github/wzgrx/dexadapt/AbiMode : java/lang/Enum {
+	public static final field ALL_PRESENT Lio/github/wzgrx/dexadapt/AbiMode;
+	public static final field Companion Lio/github/wzgrx/dexadapt/AbiMode$Companion;
+	public static final field PREFERRED_ONE Lio/github/wzgrx/dexadapt/AbiMode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/AbiMode;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/AbiMode;
+}
+
+public final class io/github/wzgrx/dexadapt/AbiMode$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/AliasSymbol : io/github/wzgrx/dexadapt/Symbol {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/Symbol;)V
+	public final fun canonicalTarget ()Lio/github/wzgrx/dexadapt/Symbol;
+	public final fun getTarget ()Lio/github/wzgrx/dexadapt/Symbol;
+}
+
+public final class io/github/wzgrx/dexadapt/Catalog {
+	public fun <init> (Ljava/util/List;Ljava/util/Map;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/util/List;Ljava/util/Map;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> ([Lio/github/wzgrx/dexadapt/SymbolGroup;)V
+	public final fun engineFingerprint (Ljava/lang/String;Z)Ljava/lang/String;
+	public static synthetic fun engineFingerprint$default (Lio/github/wzgrx/dexadapt/Catalog;Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;
+	public final fun fingerprint (Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun fingerprint$default (Lio/github/wzgrx/dexadapt/Catalog;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun getContracts ()Ljava/util/Map;
+	public final fun getCoupledGroups ()Ljava/util/List;
+	public final fun getJointGroups ()Ljava/util/List;
+	public final fun getMultiSymbols ()Ljava/util/List;
+	public final fun getPublicSymbols ()Ljava/util/List;
+	public final fun getSymbols ()Ljava/util/List;
+	public final fun problems ()Ljava/util/List;
+	public final fun runtimeFingerprint (Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun runtimeFingerprint$default (Lio/github/wzgrx/dexadapt/Catalog;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/ChannelScope {
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/lang/Long;Ljava/lang/Long;)V
+	public synthetic fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/lang/Long;Ljava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun appliesTo (Ljava/lang/String;Ljava/lang/Long;)Z
+	public final fun component1 ()Ljava/util/Set;
+	public final fun component2 ()Ljava/util/Set;
+	public final fun component3 ()Ljava/lang/Long;
+	public final fun component4 ()Ljava/lang/Long;
+	public final fun copy (Ljava/util/Set;Ljava/util/Set;Ljava/lang/Long;Ljava/lang/Long;)Lio/github/wzgrx/dexadapt/ChannelScope;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/ChannelScope;Ljava/util/Set;Ljava/util/Set;Ljava/lang/Long;Ljava/lang/Long;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/ChannelScope;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbsentInChannels ()Ljava/util/Set;
+	public final fun getChannels ()Ljava/util/Set;
+	public final fun getMaxVersionCode ()Ljava/lang/Long;
+	public final fun getMinVersionCode ()Ljava/lang/Long;
+	public fun hashCode ()I
+	public final fun isDefault ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/ClassQuery {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Boolean;Ljava/lang/Boolean;Lio/github/wzgrx/dexadapt/TypeRef;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;IILjava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Boolean;Ljava/lang/Boolean;Lio/github/wzgrx/dexadapt/TypeRef;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;IILjava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;ZIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/lang/Boolean;
+	public final fun component11 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component12 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component13 ()Ljava/util/List;
+	public final fun component14 ()Ljava/util/List;
+	public final fun component15 ()Ljava/lang/String;
+	public final fun component16 ()Ljava/util/List;
+	public final fun component17 ()Ljava/util/List;
+	public final fun component18 ()Ljava/util/List;
+	public final fun component19 ()Ljava/util/List;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component20 ()Ljava/util/List;
+	public final fun component21 ()Ljava/util/List;
+	public final fun component22 ()Ljava/util/List;
+	public final fun component23 ()Ljava/util/List;
+	public final fun component24 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component25 ()I
+	public final fun component26 ()I
+	public final fun component27 ()Ljava/util/List;
+	public final fun component28 ()Ljava/util/List;
+	public final fun component29 ()Ljava/lang/Integer;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component30 ()Ljava/lang/Integer;
+	public final fun component31 ()Ljava/lang/Integer;
+	public final fun component32 ()Ljava/lang/Integer;
+	public final fun component33 ()Z
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Ljava/util/List;
+	public final fun component7 ()Ljava/util/List;
+	public final fun component8 ()Ljava/util/List;
+	public final fun component9 ()Ljava/lang/Boolean;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Boolean;Ljava/lang/Boolean;Lio/github/wzgrx/dexadapt/TypeRef;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;IILjava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Z)Lio/github/wzgrx/dexadapt/ClassQuery;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/ClassQuery;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Boolean;Ljava/lang/Boolean;Lio/github/wzgrx/dexadapt/TypeRef;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/util/List;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;IILjava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;ZIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/ClassQuery;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnnotations ()Ljava/util/List;
+	public final fun getAnyStrings ()Ljava/util/List;
+	public final fun getDeclares ()Ljava/util/List;
+	public final fun getExcludeMethods ()Ljava/util/List;
+	public final fun getExcludePackagePrefixes ()Ljava/util/List;
+	public final fun getExcludeStringContains ()Ljava/util/List;
+	public final fun getExcludeStrings ()Ljava/util/List;
+	public final fun getExcludeSuperclasses ()Ljava/util/List;
+	public final fun getFieldNames ()Ljava/util/List;
+	public final fun getFieldOf ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun getFieldTypes ()Ljava/util/List;
+	public final fun getForbiddenModifiers ()I
+	public final fun getHasAncestor ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun getInstantiatedIn ()Ljava/util/List;
+	public final fun getInterfaces ()Ljava/util/List;
+	public final fun getMaxFields ()Ljava/lang/Integer;
+	public final fun getMaxMethods ()Ljava/lang/Integer;
+	public final fun getMergedClassHint ()Z
+	public final fun getMethods ()Ljava/util/List;
+	public final fun getMinFields ()Ljava/lang/Integer;
+	public final fun getMinMethods ()Ljava/lang/Integer;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPackagePrefix ()Ljava/lang/String;
+	public final fun getRequiredModifiers ()I
+	public final fun getSamePackageAs ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun getSourceFile ()Ljava/lang/String;
+	public final fun getStringContains ()Ljava/util/List;
+	public final fun getStringEndsWith ()Ljava/util/List;
+	public final fun getStringPrefixes ()Ljava/util/List;
+	public final fun getStrings ()Ljava/util/List;
+	public final fun getSuperclass ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public fun hashCode ()I
+	public final fun isAbstract ()Ljava/lang/Boolean;
+	public final fun isInterface ()Ljava/lang/Boolean;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/ClassSymbol : io/github/wzgrx/dexadapt/Symbol {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/ClassQuery;)V
+	public final fun getQuery ()Lio/github/wzgrx/dexadapt/ClassQuery;
+}
+
+public final class io/github/wzgrx/dexadapt/Collision {
+	public static final field Companion Lio/github/wzgrx/dexadapt/Collision$Companion;
+	public fun <init> (Lio/github/wzgrx/dexadapt/Resolved;Ljava/util/List;Z)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/Resolved;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Z
+	public final fun copy (Lio/github/wzgrx/dexadapt/Resolved;Ljava/util/List;Z)Lio/github/wzgrx/dexadapt/Collision;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Collision;Lio/github/wzgrx/dexadapt/Resolved;Ljava/util/List;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Collision;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSameGroup ()Z
+	public final fun getSymbolIds ()Ljava/util/List;
+	public final fun getTarget ()Lio/github/wzgrx/dexadapt/Resolved;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/Collision$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/Collision$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/Collision;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/Collision;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Collision$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Contract {
+	public static final field Companion Lio/github/wzgrx/dexadapt/Contract$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Map;Lio/github/wzgrx/dexadapt/ValueRule;Lio/github/wzgrx/dexadapt/ValueRule;Ljava/lang/Boolean;I)V
+	public synthetic fun <init> (Ljava/util/Map;Lio/github/wzgrx/dexadapt/ValueRule;Lio/github/wzgrx/dexadapt/ValueRule;Ljava/lang/Boolean;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/Map;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/ValueRule;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/ValueRule;
+	public final fun component4 ()Ljava/lang/Boolean;
+	public final fun component5 ()I
+	public final fun copy (Ljava/util/Map;Lio/github/wzgrx/dexadapt/ValueRule;Lio/github/wzgrx/dexadapt/ValueRule;Ljava/lang/Boolean;I)Lio/github/wzgrx/dexadapt/Contract;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Contract;Ljava/util/Map;Lio/github/wzgrx/dexadapt/ValueRule;Lio/github/wzgrx/dexadapt/ValueRule;Ljava/lang/Boolean;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Contract;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getArgs ()Ljava/util/Map;
+	public final fun getMainThread ()Ljava/lang/Boolean;
+	public final fun getMinCalls ()I
+	public final fun getReceiver ()Lio/github/wzgrx/dexadapt/ValueRule;
+	public final fun getReturns ()Lio/github/wzgrx/dexadapt/ValueRule;
+	public fun hashCode ()I
+	public final fun problems (Lio/github/wzgrx/dexadapt/Resolved$Method;Ljava/lang/Boolean;)Ljava/util/List;
+	public static synthetic fun problems$default (Lio/github/wzgrx/dexadapt/Contract;Lio/github/wzgrx/dexadapt/Resolved$Method;Ljava/lang/Boolean;ILjava/lang/Object;)Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/Contract$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/Contract$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/Contract;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/Contract;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Contract$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/CoupledGroup {
+	public fun <init> (Ljava/lang/String;Ljava/util/List;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/util/List;)Lio/github/wzgrx/dexadapt/CoupledGroup;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/CoupledGroup;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/CoupledGroup;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSymbolIds ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/DexAdaptEngine {
+	public static final field BREAKING_EPOCH I
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/DexAdaptEngine;
+	public static final field RECALL_EPOCH I
+	public static final field RESOLVER_EPOCH I
+	public static final field VERSION Ljava/lang/String;
+	public final fun engineStamp (Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun engineStamp$default (Lio/github/wzgrx/dexadapt/DexAdaptEngine;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun resolverDigest ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/DexProof {
+	public static final field Companion Lio/github/wzgrx/dexadapt/DexProof$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/DexProof;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/DexProof;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/DexProof;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDexEntry ()Ljava/lang/String;
+	public final fun getDexSha256 ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/DexProof$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/DexProof$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/DexProof;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/DexProof;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/DexProof$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/FieldAccess : java/lang/Enum {
+	public static final field ANY Lio/github/wzgrx/dexadapt/FieldAccess;
+	public static final field Companion Lio/github/wzgrx/dexadapt/FieldAccess$Companion;
+	public static final field READ Lio/github/wzgrx/dexadapt/FieldAccess;
+	public static final field WRITE Lio/github/wzgrx/dexadapt/FieldAccess;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/FieldAccess;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/FieldAccess;
+}
+
+public final class io/github/wzgrx/dexadapt/FieldAccess$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/FieldQuery {
+	public fun <init> (Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/Boolean;Ljava/util/List;ZIILjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/String;)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/Boolean;Ljava/util/List;ZIILjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component10 ()Ljava/util/List;
+	public final fun component11 ()Ljava/util/List;
+	public final fun component12 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component4 ()Ljava/lang/Boolean;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Z
+	public final fun component7 ()I
+	public final fun component8 ()I
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/Boolean;Ljava/util/List;ZIILjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/FieldQuery;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/FieldQuery;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/Boolean;Ljava/util/List;ZIILjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/FieldQuery;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAccessedIn ()Ljava/util/List;
+	public final fun getAnnotations ()Ljava/util/List;
+	public final fun getConstantValue ()Ljava/lang/String;
+	public final fun getForbiddenModifiers ()I
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOwner ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun getReadIn ()Ljava/util/List;
+	public final fun getRequiredModifiers ()I
+	public final fun getSearchHierarchy ()Z
+	public final fun getType ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun getWriteIn ()Ljava/util/List;
+	public fun hashCode ()I
+	public final fun isStatic ()Ljava/lang/Boolean;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/FieldSymbol : io/github/wzgrx/dexadapt/Symbol {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/FieldQuery;)V
+	public final fun getQuery ()Lio/github/wzgrx/dexadapt/FieldQuery;
+}
+
+public final class io/github/wzgrx/dexadapt/Hex {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/Hex;
+	public final fun of ([B)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/HostIdentity {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/HostIdentity;
+	public final fun installation (Ljava/lang/String;Ljava/io/File;Ljava/util/List;J)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/InstructionStep {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;Ljava/lang/Integer;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/Long;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun component7 ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun component8 ()Lio/github/wzgrx/dexadapt/FieldAccess;
+	public final fun component9 ()Ljava/lang/Integer;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;Ljava/lang/Integer;)Lio/github/wzgrx/dexadapt/InstructionStep;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/InstructionStep;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;Ljava/lang/Integer;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/InstructionStep;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallExact ()Ljava/lang/String;
+	public final fun getCallSymbol ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun getFieldAccess ()Lio/github/wzgrx/dexadapt/FieldAccess;
+	public final fun getFieldSymbol ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun getMaxGap ()Ljava/lang/Integer;
+	public final fun getNumber ()Ljava/lang/Long;
+	public final fun getOpcode ()Ljava/lang/String;
+	public final fun getString ()Ljava/lang/String;
+	public final fun getStringContains ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/JointConstraint {
+	public fun involvedSymbols ()Ljava/util/List;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$DefaultImpls {
+	public static fun involvedSymbols (Lio/github/wzgrx/dexadapt/JointConstraint;)Ljava/util/List;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$DistinctTargets : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/Symbol;Lio/github/wzgrx/dexadapt/Symbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/Symbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/Symbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/Symbol;Lio/github/wzgrx/dexadapt/Symbol;)Lio/github/wzgrx/dexadapt/JointConstraint$DistinctTargets;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$DistinctTargets;Lio/github/wzgrx/dexadapt/Symbol;Lio/github/wzgrx/dexadapt/Symbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$DistinctTargets;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getA ()Lio/github/wzgrx/dexadapt/Symbol;
+	public final fun getB ()Lio/github/wzgrx/dexadapt/Symbol;
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$FieldMemberOf : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Z)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun component3 ()Z
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Z)Lio/github/wzgrx/dexadapt/JointConstraint$FieldMemberOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$FieldMemberOf;Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$FieldMemberOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getField ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun getOwner ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun getSearchHierarchy ()Z
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$InstantiatedIn : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;)Lio/github/wzgrx/dexadapt/JointConstraint$InstantiatedIn;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$InstantiatedIn;Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$InstantiatedIn;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCreated ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun getCreator ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$MemberOf : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;Z)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun component3 ()Z
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;Z)Lio/github/wzgrx/dexadapt/JointConstraint$MemberOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$MemberOf;Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$MemberOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMethod ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun getOwner ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun getSearchHierarchy ()Z
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$PairCalls : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;)Lio/github/wzgrx/dexadapt/JointConstraint$PairCalls;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$PairCalls;Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/MethodSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$PairCalls;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallee ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun getCaller ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$PairFieldOf : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;)Lio/github/wzgrx/dexadapt/JointConstraint$PairFieldOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$PairFieldOf;Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$PairFieldOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFieldType ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun getHolder ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$SamePackage : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;)Lio/github/wzgrx/dexadapt/JointConstraint$SamePackage;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$SamePackage;Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$SamePackage;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getA ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun getB ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$SubtypeOf : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;)Lio/github/wzgrx/dexadapt/JointConstraint$SubtypeOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$SubtypeOf;Lio/github/wzgrx/dexadapt/ClassSymbol;Lio/github/wzgrx/dexadapt/ClassSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$SubtypeOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSub ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun getSup ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointConstraint$UsesField : io/github/wzgrx/dexadapt/JointConstraint {
+	public fun <init> (Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/FieldAccess;
+	public final fun copy (Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;)Lio/github/wzgrx/dexadapt/JointConstraint$UsesField;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointConstraint$UsesField;Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/FieldSymbol;Lio/github/wzgrx/dexadapt/FieldAccess;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointConstraint$UsesField;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAccess ()Lio/github/wzgrx/dexadapt/FieldAccess;
+	public final fun getField ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun getMethod ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public fun hashCode ()I
+	public fun involvedSymbols ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/JointGroup {
+	public fun <init> (Ljava/lang/String;Ljava/util/List;Ljava/util/List;I)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/List;Ljava/util/List;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()I
+	public final fun copy (Ljava/lang/String;Ljava/util/List;Ljava/util/List;I)Lio/github/wzgrx/dexadapt/JointGroup;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/JointGroup;Ljava/lang/String;Ljava/util/List;Ljava/util/List;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointGroup;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getConstraints ()Ljava/util/List;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getMaxDomainSize ()I
+	public final fun getMembers ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/MethodQuery {
+	public fun <init> ()V
+	public fun <init> (Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZZLjava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZZLjava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component10 ()Ljava/util/List;
+	public final fun component11 ()Ljava/util/List;
+	public final fun component12 ()Ljava/util/List;
+	public final fun component13 ()Ljava/util/List;
+	public final fun component14 ()Z
+	public final fun component15 ()Z
+	public final fun component16 ()Ljava/util/List;
+	public final fun component17 ()Ljava/util/List;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/MethodShape;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Ljava/util/List;
+	public final fun component7 ()Z
+	public final fun component8 ()Ljava/util/List;
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZZLjava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/MethodQuery;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/MethodQuery;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZZLjava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/MethodQuery;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCalledBy ()Ljava/util/List;
+	public final fun getCalls ()Ljava/util/List;
+	public final fun getCallsExact ()Ljava/util/List;
+	public final fun getExcludeCalls ()Ljava/util/List;
+	public final fun getExcludeCallsExact ()Ljava/util/List;
+	public final fun getExcludeOwnerPrefixes ()Ljava/util/List;
+	public final fun getExcludes ()Ljava/util/List;
+	public final fun getNoFieldRefs ()Z
+	public final fun getOnlyTheseFields ()Z
+	public final fun getOwner ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun getPackagePrefix ()Ljava/lang/String;
+	public final fun getReadsFields ()Ljava/util/List;
+	public final fun getSearchHierarchy ()Z
+	public final fun getShape ()Lio/github/wzgrx/dexadapt/MethodShape;
+	public final fun getUsesFields ()Ljava/util/List;
+	public final fun getVariants ()Ljava/util/List;
+	public final fun getWritesFields ()Ljava/util/List;
+	public fun hashCode ()I
+	public final fun shapesFor (Ljava/lang/String;Ljava/lang/String;)Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/MethodShape {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/lang/Boolean;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/Map;IILjava/lang/Integer;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/lang/Boolean;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/Map;IILjava/lang/Integer;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/util/List;
+	public final fun component11 ()Ljava/util/List;
+	public final fun component12 ()Ljava/util/List;
+	public final fun component13 ()Ljava/util/List;
+	public final fun component14 ()Ljava/lang/Integer;
+	public final fun component15 ()Ljava/lang/Integer;
+	public final fun component16 ()Ljava/util/Map;
+	public final fun component17 ()I
+	public final fun component18 ()I
+	public final fun component19 ()Ljava/lang/Integer;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component20 ()Ljava/util/List;
+	public final fun component21 ()Ljava/lang/Integer;
+	public final fun component22 ()Ljava/lang/Integer;
+	public final fun component23 ()Ljava/lang/Boolean;
+	public final fun component24 ()Ljava/util/List;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/lang/Boolean;
+	public final fun component6 ()Ljava/util/List;
+	public final fun component7 ()Ljava/util/List;
+	public final fun component8 ()Ljava/util/List;
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/lang/Boolean;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/Map;IILjava/lang/Integer;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;Ljava/util/List;)Lio/github/wzgrx/dexadapt/MethodShape;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/MethodShape;Ljava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/TypeRef;Ljava/util/List;Ljava/lang/Boolean;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/util/Map;IILjava/lang/Integer;Ljava/util/List;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Boolean;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/MethodShape;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnnotations ()Ljava/util/List;
+	public final fun getAnyStrings ()Ljava/util/List;
+	public final fun getExactModifiers ()Ljava/lang/Integer;
+	public final fun getExcludeStringContains ()Ljava/util/List;
+	public final fun getExcludeStrings ()Ljava/util/List;
+	public final fun getForbiddenModifiers ()I
+	public final fun getIncludeSynthetic ()Ljava/lang/Boolean;
+	public final fun getInstructionSteps ()Ljava/util/List;
+	public final fun getMaxOpcodes ()Ljava/lang/Integer;
+	public final fun getMinOpcodes ()Ljava/lang/Integer;
+	public final fun getMinParamCount ()Ljava/lang/Integer;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getNumbers ()Ljava/util/List;
+	public final fun getOpcodes ()Ljava/util/List;
+	public final fun getParamCount ()Ljava/lang/Integer;
+	public final fun getParams ()Ljava/util/List;
+	public final fun getParamsAt ()Ljava/util/Map;
+	public final fun getRequiredModifiers ()I
+	public final fun getReturns ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun getStringContains ()Ljava/util/List;
+	public final fun getStringPrefixes ()Ljava/util/List;
+	public final fun getStrings ()Ljava/util/List;
+	public final fun getUsesResources ()Ljava/util/List;
+	public fun hashCode ()I
+	public final fun isStatic ()Ljava/lang/Boolean;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/MethodSymbol : io/github/wzgrx/dexadapt/Symbol {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;)V
+	public final fun getQuery ()Lio/github/wzgrx/dexadapt/MethodQuery;
+}
+
+public final class io/github/wzgrx/dexadapt/MethodVariant {
+	public fun <init> (Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/Set;Ljava/util/Set;)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/Set;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/MethodShape;
+	public final fun component2 ()Ljava/util/Set;
+	public final fun component3 ()Ljava/util/Set;
+	public final fun copy (Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/Set;Ljava/util/Set;)Lio/github/wzgrx/dexadapt/MethodVariant;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/MethodVariant;Lio/github/wzgrx/dexadapt/MethodShape;Ljava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/MethodVariant;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBuilds ()Ljava/util/Set;
+	public final fun getDexSha256 ()Ljava/util/Set;
+	public final fun getShape ()Lio/github/wzgrx/dexadapt/MethodShape;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/MultiClassSymbol : io/github/wzgrx/dexadapt/MultiSymbol {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/ClassQuery;II)V
+	public synthetic fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/ClassQuery;IIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getQuery ()Lio/github/wzgrx/dexadapt/ClassQuery;
+}
+
+public final class io/github/wzgrx/dexadapt/MultiMethodSymbol : io/github/wzgrx/dexadapt/MultiSymbol {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;II)V
+	public synthetic fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;IIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getQuery ()Lio/github/wzgrx/dexadapt/MethodQuery;
+}
+
+public abstract class io/github/wzgrx/dexadapt/MultiSymbol {
+	public synthetic fun <init> (Ljava/lang/String;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAbsentIn ()Ljava/util/Set;
+	public final fun getChannelScope ()Lio/github/wzgrx/dexadapt/ChannelScope;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getMaxMatches ()I
+	public final fun getMinMatches ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeExport {
+	public static final field Companion Lio/github/wzgrx/dexadapt/NativeExport$Companion;
+	public fun <init> (Ljava/lang/String;JJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun copy (Ljava/lang/String;JJ)Lio/github/wzgrx/dexadapt/NativeExport;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/NativeExport;Ljava/lang/String;JJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/NativeExport;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAddress ()J
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSize ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/NativeExport$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/NativeExport$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/NativeExport;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/NativeExport;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeExport$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeQuery {
+	public static final field Companion Lio/github/wzgrx/dexadapt/NativeQuery$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Map;ZLjava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/AbiMode;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/List;Ljava/util/List;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Map;ZLjava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/AbiMode;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/List;Ljava/util/List;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/util/List;
+	public final fun component11 ()Lio/github/wzgrx/dexadapt/AbiMode;
+	public final fun component12 ()Ljava/lang/String;
+	public final fun component13 ()Ljava/util/List;
+	public final fun component14 ()Ljava/util/Map;
+	public final fun component15 ()Ljava/util/List;
+	public final fun component16 ()Ljava/util/List;
+	public final fun component17 ()Ljava/util/Map;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Ljava/util/List;
+	public final fun component7 ()Ljava/util/Map;
+	public final fun component8 ()Z
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Map;ZLjava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/AbiMode;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/List;Ljava/util/List;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/NativeQuery;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/NativeQuery;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/Map;ZLjava/lang/String;Ljava/util/List;Lio/github/wzgrx/dexadapt/AbiMode;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/List;Ljava/util/List;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/NativeQuery;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbi ()Ljava/lang/String;
+	public final fun getAbiMode ()Lio/github/wzgrx/dexadapt/AbiMode;
+	public final fun getArm64StringXrefs ()Ljava/util/List;
+	public final fun getBytePatterns ()Ljava/util/Map;
+	public final fun getExcludeExportedSymbols ()Ljava/util/List;
+	public final fun getExpectedMachine ()Ljava/lang/String;
+	public final fun getExpectedSnapshotHash ()Ljava/lang/String;
+	public final fun getExportedSymbols ()Ljava/util/List;
+	public final fun getFlutterInstructionPatterns ()Ljava/util/Map;
+	public final fun getFlutterSnapshotRequired ()Z
+	public final fun getImportedSymbols ()Ljava/util/List;
+	public final fun getLibrary ()Ljava/lang/String;
+	public final fun getMinSymbolSize ()Ljava/util/Map;
+	public final fun getNeededLibs ()Ljava/util/List;
+	public final fun getPltImports ()Ljava/util/List;
+	public final fun getRequiredSnapshotStrings ()Ljava/util/List;
+	public final fun getRodataStrings ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/NativeQuery$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/NativeQuery$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/NativeQuery;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/NativeQuery;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeQuery$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeResolved {
+	public static final field Companion Lio/github/wzgrx/dexadapt/NativeResolved$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/util/Map;
+	public final fun component11 ()Ljava/util/Map;
+	public final fun component12 ()Ljava/util/Map;
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component14 ()Ljava/lang/String;
+	public final fun component15 ()Ljava/util/Map;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/util/Map;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/NativeResolved;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/NativeResolved;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/NativeResolved;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbi ()Ljava/lang/String;
+	public final fun getBuildId ()Ljava/lang/String;
+	public final fun getDartSdkVersion ()Ljava/lang/String;
+	public final fun getFlutterEngineVersion ()Ljava/lang/String;
+	public final fun getFlutterFeatures ()Ljava/lang/String;
+	public final fun getFlutterSnapshotHash ()Ljava/lang/String;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getLibrary ()Ljava/lang/String;
+	public final fun getMachine ()Ljava/lang/String;
+	public final fun getPerAbi ()Ljava/util/Map;
+	public final fun getResolvedExports ()Ljava/util/Map;
+	public final fun getResolvedOffsets ()Ljava/util/Map;
+	public final fun getResolvedPlt ()Ljava/util/Map;
+	public final fun getResolvedXrefs ()Ljava/util/Map;
+	public final fun getSoname ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/NativeResolved$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/NativeResolved$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/NativeResolved;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/NativeResolved;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeResolved$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeSymbol {
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/NativeQuery;)V
+	public final fun getId ()Ljava/lang/String;
+	public final fun getQuery ()Lio/github/wzgrx/dexadapt/NativeQuery;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeVerificationResult {
+	public static final field Companion Lio/github/wzgrx/dexadapt/NativeVerificationResult$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Map;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/util/Map;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/Map;
+	public final fun component2 ()Ljava/util/Map;
+	public final fun copy (Ljava/util/Map;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/NativeVerificationResult;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/NativeVerificationResult;Ljava/util/Map;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/NativeVerificationResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMissing ()Ljava/util/Map;
+	public final fun getOk ()Z
+	public final fun getResolved ()Ljava/util/Map;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/NativeVerificationResult$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/NativeVerificationResult$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/NativeVerificationResult;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/NativeVerificationResult;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/NativeVerificationResult$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/Pin {
+}
+
+public final class io/github/wzgrx/dexadapt/Pin$Class : io/github/wzgrx/dexadapt/Pin {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Pin$Class;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Pin$Class;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Pin$Class;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/Pin$Field : io/github/wzgrx/dexadapt/Pin {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Pin$Field;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Pin$Field;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Pin$Field;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOwner ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/Pin$Method : io/github/wzgrx/dexadapt/Pin {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lio/github/wzgrx/dexadapt/Pin$Method;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Pin$Method;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Pin$Method;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOwner ()Ljava/lang/String;
+	public final fun getParams ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/QueriesKt {
+	public static final fun absentIn (Lio/github/wzgrx/dexadapt/MultiSymbol;[Ljava/lang/String;)Lio/github/wzgrx/dexadapt/MultiSymbol;
+	public static final fun absentIn (Lio/github/wzgrx/dexadapt/Symbol;[Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static final fun absentInChannels (Lio/github/wzgrx/dexadapt/MultiSymbol;[Ljava/lang/String;)Lio/github/wzgrx/dexadapt/MultiSymbol;
+	public static final fun absentInChannels (Lio/github/wzgrx/dexadapt/Symbol;[Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static final fun allowCollisionWith (Lio/github/wzgrx/dexadapt/Symbol;[Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static final fun channelScope (Lio/github/wzgrx/dexadapt/MultiSymbol;Lio/github/wzgrx/dexadapt/ChannelScope;)Lio/github/wzgrx/dexadapt/MultiSymbol;
+	public static final fun channelScope (Lio/github/wzgrx/dexadapt/Symbol;Lio/github/wzgrx/dexadapt/ChannelScope;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static final fun channels (Lio/github/wzgrx/dexadapt/MultiSymbol;[Ljava/lang/String;)Lio/github/wzgrx/dexadapt/MultiSymbol;
+	public static final fun channels (Lio/github/wzgrx/dexadapt/Symbol;[Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static final fun internal (Lio/github/wzgrx/dexadapt/Symbol;Z)Lio/github/wzgrx/dexadapt/Symbol;
+	public static synthetic fun internal$default (Lio/github/wzgrx/dexadapt/Symbol;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static final fun pin (Lio/github/wzgrx/dexadapt/Symbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/Pin;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static final fun type (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/TypeRef;
+	public static final fun versionRange (Lio/github/wzgrx/dexadapt/MultiSymbol;Ljava/lang/Long;Ljava/lang/Long;)Lio/github/wzgrx/dexadapt/MultiSymbol;
+	public static final fun versionRange (Lio/github/wzgrx/dexadapt/Symbol;Ljava/lang/Long;Ljava/lang/Long;)Lio/github/wzgrx/dexadapt/Symbol;
+	public static synthetic fun versionRange$default (Lio/github/wzgrx/dexadapt/MultiSymbol;Ljava/lang/Long;Ljava/lang/Long;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/MultiSymbol;
+	public static synthetic fun versionRange$default (Lio/github/wzgrx/dexadapt/Symbol;Ljava/lang/Long;Ljava/lang/Long;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Symbol;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/Resolved {
+	public static final field Companion Lio/github/wzgrx/dexadapt/Resolved$Companion;
+}
+
+public final class io/github/wzgrx/dexadapt/Resolved$Class : io/github/wzgrx/dexadapt/Resolved {
+	public static final field Companion Lio/github/wzgrx/dexadapt/Resolved$Class$Companion;
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Resolved$Class;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Resolved$Class;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Resolved$Class;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/Resolved$Class$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/Resolved$Class$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/Resolved$Class;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/Resolved$Class;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Resolved$Class$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Resolved$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Resolved$Field : io/github/wzgrx/dexadapt/Resolved {
+	public static final field Companion Lio/github/wzgrx/dexadapt/Resolved$Field$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Resolved$Field;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Resolved$Field;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Resolved$Field;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOwner ()Ljava/lang/String;
+	public final fun getType ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/Resolved$Field$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/Resolved$Field$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/Resolved$Field;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/Resolved$Field;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Resolved$Field$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Resolved$Method : io/github/wzgrx/dexadapt/Resolved {
+	public static final field Companion Lio/github/wzgrx/dexadapt/Resolved$Method$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/Resolved$Method;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/Resolved$Method;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/Resolved$Method;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOwner ()Ljava/lang/String;
+	public final fun getParams ()Ljava/util/List;
+	public final fun getReturns ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isConstructor ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/Resolved$Method$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/Resolved$Method$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/Resolved$Method;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/Resolved$Method;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/Resolved$Method$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ScanTiming {
+	public static final field Companion Lio/github/wzgrx/dexadapt/ScanTiming$Companion;
+	public fun <init> ()V
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun cpu ()Ljava/lang/Long;
+	public final fun measure (Ljava/lang/String;Ljava/lang/String;ZLkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+	public static synthetic fun measure$default (Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;Ljava/lang/String;ZLkotlin/jvm/functions/Function0;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun now ()J
+	public final fun record (Ljava/lang/String;JLjava/lang/Long;Ljava/lang/String;ZLjava/lang/Long;J)V
+	public static synthetic fun record$default (Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;JLjava/lang/Long;Ljava/lang/String;ZLjava/lang/Long;JILjava/lang/Object;)V
+}
+
+public final class io/github/wzgrx/dexadapt/ScanTiming$Companion {
+	public final fun getNONE ()Lio/github/wzgrx/dexadapt/ScanTiming;
+}
+
+public final class io/github/wzgrx/dexadapt/ScanTiming$Sample {
+	public static final field Companion Lio/github/wzgrx/dexadapt/ScanTiming$Sample$Companion;
+	public fun <init> (Ljava/lang/String;JLjava/lang/Long;Ljava/lang/String;ZLjava/lang/Long;J)V
+	public synthetic fun <init> (Ljava/lang/String;JLjava/lang/Long;Ljava/lang/String;ZLjava/lang/Long;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()Ljava/lang/Long;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Z
+	public final fun component6 ()Ljava/lang/Long;
+	public final fun component7 ()J
+	public final fun copy (Ljava/lang/String;JLjava/lang/Long;Ljava/lang/String;ZLjava/lang/Long;J)Lio/github/wzgrx/dexadapt/ScanTiming$Sample;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/ScanTiming$Sample;Ljava/lang/String;JLjava/lang/Long;Ljava/lang/String;ZLjava/lang/Long;JILjava/lang/Object;)Lio/github/wzgrx/dexadapt/ScanTiming$Sample;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCached ()Z
+	public final fun getCount ()J
+	public final fun getCpuNanos ()Ljava/lang/Long;
+	public final fun getElapsedNanos ()J
+	public final fun getPhase ()Ljava/lang/String;
+	public final fun getSelfNanos ()Ljava/lang/Long;
+	public final fun getSymbol ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/ScanTiming$Sample$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/ScanTiming$Sample$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/ScanTiming$Sample;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/ScanTiming$Sample;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ScanTiming$Sample$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract class io/github/wzgrx/dexadapt/Symbol {
+	public synthetic fun <init> (Ljava/lang/String;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAbsentIn ()Ljava/util/Set;
+	public final fun getAllowCollisionWith ()Ljava/util/Set;
+	public final fun getChannelScope ()Lio/github/wzgrx/dexadapt/ChannelScope;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getInternal ()Z
+	public final fun getPins ()Ljava/util/Map;
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract class io/github/wzgrx/dexadapt/SymbolGroup {
+	public fun <init> (Ljava/lang/String;Z)V
+	public synthetic fun <init> (Ljava/lang/String;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	protected final fun alias (Ljava/lang/String;Lio/github/wzgrx/dexadapt/Symbol;)Lio/github/wzgrx/dexadapt/AliasSymbol;
+	protected final fun anchorCls (Ljava/lang/String;Lio/github/wzgrx/dexadapt/ClassQuery;)Lio/github/wzgrx/dexadapt/ClassSymbol;
+	protected final fun anchorField (Ljava/lang/String;Lio/github/wzgrx/dexadapt/FieldQuery;)Lio/github/wzgrx/dexadapt/FieldSymbol;
+	protected final fun anchorMethod (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;)Lio/github/wzgrx/dexadapt/MethodSymbol;
+	protected final fun cls (Ljava/lang/String;Lio/github/wzgrx/dexadapt/ClassQuery;)Lio/github/wzgrx/dexadapt/ClassSymbol;
+	protected final fun contract (Lio/github/wzgrx/dexadapt/MethodSymbol;Lio/github/wzgrx/dexadapt/Contract;)Lio/github/wzgrx/dexadapt/MethodSymbol;
+	protected final fun coupled (Ljava/lang/String;Lkotlin/jvm/functions/Function0;)Lio/github/wzgrx/dexadapt/CoupledGroup;
+	protected final fun field (Ljava/lang/String;Lio/github/wzgrx/dexadapt/FieldQuery;)Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun getContracts ()Ljava/util/Map;
+	public final fun getCoupledGroups ()Ljava/util/List;
+	public final fun getGroup ()Ljava/lang/String;
+	public final fun getJointGroups ()Ljava/util/List;
+	public final fun getMultiSymbols ()Ljava/util/List;
+	public final fun getRawId ()Z
+	public final fun getSymbols ()Ljava/util/List;
+	protected final fun joint (Ljava/lang/String;Ljava/util/List;Ljava/util/List;I)Lio/github/wzgrx/dexadapt/JointGroup;
+	public static synthetic fun joint$default (Lio/github/wzgrx/dexadapt/SymbolGroup;Ljava/lang/String;Ljava/util/List;Ljava/util/List;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/JointGroup;
+	protected final fun method (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;)Lio/github/wzgrx/dexadapt/MethodSymbol;
+	protected final fun multiCls (Ljava/lang/String;Lio/github/wzgrx/dexadapt/ClassQuery;II)Lio/github/wzgrx/dexadapt/MultiClassSymbol;
+	public static synthetic fun multiCls$default (Lio/github/wzgrx/dexadapt/SymbolGroup;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ClassQuery;IIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/MultiClassSymbol;
+	protected final fun multiMethod (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;II)Lio/github/wzgrx/dexadapt/MultiMethodSymbol;
+	public static synthetic fun multiMethod$default (Lio/github/wzgrx/dexadapt/SymbolGroup;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;IIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/MultiMethodSymbol;
+}
+
+public final class io/github/wzgrx/dexadapt/SymbolTable {
+	public static final field Companion Lio/github/wzgrx/dexadapt/SymbolTable$Companion;
+	public fun <init> (JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;ZLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Integer;Ljava/util/Map;)V
+	public synthetic fun <init> (JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;ZLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Integer;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()J
+	public final fun component10 ()Ljava/lang/String;
+	public final fun component11 ()J
+	public final fun component12 ()Ljava/lang/String;
+	public final fun component13 ()Ljava/util/Map;
+	public final fun component14 ()Z
+	public final fun component15 ()Ljava/lang/String;
+	public final fun component16 ()Ljava/lang/String;
+	public final fun component17 ()Ljava/util/List;
+	public final fun component18 ()Ljava/util/Map;
+	public final fun component19 ()Ljava/lang/Boolean;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component20 ()Ljava/util/Set;
+	public final fun component21 ()Ljava/util/Map;
+	public final fun component22 ()Ljava/util/Map;
+	public final fun component23 ()Ljava/util/Map;
+	public final fun component24 ()Ljava/lang/Integer;
+	public final fun component25 ()Ljava/util/Map;
+	public final fun component3 ()Ljava/util/Map;
+	public final fun component4 ()Ljava/util/Map;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()J
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;ZLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Integer;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/SymbolTable;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;ZLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Integer;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbsent ()Ljava/util/List;
+	public final fun getApk ()Ljava/lang/String;
+	public final fun getCatalog ()Ljava/lang/String;
+	public final fun getCollisions ()Ljava/util/List;
+	public final fun getConfidenceScores ()Ljava/util/Map;
+	public final fun getDeoptimizeCallers ()Ljava/util/Map;
+	public final fun getDexProofs ()Ljava/util/Map;
+	public final fun getDexSha256 ()Ljava/lang/String;
+	public final fun getDiagnostics ()Ljava/util/Map;
+	public final fun getEngineEpoch ()Ljava/lang/Integer;
+	public final fun getEntries ()Ljava/util/Map;
+	public final fun getGeneratedAt ()J
+	public final fun getGenerator ()Ljava/lang/String;
+	public final fun getGuesses ()Ljava/util/Map;
+	public final fun getMissing ()Ljava/util/Map;
+	public final fun getModule ()Ljava/lang/String;
+	public final fun getMultiEntries ()Ljava/util/Map;
+	public final fun getNotApplicable ()Ljava/util/Set;
+	public final fun getPackageName ()Ljava/lang/String;
+	public final fun getPartial ()Z
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getRecoveryToken ()Ljava/lang/String;
+	public final fun getSeconds ()J
+	public final fun getStaged ()Ljava/lang/Boolean;
+	public final fun getVersionCode ()J
+	public fun hashCode ()I
+	public final fun toJson ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/SymbolTable$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/SymbolTable$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/SymbolTable;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/SymbolTable$Companion {
+	public final fun apkIdentity (Ljava/lang/String;JJ)Ljava/lang/String;
+	public final fun fromJson (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun remoteFileName (J)Ljava/lang/String;
+	public final fun resourcePath (J)Ljava/lang/String;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/SymbolTable$Guessed {
+	public static final field Companion Lio/github/wzgrx/dexadapt/SymbolTable$Guessed$Companion;
+	public fun <init> (Lio/github/wzgrx/dexadapt/Resolved;Ljava/lang/String;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/Resolved;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Lio/github/wzgrx/dexadapt/Resolved;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/SymbolTable$Guessed;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/SymbolTable$Guessed;Lio/github/wzgrx/dexadapt/Resolved;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable$Guessed;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAt ()Lio/github/wzgrx/dexadapt/Resolved;
+	public final fun getHow ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/SymbolTable$Guessed$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/SymbolTable$Guessed$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/SymbolTable$Guessed;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/SymbolTable$Guessed;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/SymbolTable$Guessed$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/SymbolTableKt {
+	public static final fun isStagedPartial (Lio/github/wzgrx/dexadapt/SymbolTable;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/TableSignature {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/TableSignature;
+	public final fun generate ()Lio/github/wzgrx/dexadapt/TableSignature$KeyPair;
+	public final fun sign ([BLjava/lang/String;)Ljava/lang/String;
+	public final fun verify ([BLjava/lang/String;Ljava/lang/String;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/TableSignature$KeyPair {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/TableSignature$KeyPair;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TableSignature$KeyPair;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TableSignature$KeyPair;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPrivateKey ()Ljava/lang/String;
+	public final fun getPublicKey ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/TypeRef {
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$Any : io/github/wzgrx/dexadapt/TypeRef {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/TypeRef$Any;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$Exact : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/TypeRef$Exact;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$Exact;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$Exact;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$FieldTypeOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/FieldSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/FieldSymbol;)Lio/github/wzgrx/dexadapt/TypeRef$FieldTypeOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$FieldTypeOf;Lio/github/wzgrx/dexadapt/FieldSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$FieldTypeOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/FieldSymbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$HierarchyOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;)Lio/github/wzgrx/dexadapt/TypeRef$HierarchyOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$HierarchyOf;Lio/github/wzgrx/dexadapt/ClassSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$HierarchyOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$Of : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;)Lio/github/wzgrx/dexadapt/TypeRef$Of;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$Of;Lio/github/wzgrx/dexadapt/ClassSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$Of;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$OneOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Ljava/util/List;)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun copy (Ljava/util/List;)Lio/github/wzgrx/dexadapt/TypeRef$OneOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$OneOf;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$OneOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getOptions ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$OuterOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;)Lio/github/wzgrx/dexadapt/TypeRef$OuterOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$OuterOf;Lio/github/wzgrx/dexadapt/ClassSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$OuterOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$OwnerOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/Symbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/Symbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/Symbol;)Lio/github/wzgrx/dexadapt/TypeRef$OwnerOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$OwnerOf;Lio/github/wzgrx/dexadapt/Symbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$OwnerOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/Symbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$ParamOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/MethodSymbol;I)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun component2 ()I
+	public final fun copy (Lio/github/wzgrx/dexadapt/MethodSymbol;I)Lio/github/wzgrx/dexadapt/TypeRef$ParamOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$ParamOf;Lio/github/wzgrx/dexadapt/MethodSymbol;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$ParamOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getIndex ()I
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$ReturnOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/MethodSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/MethodSymbol;)Lio/github/wzgrx/dexadapt/TypeRef$ReturnOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$ReturnOf;Lio/github/wzgrx/dexadapt/MethodSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$ReturnOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/MethodSymbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$SubtypeOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/TypeRef;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public final fun copy (Lio/github/wzgrx/dexadapt/TypeRef;)Lio/github/wzgrx/dexadapt/TypeRef$SubtypeOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$SubtypeOf;Lio/github/wzgrx/dexadapt/TypeRef;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$SubtypeOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBase ()Lio/github/wzgrx/dexadapt/TypeRef;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/TypeRef$SuperOf : io/github/wzgrx/dexadapt/TypeRef {
+	public fun <init> (Lio/github/wzgrx/dexadapt/ClassSymbol;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public final fun copy (Lio/github/wzgrx/dexadapt/ClassSymbol;)Lio/github/wzgrx/dexadapt/TypeRef$SuperOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/TypeRef$SuperOf;Lio/github/wzgrx/dexadapt/ClassSymbol;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/TypeRef$SuperOf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSymbol ()Lio/github/wzgrx/dexadapt/ClassSymbol;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/ValueRule {
+	public static final field Companion Lio/github/wzgrx/dexadapt/ValueRule$Companion;
+	public abstract fun describe ()Ljava/lang/String;
+	public fun getNeedsReference ()Z
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$DefaultImpls {
+	public static fun getNeedsReference (Lio/github/wzgrx/dexadapt/ValueRule;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$InstanceOf : io/github/wzgrx/dexadapt/ValueRule {
+	public static final field Companion Lio/github/wzgrx/dexadapt/ValueRule$InstanceOf$Companion;
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/ValueRule$InstanceOf;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/ValueRule$InstanceOf;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/ValueRule$InstanceOf;
+	public fun describe ()Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getNeedsReference ()Z
+	public final fun getOf ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/ValueRule$InstanceOf$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/ValueRule$InstanceOf$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/ValueRule$InstanceOf;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/ValueRule$InstanceOf;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$InstanceOf$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$Matches : io/github/wzgrx/dexadapt/ValueRule {
+	public static final field Companion Lio/github/wzgrx/dexadapt/ValueRule$Matches$Companion;
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/ValueRule$Matches;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/ValueRule$Matches;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/ValueRule$Matches;
+	public fun describe ()Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getNeedsReference ()Z
+	public final fun getRegex ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/ValueRule$Matches$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/ValueRule$Matches$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/ValueRule$Matches;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/ValueRule$Matches;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$Matches$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$NotNull : io/github/wzgrx/dexadapt/ValueRule {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/ValueRule$NotNull;
+	public fun describe ()Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getNeedsReference ()Z
+	public fun hashCode ()I
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$Range : io/github/wzgrx/dexadapt/ValueRule {
+	public static final field Companion Lio/github/wzgrx/dexadapt/ValueRule$Range$Companion;
+	public fun <init> (DD)V
+	public final fun component1 ()D
+	public final fun component2 ()D
+	public final fun copy (DD)Lio/github/wzgrx/dexadapt/ValueRule$Range;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/ValueRule$Range;DDILjava/lang/Object;)Lio/github/wzgrx/dexadapt/ValueRule$Range;
+	public fun describe ()Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMax ()D
+	public final fun getMin ()D
+	public fun getNeedsReference ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/ValueRule$Range$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/ValueRule$Range$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/ValueRule$Range;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/ValueRule$Range;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/ValueRule$Range$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/AuditEngine {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/audit/AuditEngine;
+	public final fun evaluateBuild (Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;ZLjava/util/List;Ljava/lang/String;JLio/github/wzgrx/dexadapt/NativeVerificationResult;)Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;
+	public static synthetic fun evaluateBuild$default (Lio/github/wzgrx/dexadapt/audit/AuditEngine;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;ZLjava/util/List;Ljava/lang/String;JLio/github/wzgrx/dexadapt/NativeVerificationResult;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;
+	public final fun summarize (Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;)Lio/github/wzgrx/dexadapt/audit/AuditReport;
+	public static synthetic fun summarize$default (Lio/github/wzgrx/dexadapt/audit/AuditEngine;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/audit/AuditReport;
+	public final fun toJson (Lio/github/wzgrx/dexadapt/audit/AuditReport;)Ljava/lang/String;
+	public final fun toMarkdown (Lio/github/wzgrx/dexadapt/audit/AuditReport;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/AuditPolicy {
+	public static final field Companion Lio/github/wzgrx/dexadapt/audit/AuditPolicy$Companion;
+	public fun <init> ()V
+	public fun <init> (IIIZLjava/util/List;Z)V
+	public synthetic fun <init> (IIIZLjava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun component4 ()Z
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Z
+	public final fun copy (IIIZLjava/util/List;Z)Lio/github/wzgrx/dexadapt/audit/AuditPolicy;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/audit/AuditPolicy;IIIZLjava/util/List;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/audit/AuditPolicy;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAllowCollisions ()Z
+	public final fun getCriticalPrefixes ()Ljava/util/List;
+	public final fun getHoldBelowCoveragePct ()I
+	public final fun getMaxAmbiguous ()I
+	public final fun getMinCoveragePct ()I
+	public final fun getRequireNativeOk ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/audit/AuditPolicy$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/audit/AuditPolicy$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/audit/AuditPolicy;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/AuditPolicy$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/AuditReport {
+	public static final field Companion Lio/github/wzgrx/dexadapt/audit/AuditReport$Companion;
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;Ljava/util/List;ZID)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/audit/AuditPolicy;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Z
+	public final fun component5 ()I
+	public final fun component6 ()D
+	public final fun copy (Ljava/lang/String;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;Ljava/util/List;ZID)Lio/github/wzgrx/dexadapt/audit/AuditReport;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/audit/AuditReport;Ljava/lang/String;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;Ljava/util/List;ZIDILjava/lang/Object;)Lio/github/wzgrx/dexadapt/audit/AuditReport;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBuilds ()Ljava/util/List;
+	public final fun getCatalogFingerprint ()Ljava/lang/String;
+	public final fun getMinCoveragePctObserved ()D
+	public final fun getPassed ()Z
+	public final fun getPolicy ()Lio/github/wzgrx/dexadapt/audit/AuditPolicy;
+	public final fun getTotalCollisions ()I
+	public fun hashCode ()I
+	public final fun toJson ()Ljava/lang/String;
+	public final fun toMarkdown ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/audit/AuditReport$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/audit/AuditReport$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/audit/AuditReport;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/audit/AuditReport;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/AuditReport$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/AuditVerdict : java/lang/Enum {
+	public static final field Companion Lio/github/wzgrx/dexadapt/audit/AuditVerdict$Companion;
+	public static final field HOLD_UPGRADE Lio/github/wzgrx/dexadapt/audit/AuditVerdict;
+	public static final field PARTIAL_DEGRADE Lio/github/wzgrx/dexadapt/audit/AuditVerdict;
+	public static final field SAFE_UPGRADE Lio/github/wzgrx/dexadapt/audit/AuditVerdict;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/audit/AuditVerdict;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/audit/AuditVerdict;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/AuditVerdict$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/BuildAuditReport {
+	public static final field Companion Lio/github/wzgrx/dexadapt/audit/BuildAuditReport$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;IIIIIIDZLio/github/wzgrx/dexadapt/audit/AuditVerdict;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/lang/String;JIILjava/util/Map;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;IIIIIIDZLio/github/wzgrx/dexadapt/audit/AuditVerdict;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/lang/String;JIILjava/util/Map;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()I
+	public final fun component11 ()I
+	public final fun component12 ()I
+	public final fun component13 ()I
+	public final fun component14 ()D
+	public final fun component15 ()Z
+	public final fun component16 ()Lio/github/wzgrx/dexadapt/audit/AuditVerdict;
+	public final fun component17 ()Ljava/lang/String;
+	public final fun component18 ()Ljava/util/List;
+	public final fun component19 ()Ljava/util/List;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component20 ()Ljava/util/List;
+	public final fun component21 ()Z
+	public final fun component22 ()Ljava/util/List;
+	public final fun component23 ()Ljava/lang/String;
+	public final fun component24 ()J
+	public final fun component25 ()I
+	public final fun component26 ()I
+	public final fun component27 ()Ljava/util/Map;
+	public final fun component28 ()Ljava/util/Map;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()J
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()I
+	public final fun component9 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;IIIIIIDZLio/github/wzgrx/dexadapt/audit/AuditVerdict;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/lang/String;JIILjava/util/Map;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;IIIIIIDZLio/github/wzgrx/dexadapt/audit/AuditVerdict;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/util/List;Ljava/lang/String;JIILjava/util/Map;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbsent ()I
+	public final fun getAmbiguous ()I
+	public final fun getApplicable ()I
+	public final fun getBuildId ()Ljava/lang/String;
+	public final fun getChannel ()Ljava/lang/String;
+	public final fun getCollided ()I
+	public final fun getCollisions ()Ljava/util/List;
+	public final fun getCoveragePct ()D
+	public final fun getCriticalMisses ()Ljava/util/List;
+	public final fun getDexSha256 ()Ljava/lang/String;
+	public final fun getElapsedMs ()J
+	public final fun getFlutterSnapshotHash ()Ljava/lang/String;
+	public final fun getFourStateConserved ()Z
+	public final fun getLabel ()Ljava/lang/String;
+	public final fun getMissing ()I
+	public final fun getMissingFunnels ()Ljava/util/List;
+	public final fun getNativeMissing ()Ljava/util/Map;
+	public final fun getNativeOffsets ()Ljava/util/Map;
+	public final fun getNativeResolved ()I
+	public final fun getNativeTotal ()I
+	public final fun getPackageName ()Ljava/lang/String;
+	public final fun getPassed ()Z
+	public final fun getResolved ()I
+	public final fun getSplitSignatureErrors ()Ljava/util/List;
+	public final fun getSplitSignaturesConsistent ()Z
+	public final fun getTotal ()I
+	public final fun getVerdict ()Lio/github/wzgrx/dexadapt/audit/AuditVerdict;
+	public final fun getVerdictReason ()Ljava/lang/String;
+	public final fun getVersionCode ()J
+	public final fun getVersionName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/audit/BuildAuditReport$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/audit/BuildAuditReport$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/audit/BuildAuditReport$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/codegen/Accessors {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/codegen/Accessors;
+	public final fun kotlin (Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/codegen/Accessors$Options;)Ljava/lang/String;
+	public final fun kotlinType (Lio/github/wzgrx/dexadapt/TypeRef;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/codegen/Accessors$Options {
+	public fun <init> (Ljava/lang/String;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Z
+	public final fun component5 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)Lio/github/wzgrx/dexadapt/codegen/Accessors$Options;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/codegen/Accessors$Options;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/codegen/Accessors$Options;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getClassName ()Ljava/lang/String;
+	public final fun getExplicitExceptionCatch ()Z
+	public final fun getOmitStaticReceiver ()Z
+	public final fun getPackageName ()Ljava/lang/String;
+	public final fun getRegenerate ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/io/AtomicFiles {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/io/AtomicFiles;
+	public final fun moveReplace (Ljava/io/File;Ljava/io/File;)V
+	public final fun moveReplace (Ljava/nio/file/Path;Ljava/nio/file/Path;)V
+	public final fun writeBytes (Ljava/io/File;[BZ)V
+	public final fun writeBytes (Ljava/nio/file/Path;[BZ)V
+	public static synthetic fun writeBytes$default (Lio/github/wzgrx/dexadapt/io/AtomicFiles;Ljava/io/File;[BZILjava/lang/Object;)V
+	public static synthetic fun writeBytes$default (Lio/github/wzgrx/dexadapt/io/AtomicFiles;Ljava/nio/file/Path;[BZILjava/lang/Object;)V
+	public final fun writeText (Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;Z)V
+	public final fun writeText (Ljava/nio/file/Path;Ljava/lang/String;Ljava/nio/charset/Charset;Z)V
+	public static synthetic fun writeText$default (Lio/github/wzgrx/dexadapt/io/AtomicFiles;Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;ZILjava/lang/Object;)V
+	public static synthetic fun writeText$default (Lio/github/wzgrx/dexadapt/io/AtomicFiles;Ljava/nio/file/Path;Ljava/lang/String;Ljava/nio/charset/Charset;ZILjava/lang/Object;)V
+}
+
+public final class io/github/wzgrx/dexadapt/matrix/Build {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/matrix/Build;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/matrix/Build;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/matrix/Build;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChannel ()Ljava/lang/String;
+	public final fun getCodeIdentity ()Ljava/lang/String;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getLabel ()Ljava/lang/String;
+	public final fun getPackageName ()Ljava/lang/String;
+	public final fun getVersionCode ()J
+	public final fun getVersionName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/matrix/Matrix {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/matrix/Matrix;
+	public final fun html (Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun html$default (Lio/github/wzgrx/dexadapt/matrix/Matrix;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun htmlByBuild (Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun htmlByBuild$default (Lio/github/wzgrx/dexadapt/matrix/Matrix;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun render (Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun render$default (Lio/github/wzgrx/dexadapt/matrix/Matrix;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun renderByBuild (Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun renderByBuild$default (Lio/github/wzgrx/dexadapt/matrix/Matrix;Ljava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/report/Html {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/report/Html;
+	public final fun cards (Ljava/util/List;)Ljava/lang/String;
+	public final fun code (Ljava/lang/String;)Ljava/lang/String;
+	public final fun esc (Ljava/lang/String;)Ljava/lang/String;
+	public final fun page (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+	public final fun table (Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun table$default (Lio/github/wzgrx/dexadapt/report/Html;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun td (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;
+	public static synthetic fun td$default (Lio/github/wzgrx/dexadapt/report/Html;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/report/Html$Row {
+	public fun <init> (Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun component2 ()Ljava/util/List;
+	public final fun copy (Ljava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/report/Html$Row;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/report/Html$Row;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/report/Html$Row;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCells ()Ljava/util/List;
+	public final fun getKinds ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/AccessFlag {
+	public static final field ABSTRACT I
+	public static final field ANNOTATION I
+	public static final field BRIDGE I
+	public static final field CONSTRUCTOR I
+	public static final field DECLARED_SYNCHRONIZED I
+	public static final field ENUM I
+	public static final field FINAL I
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/AccessFlag;
+	public static final field INTERFACE I
+	public static final field NATIVE I
+	public static final field PRIVATE I
+	public static final field PROTECTED I
+	public static final field PUBLIC I
+	public static final field STATIC I
+	public static final field STRICT I
+	public static final field SYNCHRONIZED I
+	public static final field SYNTHETIC I
+	public static final field VARARGS I
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/AnnotationText {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/AnnotationText;
+	public final fun of (Ljava/lang/String;Ljava/util/List;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/CallRef {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/CallRef$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/CallRef;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/CallRef;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/CallRef;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOwner ()Ljava/lang/String;
+	public final fun getParams ()Ljava/util/List;
+	public final fun getReturns ()Ljava/lang/String;
+	public final fun getSignature ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isConstructor ()Z
+	public final fun isStaticInitializer ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/CallRef$Companion {
+	public final fun parse (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/CallRef;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/CandidateDiff {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/CandidateDiff$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/resolve/CandidateDiff;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/CandidateDiff;Ljava/lang/String;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/CandidateDiff;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCandidate ()Ljava/lang/String;
+	public final fun getDistinguishingFeatures ()Ljava/util/List;
+	public final fun getFailedPredicates ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/resolve/CandidateDiff$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/CandidateDiff$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/resolve/CandidateDiff;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/resolve/CandidateDiff;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/CandidateDiff$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/resolve/ClassView {
+	public fun getAnnotations ()Ljava/util/List;
+	public abstract fun getFields ()Ljava/util/List;
+	public abstract fun getFlags ()I
+	public abstract fun getInterfaces ()Ljava/util/List;
+	public abstract fun getMethods ()Ljava/util/List;
+	public abstract fun getName ()Ljava/lang/String;
+	public fun getSourceFile ()Ljava/lang/String;
+	public abstract fun getSuperName ()Ljava/lang/String;
+	public fun isAbstract ()Z
+	public fun isInterface ()Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/ClassView$DefaultImpls {
+	public static fun getAnnotations (Lio/github/wzgrx/dexadapt/resolve/ClassView;)Ljava/util/List;
+	public static fun getSourceFile (Lio/github/wzgrx/dexadapt/resolve/ClassView;)Ljava/lang/String;
+	public static fun isAbstract (Lio/github/wzgrx/dexadapt/resolve/ClassView;)Z
+	public static fun isInterface (Lio/github/wzgrx/dexadapt/resolve/ClassView;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/Confidence : java/lang/Enum {
+	public static final field ALIAS Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public static final field ANCHORED Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/Confidence$Companion;
+	public static final field PINNED Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public static final field RELATIONAL Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public static final field STRUCTURAL_ONLY Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public static final field UNRESOLVED Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/resolve/Confidence;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/Confidence$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/DexDigest {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/DexDigest;
+	public final fun combine (Ljava/util/List;)Ljava/lang/String;
+	public final fun hasCode (Ljava/io/File;)Z
+	public final fun of (Ljava/io/File;)Ljava/lang/String;
+	public final fun of (Ljava/io/File;Lio/github/wzgrx/dexadapt/ScanTiming;)Ljava/lang/String;
+	public final fun of (Ljava/util/List;)Ljava/lang/String;
+	public final fun of (Ljava/util/List;Lio/github/wzgrx/dexadapt/ScanTiming;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/FieldRef {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/FieldRef$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/FieldRef;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/FieldRef;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/FieldRef;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getKey ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getOwner ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/FieldRef$Companion {
+	public final fun parse (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/FieldRef;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/resolve/FieldView {
+	public fun getAnnotations ()Ljava/util/List;
+	public fun getConstantValue ()Ljava/lang/String;
+	public abstract fun getFlags ()I
+	public abstract fun getName ()Ljava/lang/String;
+	public abstract fun getOwner ()Ljava/lang/String;
+	public abstract fun getType ()Ljava/lang/String;
+	public fun isStatic ()Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/FieldView$DefaultImpls {
+	public static fun getAnnotations (Lio/github/wzgrx/dexadapt/resolve/FieldView;)Ljava/util/List;
+	public static fun getConstantValue (Lio/github/wzgrx/dexadapt/resolve/FieldView;)Ljava/lang/String;
+	public static fun isStatic (Lio/github/wzgrx/dexadapt/resolve/FieldView;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/FunnelStage {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/FunnelStage$Companion;
+	public fun <init> (Ljava/lang/String;II)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun copy (Ljava/lang/String;II)Lio/github/wzgrx/dexadapt/resolve/FunnelStage;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/FunnelStage;Ljava/lang/String;IIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/FunnelStage;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDropped ()I
+	public final fun getPredicate ()Ljava/lang/String;
+	public final fun getRemaining ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/resolve/FunnelStage$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/FunnelStage$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/resolve/FunnelStage;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/resolve/FunnelStage;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/FunnelStage$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MarginReport {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/MarginReport$Companion;
+	public static final field RESOURCE Ljava/lang/String;
+	public fun <init> (Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/Map;
+	public final fun component3 ()Ljava/util/Map;
+	public final fun copy (Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/resolve/MarginReport;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/MarginReport;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/MarginReport;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun forBuild (Lio/github/wzgrx/dexadapt/matrix/Build;)Ljava/util/Map;
+	public final fun getBuildMeta ()Ljava/util/Map;
+	public final fun getBuilds ()Ljava/util/Map;
+	public final fun getCatalog ()Ljava/lang/String;
+	public final fun getSinglePoint ()Ljava/util/Set;
+	public fun hashCode ()I
+	public final fun toJson ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/resolve/MarginReport$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/MarginReport$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/resolve/MarginReport;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/resolve/MarginReport;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChannel ()Ljava/lang/String;
+	public final fun getCodeIdentity ()Ljava/lang/String;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getPackageName ()Ljava/lang/String;
+	public final fun getVersionCode ()J
+	public final fun getVersionName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MarginReport$BuildSummary$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MarginReport$Companion {
+	public final fun fromJson (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/MarginReport;
+	public final fun of (Ljava/lang/String;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/resolve/MarginReport;
+	public final fun ofBuilds (Ljava/lang/String;Ljava/util/Map;)Lio/github/wzgrx/dexadapt/resolve/MarginReport;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MethodInstruction {
+	public fun <init> (ILjava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/FieldAccess;)V
+	public synthetic fun <init> (ILjava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/FieldAccess;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/Long;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Lio/github/wzgrx/dexadapt/FieldAccess;
+	public final fun copy (ILjava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/FieldAccess;)Lio/github/wzgrx/dexadapt/resolve/MethodInstruction;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/MethodInstruction;ILjava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/FieldAccess;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/MethodInstruction;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCall ()Ljava/lang/String;
+	public final fun getField ()Ljava/lang/String;
+	public final fun getFieldAccess ()Lio/github/wzgrx/dexadapt/FieldAccess;
+	public final fun getIndex ()I
+	public final fun getNumber ()Ljava/lang/Long;
+	public final fun getOpcode ()Ljava/lang/String;
+	public final fun getString ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/resolve/MethodView {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/MethodView$Companion;
+	public fun getAnnotations ()Ljava/util/List;
+	public abstract fun getCalls ()Ljava/util/Set;
+	public fun getFieldReads ()Ljava/util/Set;
+	public abstract fun getFieldRefs ()Ljava/util/Set;
+	public fun getFieldWrites ()Ljava/util/Set;
+	public abstract fun getFlags ()I
+	public fun getInstructions ()Ljava/util/List;
+	public abstract fun getName ()Ljava/lang/String;
+	public fun getNumbers ()Ljava/util/Set;
+	public fun getOpcodes ()Ljava/util/List;
+	public abstract fun getOwner ()Ljava/lang/String;
+	public abstract fun getParams ()Ljava/util/List;
+	public abstract fun getReturns ()Ljava/lang/String;
+	public fun getSignature ()Ljava/lang/String;
+	public abstract fun getStrings ()Ljava/util/Set;
+	public fun isStatic ()Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MethodView$Companion {
+	public final fun signature (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MethodView$DefaultImpls {
+	public static fun getAnnotations (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Ljava/util/List;
+	public static fun getFieldReads (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Ljava/util/Set;
+	public static fun getFieldWrites (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Ljava/util/Set;
+	public static fun getInstructions (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Ljava/util/List;
+	public static fun getNumbers (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Ljava/util/Set;
+	public static fun getOpcodes (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Ljava/util/List;
+	public static fun getSignature (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Ljava/lang/String;
+	public static fun isStatic (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/MultiSource : io/github/wzgrx/dexadapt/resolve/SymbolSource {
+	public fun <init> (Ljava/util/List;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/util/List;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun callerSignaturesOf (Ljava/lang/String;I)Ljava/util/List;
+	public fun candidateClasses (Lio/github/wzgrx/dexadapt/ClassQuery;Lkotlin/jvm/functions/Function1;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public fun classByName (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/ClassView;
+	public fun classesInExactPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesInPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesUsingString (Ljava/lang/String;)Ljava/util/List;
+	public fun findFieldInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public fun findMethodInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public fun getDexSha256 ()Ljava/lang/String;
+	public fun hasAncestor (Ljava/lang/String;Ljava/lang/String;I)Z
+	public fun hierarchy (Ljava/lang/String;I)Ljava/util/List;
+	public fun methodsUsingString (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringContains (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringPrefix (Ljava/lang/String;)Ljava/util/List;
+	public fun prefetch (Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;)Z
+	public fun prefetchStrings (Ljava/util/Collection;)V
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/CallRef;I)Lio/github/wzgrx/dexadapt/resolve/MethodView;
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/FieldRef;I)Lio/github/wzgrx/dexadapt/resolve/FieldView;
+	public fun resourceId (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Integer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/PrefetchPlan {
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)V
+	public synthetic fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/Set;
+	public final fun component2 ()Ljava/util/Set;
+	public final fun component3 ()Ljava/util/Set;
+	public final fun component4 ()Ljava/util/Set;
+	public final fun copy (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getClassExactStrings ()Ljava/util/Set;
+	public final fun getContainsStrings ()Ljava/util/Set;
+	public final fun getExactStrings ()Ljava/util/Set;
+	public final fun getPrefixStrings ()Ljava/util/Set;
+	public fun hashCode ()I
+	public final fun isEmpty ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/QueryHelpers {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/QueryHelpers;
+	public final fun isConcreteCtor (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Z
+	public final fun isConcreteInstance (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Z
+	public final fun isConcreteStatic (Lio/github/wzgrx/dexadapt/resolve/MethodView;)Z
+	public final fun preferRealMethods (Ljava/util/List;Ljava/lang/Boolean;)Ljava/util/List;
+	public static synthetic fun preferRealMethods$default (Lio/github/wzgrx/dexadapt/resolve/QueryHelpers;Ljava/util/List;Ljava/lang/Boolean;ILjava/lang/Object;)Ljava/util/List;
+	public final fun uniqueBest (Ljava/util/Collection;DLkotlin/jvm/functions/Function1;)Ljava/lang/Object;
+	public static synthetic fun uniqueBest$default (Lio/github/wzgrx/dexadapt/resolve/QueryHelpers;Ljava/util/Collection;DLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun uniqueOrNull (Ljava/util/List;Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;
+	public static synthetic fun uniqueOrNull$default (Lio/github/wzgrx/dexadapt/resolve/QueryHelpers;Ljava/util/List;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/R8MergeDetector {
+	public static final field CLASS_ID_FIELD Ljava/lang/String;
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/R8MergeDetector;
+	public final fun hasClassIdField (Lio/github/wzgrx/dexadapt/resolve/ClassView;)Z
+	public final fun isHorizontallyMerged (Lio/github/wzgrx/dexadapt/resolve/ClassView;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/ResolutionFunnel {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/resolve/Confidence;Ljava/util/List;Ljava/util/List;Ljava/util/List;JLjava/lang/String;Ljava/lang/Double;ZZ)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/resolve/Confidence;Ljava/util/List;Ljava/util/List;Ljava/util/List;JLjava/lang/String;Ljava/lang/Double;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun compactSummary ()Ljava/lang/String;
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Z
+	public final fun component11 ()Z
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Ljava/util/List;
+	public final fun component7 ()J
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()Ljava/lang/Double;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/resolve/Confidence;Ljava/util/List;Ljava/util/List;Ljava/util/List;JLjava/lang/String;Ljava/lang/Double;ZZ)Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/resolve/Confidence;Ljava/util/List;Ljava/util/List;Ljava/util/List;JLjava/lang/String;Ljava/lang/Double;ZZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAmbiguityDiffs ()Ljava/util/List;
+	public final fun getBottleneckStage ()Ljava/lang/String;
+	public final fun getConfidence ()Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public final fun getElapsedMicros ()J
+	public final fun getNearMisses ()Ljava/util/List;
+	public final fun getR8Merged ()Z
+	public final fun getR8MergedHint ()Z
+	public final fun getScore ()Ljava/lang/Double;
+	public final fun getStages ()Ljava/util/List;
+	public final fun getStatus ()Ljava/lang/String;
+	public final fun getSummary ()Ljava/lang/String;
+	public final fun getSymbolId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/resolve/ResolutionFunnel$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/ResolutionFunnel$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolGraph {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/resolve/SymbolGraph;
+	public final fun dependencies (Lio/github/wzgrx/dexadapt/MultiSymbol;)Ljava/util/List;
+	public final fun dependencies (Lio/github/wzgrx/dexadapt/Symbol;)Ljava/util/List;
+	public final fun dependentsMap (Ljava/util/List;)Ljava/util/Map;
+	public final fun nullReference (Lio/github/wzgrx/dexadapt/MultiSymbol;)Ljava/lang/String;
+	public final fun nullReference (Lio/github/wzgrx/dexadapt/Symbol;)Ljava/lang/String;
+	public final fun problems (Ljava/util/List;Ljava/util/List;)Ljava/util/List;
+	public static synthetic fun problems$default (Lio/github/wzgrx/dexadapt/resolve/SymbolGraph;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Ljava/util/List;
+	public final fun topologicalLevels (Ljava/util/List;)Ljava/util/List;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolMargin {
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/SymbolMargin$Companion;
+	public static final field UNBOUNDED I
+	public static final field UNKNOWN I
+	public fun <init> (Ljava/lang/String;Ljava/util/List;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/util/List;)Lio/github/wzgrx/dexadapt/resolve/SymbolMargin;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolMargin;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/SymbolMargin;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCritical ()Ljava/util/List;
+	public final fun getDrops ()Ljava/util/List;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getShapeOnly ()Z
+	public final fun getSinglePoint ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolMargin$Companion {
+	public final fun isAnchor (Ljava/lang/String;)Z
+	public final fun marginVariants (Lio/github/wzgrx/dexadapt/Symbol;)Ljava/util/List;
+	public final fun variants (Lio/github/wzgrx/dexadapt/Symbol;)Ljava/util/List;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolMargin$Drop {
+	public fun <init> (Ljava/lang/String;I)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun copy (Ljava/lang/String;I)Lio/github/wzgrx/dexadapt/resolve/SymbolMargin$Drop;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolMargin$Drop;Ljava/lang/String;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/SymbolMargin$Drop;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getConstraint ()Ljava/lang/String;
+	public final fun getCount ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolResolver {
+	public static final field ABSENT Ljava/lang/String;
+	public static final field Companion Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion;
+	public fun <init> (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;JLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;JLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun confidenceOf (Lio/github/wzgrx/dexadapt/Symbol;)Lio/github/wzgrx/dexadapt/resolve/Confidence;
+	public final fun confidenceScore (Lio/github/wzgrx/dexadapt/Symbol;)D
+	public final fun diagnose (Lio/github/wzgrx/dexadapt/Symbol;)Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;
+	public final fun diagnosticsSnapshot ()Ljava/util/Map;
+	public final fun guess (Lio/github/wzgrx/dexadapt/Symbol;Ljava/util/List;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Guess;
+	public static synthetic fun guess$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Lio/github/wzgrx/dexadapt/Symbol;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Guess;
+	public final fun lastDiagnostic (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;
+	public final fun margin (Lio/github/wzgrx/dexadapt/Symbol;)Lio/github/wzgrx/dexadapt/resolve/SymbolMargin;
+	public final fun resolve-IoAF18A (Lio/github/wzgrx/dexadapt/Symbol;)Ljava/lang/Object;
+	public final fun resolveMulti-IoAF18A (Lio/github/wzgrx/dexadapt/MultiSymbol;)Ljava/lang/Object;
+	public final fun table (Lio/github/wzgrx/dexadapt/Catalog;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun table (Ljava/util/List;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun table$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Lio/github/wzgrx/dexadapt/Catalog;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun table$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun tableInStages (Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun tableInStages$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun tableWithVerifiedEntries (Ljava/util/List;Ljava/util/Map;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun tableWithVerifiedEntries$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Ljava/util/Map;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun withConfidenceScores (Z)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withCoupledGroups (Ljava/util/List;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withEngineEpoch (Z)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withGuesses (Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/util/List;Lkotlin/jvm/functions/Function1;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun withGuesses$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/util/List;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun withInlineCallers (Z)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withJointGroups (Ljava/util/List;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withMultiSymbols (Ljava/util/List;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withParallelism (I)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withStrictCollisions (Z)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withTiming (Lio/github/wzgrx/dexadapt/ScanTiming;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion {
+	public final fun isAbsentInBuild (Lio/github/wzgrx/dexadapt/MultiSymbol;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)Z
+	public final fun isAbsentInBuild (Lio/github/wzgrx/dexadapt/Symbol;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)Z
+	public static synthetic fun isAbsentInBuild$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion;Lio/github/wzgrx/dexadapt/MultiSymbol;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)Z
+	public static synthetic fun isAbsentInBuild$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion;Lio/github/wzgrx/dexadapt/Symbol;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolResolver$Guess {
+	public fun <init> (Lio/github/wzgrx/dexadapt/Resolved;Ljava/lang/String;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/Resolved;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Lio/github/wzgrx/dexadapt/Resolved;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Guess;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Guess;Lio/github/wzgrx/dexadapt/Resolved;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Guess;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHow ()Ljava/lang/String;
+	public final fun getResolved ()Lio/github/wzgrx/dexadapt/Resolved;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolResolver$Unresolved : java/lang/Exception {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getDependencyId ()Ljava/lang/String;
+	public final fun getFunnel ()Lio/github/wzgrx/dexadapt/resolve/ResolutionFunnel;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolResolverKt {
+	public static final fun forBuild (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;JLjava/lang/String;Ljava/lang/String;ZLkotlin/jvm/functions/Function1;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public static final fun forBuild (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;JLjava/lang/String;Lkotlin/jvm/functions/Function1;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public static synthetic fun forBuild$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;JLjava/lang/String;Ljava/lang/String;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public static synthetic fun forBuild$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver$Companion;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;JLjava/lang/String;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public static final fun margins (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;)Ljava/util/List;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/resolve/SymbolSource {
+	public fun callerSignaturesOf (Ljava/lang/String;I)Ljava/util/List;
+	public static synthetic fun callerSignaturesOf$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;IILjava/lang/Object;)Ljava/util/List;
+	public abstract fun candidateClasses (Lio/github/wzgrx/dexadapt/ClassQuery;Lkotlin/jvm/functions/Function1;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public fun candidateMethodsInPackage (Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public abstract fun classByName (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/resolve/ClassView;
+	public abstract fun classesInExactPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public abstract fun classesInPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
+	public fun classesUsingString (Ljava/lang/String;)Ljava/util/List;
+	public fun findFieldInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public static synthetic fun findFieldInHierarchy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;ILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/util/List;
+	public fun findMethodInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public static synthetic fun findMethodInHierarchy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;ILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/util/List;
+	public abstract fun getDexSha256 ()Ljava/lang/String;
+	public fun hasAncestor (Ljava/lang/String;Ljava/lang/String;I)Z
+	public static synthetic fun hasAncestor$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;Ljava/lang/String;IILjava/lang/Object;)Z
+	public fun hierarchy (Ljava/lang/String;I)Ljava/util/List;
+	public static synthetic fun hierarchy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;IILjava/lang/Object;)Ljava/util/List;
+	public abstract fun methodsUsingString (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringContains (Ljava/lang/String;)Ljava/util/List;
+	public fun methodsUsingStringPrefix (Ljava/lang/String;)Ljava/util/List;
+	public fun prefetch (Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;)Z
+	public fun prefetchStrings (Ljava/util/Collection;)V
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/CallRef;I)Lio/github/wzgrx/dexadapt/resolve/MethodView;
+	public fun resolve (Lio/github/wzgrx/dexadapt/resolve/FieldRef;I)Lio/github/wzgrx/dexadapt/resolve/FieldView;
+	public static synthetic fun resolve$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/resolve/CallRef;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/MethodView;
+	public static synthetic fun resolve$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/resolve/FieldRef;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/FieldView;
+	public fun resourceId (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Integer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolSource$DefaultImpls {
+	public static fun callerSignaturesOf (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;I)Ljava/util/List;
+	public static synthetic fun callerSignaturesOf$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;IILjava/lang/Object;)Ljava/util/List;
+	public static fun candidateMethodsInPackage (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public static fun candidateMethodsInPackage (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;Lio/github/wzgrx/dexadapt/MethodQuery;Lkotlin/jvm/functions/Function1;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lkotlin/sequences/Sequence;
+	public static fun classesUsingString (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;)Ljava/util/List;
+	public static fun findFieldInHierarchy (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public static synthetic fun findFieldInHierarchy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;ILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/util/List;
+	public static fun findMethodInHierarchy (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public static synthetic fun findMethodInHierarchy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;ILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/util/List;
+	public static fun hasAncestor (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;Ljava/lang/String;I)Z
+	public static synthetic fun hasAncestor$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;Ljava/lang/String;IILjava/lang/Object;)Z
+	public static fun hierarchy (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;I)Ljava/util/List;
+	public static synthetic fun hierarchy$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;IILjava/lang/Object;)Ljava/util/List;
+	public static fun methodsUsingStringContains (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;)Ljava/util/List;
+	public static fun methodsUsingStringPrefix (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;)Ljava/util/List;
+	public static fun prefetch (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/resolve/PrefetchPlan;)Z
+	public static fun prefetchStrings (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/util/Collection;)V
+	public static fun resolve (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/resolve/CallRef;I)Lio/github/wzgrx/dexadapt/resolve/MethodView;
+	public static fun resolve (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/resolve/FieldRef;I)Lio/github/wzgrx/dexadapt/resolve/FieldView;
+	public static synthetic fun resolve$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/resolve/CallRef;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/MethodView;
+	public static synthetic fun resolve$default (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/resolve/FieldRef;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/resolve/FieldView;
+	public static fun resourceId (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Integer;
+}
+
+public final class io/github/wzgrx/dexadapt/resolve/SymbolSourceKt {
+	public static final fun packageOf (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/Fingerprints {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/spec/Fingerprints;
+	public final fun descriptor (Lio/github/wzgrx/dexadapt/TypeRef;)Ljava/lang/String;
+	public final fun import (Ljava/lang/String;Lio/github/wzgrx/dexadapt/spec/Fingerprints$Format;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/spec/Fingerprints$Imported;
+	public final fun jvm (Ljava/lang/String;)Ljava/lang/String;
+	public final fun toRevanced (Ljava/util/List;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/Fingerprints$Format : java/lang/Enum {
+	public static final field MORPHE Lio/github/wzgrx/dexadapt/spec/Fingerprints$Format;
+	public static final field QAUXILIARY Lio/github/wzgrx/dexadapt/spec/Fingerprints$Format;
+	public static final field REVANCED Lio/github/wzgrx/dexadapt/spec/Fingerprints$Format;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/spec/Fingerprints$Format;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/spec/Fingerprints$Format;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/Fingerprints$Imported {
+	public fun <init> (Ljava/util/List;Ljava/util/List;)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun component2 ()Ljava/util/List;
+	public final fun copy (Ljava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/spec/Fingerprints$Imported;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/spec/Fingerprints$Imported;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/spec/Fingerprints$Imported;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getNotes ()Ljava/util/List;
+	public final fun getSymbols ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/Spec {
+	public static final field Companion Lio/github/wzgrx/dexadapt/spec/Spec$Companion;
+	public static final field VERSION I
+	public fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lio/github/wzgrx/dexadapt/Catalog;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/spec/Spec;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/spec/Spec;Ljava/lang/String;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/spec/Spec;
+	public final fun encode ()Lkotlinx/serialization/json/JsonObject;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAllApps ()Ljava/util/List;
+	public final fun getApp ()Ljava/lang/String;
+	public final fun getApps ()Ljava/util/List;
+	public final fun getCatalog ()Lio/github/wzgrx/dexadapt/Catalog;
+	public final fun getNativeSymbols ()Ljava/util/List;
+	public fun hashCode ()I
+	public final fun toJson ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+	public final fun toYaml ()Ljava/lang/String;
+	public final fun withSymbols (Ljava/util/Collection;)Lio/github/wzgrx/dexadapt/spec/Spec;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/Spec$Companion {
+	public final fun decode (Lkotlinx/serialization/json/JsonObject;)Lio/github/wzgrx/dexadapt/spec/Spec;
+	public final fun fromJson (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/spec/Spec;
+	public final fun fromYaml (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/spec/Spec;
+	public final fun read (Ljava/io/File;)Lio/github/wzgrx/dexadapt/spec/Spec;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/SpecLint {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/spec/SpecLint;
+	public final fun check (Lio/github/wzgrx/dexadapt/Catalog;)Ljava/util/List;
+	public final fun check (Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;Z)Ljava/util/List;
+	public static synthetic fun check$default (Lio/github/wzgrx/dexadapt/spec/SpecLint;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;ZILjava/lang/Object;)Ljava/util/List;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/SpecLint$Issue {
+	public fun <init> (Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/spec/SpecLint$Issue;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/spec/SpecLint$Issue;Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/spec/SpecLint$Issue;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getId ()Ljava/lang/String;
+	public final fun getLevel ()Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/spec/SpecLint$Level : java/lang/Enum {
+	public static final field ERROR Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;
+	public static final field HINT Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;
+	public static final field WARNING Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getLabel ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/spec/SpecLint$Level;
+}
+

@@ -2,6 +2,7 @@ package io.github.wzgrx.dexadapt.hooks
 
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * R8 混淆免疫的零分配固定深度活跃 Hook 调用栈（Seqlock 无锁读 + `definingClassLoader` 归因）：
@@ -23,8 +24,12 @@ class ActiveHookStack {
         val threadRef: WeakReference<Thread> = WeakReference(thread)
         @Volatile
         var detached: Boolean = false
-        @Volatile
-        var seq: Long = 0L
+        /**
+         * 全屏障 Seqlock 序号（偶=稳定，奇=写入中）：
+         * - 写端前后使用 `incrementAndGet()` 全内存屏障 RMW，禁止 ARM64 下普通数组写越过奇数写重排；
+         * - 读端起始 `get()`（acquire）、结束 `addAndGet(0L)`（全屏障 RMW），杜绝普通数组读下沉越过末尾校验产生读撕裂。
+         */
+        val seq: AtomicLong = AtomicLong(0L)
         var depth: Int = 0
         val features = arrayOfNulls<String>(MAX_DEPTH)
         val symbols = arrayOfNulls<String>(MAX_DEPTH)
@@ -68,12 +73,12 @@ class ActiveHookStack {
         val slot = currentSlot()
         val d = slot.depth
         if (d >= MAX_DEPTH) return -1
-        slot.seq = slot.seq + 1L // 奇数：写开始
+        val _ = slot.seq.incrementAndGet() // 奇数：全屏障写开始
         slot.features[d] = featureId
         slot.symbols[d] = symbolId
         slot.enteredAt[d] = nowMs
         slot.depth = d + 1
-        slot.seq = slot.seq + 1L // 偶数：写完成
+        val _ = slot.seq.incrementAndGet() // 偶数：全屏障写完成
         return d
     }
 
@@ -84,14 +89,14 @@ class ActiveHookStack {
         val currentDepth = slot.depth
         if (currentDepth <= 0) return
         val targetDepth = token.coerceAtMost(currentDepth - 1)
-        slot.seq = slot.seq + 1L
+        val _ = slot.seq.incrementAndGet() // 奇数：全屏障写开始
         for (i in currentDepth - 1 downTo targetDepth) {
             slot.features[i] = null
             slot.symbols[i] = null
             slot.enteredAt[i] = 0L
         }
         slot.depth = targetDepth
-        slot.seq = slot.seq + 1L
+        val _ = slot.seq.incrementAndGet() // 偶数：全屏障写完成
     }
 
     /** 在当前线程上以活跃 Hook 帧包裹执行 [block]。 */
@@ -108,11 +113,11 @@ class ActiveHookStack {
     fun snapshot(threadId: Long): List<Frame> {
         val slot = slotsByThreadId[threadId] ?: return emptyList()
         for (attempt in 0 until SEQLOCK_MAX_RETRIES) {
-            val s1 = slot.seq
+            val s1 = slot.seq.get()
             if ((s1 and 1L) != 0L) continue
             val d = slot.depth.coerceIn(0, MAX_DEPTH)
             if (d == 0) {
-                if (slot.seq == s1) return emptyList()
+                if (slot.seq.addAndGet(0L) == s1) return emptyList()
                 continue
             }
             val copy = ArrayList<Frame>(d)
@@ -122,7 +127,8 @@ class ActiveHookStack {
                 val ts = slot.enteredAt[i]
                 copy.add(Frame(f, sym, ts))
             }
-            val s2 = slot.seq
+            // 使用全屏障原子读（addAndGet(0L)）防止 ARM64 下前置普通数组读下沉越过末尾校验
+            val s2 = slot.seq.addAndGet(0L)
             if (s1 == s2) return copy
         }
         return emptyList()

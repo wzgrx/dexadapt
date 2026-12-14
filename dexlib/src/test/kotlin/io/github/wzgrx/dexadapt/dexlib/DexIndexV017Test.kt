@@ -200,9 +200,9 @@ class DexIndexV017Test {
         assertTrue(table.missing.toString(), table.missing.isEmpty())
         assertEquals("invokeSuspend", (table.entries["c.coro"] as Resolved.Method).name)
 
-        // 5. IndexCache v4 序列化往返完整保留字段注解/常量值与方法指令锚点流
+        // 5. IndexCache v5 序列化往返完整保留字段注解/常量值与方法指令锚点流
         val key = IndexCache.keyForDigest(index.dexSha256)
-        assertTrue(key.startsWith("v4-"))
+        assertTrue(key.startsWith("v5-"))
         IndexCache.write(key, index)
         val warm = checkNotNull(IndexCache.read(key, index.dexSha256))
         val warmField = warm.classes.getValue("com.demo.CoroRepo").fields.single()

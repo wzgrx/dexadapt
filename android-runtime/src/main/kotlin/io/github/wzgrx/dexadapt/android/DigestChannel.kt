@@ -191,6 +191,8 @@ object DigestChannel {
         val result = future.get(timeoutMs, TimeUnit.MILLISECONDS)
         status(if (result != null) "success" else "empty_reply")
         result
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: TimeoutException) {
         // 不取消共享 CompletableFuture，避免误伤并发 coalesced 的其他等待线程；后台任务结束后在 finally 自动移出 inFlight。
         status("timeout")
@@ -201,8 +203,12 @@ object DigestChannel {
         null
     } catch (error: ExecutionException) {
         val cause = error.cause ?: error
+        if (cause is CancellationException) throw cause
+        if (cause is VirtualMachineError) throw cause
         status("failed_" + cause.javaClass.simpleName + "_" + cause.message.orEmpty().take(180))
         null
+    } catch (e: VirtualMachineError) {
+        throw e
     } catch (error: Exception) {
         val cause = error.cause ?: error
         status("failed_" + cause.javaClass.simpleName + "_" + cause.message.orEmpty().take(180))

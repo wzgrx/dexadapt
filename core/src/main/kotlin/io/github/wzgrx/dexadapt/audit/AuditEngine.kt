@@ -2,6 +2,7 @@ package io.github.wzgrx.dexadapt.audit
 
 import io.github.wzgrx.dexadapt.Catalog
 import io.github.wzgrx.dexadapt.Collision
+import io.github.wzgrx.dexadapt.NativeVerificationResult
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.resolve.Confidence
 import io.github.wzgrx.dexadapt.resolve.ResolutionFunnel
@@ -34,6 +35,8 @@ data class AuditPolicy(
     val allowCollisions: Boolean = false,
     /** 必须 100% 命中的关键域符号 ID 前缀（如 `antiDetect.`、`core.`）。 */
     val criticalPrefixes: List<String> = emptyList(),
+    /** 是否要求声明的 `nativeSymbols` 100% 校验通过（默认 true；失败时裁决为 `HOLD_UPGRADE`）。 */
+    val requireNativeOk: Boolean = true,
 )
 
 /** 单个构建/APK 的离线审计结果（含四态守恒统计、碰撞明细与缺失漏斗）。 */
@@ -69,6 +72,14 @@ data class BuildAuditReport(
     val splitSignatureErrors: List<String> = emptyList(),
     val flutterSnapshotHash: String? = null,
     val elapsedMs: Long = 0,
+    /** 参与核验的原生与 Flutter 符号总数（为 0 时未配置原生符号校验）。 */
+    val nativeTotal: Int = 0,
+    /** 通过校验的原生符号数。 */
+    val nativeResolved: Int = 0,
+    /** 校验失败的原生符号 ID → 失败原因。 */
+    val nativeMissing: Map<String, String> = emptyMap(),
+    /** 校验通过的原生符号锚定偏移映射：符号 ID → (模式名 → 十六进制虚拟地址)。 */
+    val nativeOffsets: Map<String, Map<String, String>> = emptyMap(),
 ) {
     val applicable: Int get() = (total - absent).coerceAtLeast(0)
     val passed: Boolean get() = verdict == AuditVerdict.SAFE_UPGRADE
@@ -108,6 +119,7 @@ object AuditEngine {
         splitSignatureErrors: List<String> = emptyList(),
         flutterSnapshotHash: String? = null,
         elapsedMs: Long = 0,
+        nativeResult: NativeVerificationResult? = null,
     ): BuildAuditReport {
         val publicSymbols = catalog.publicSymbols
         val total = publicSymbols.size + catalog.multiSymbols.size
@@ -170,12 +182,36 @@ object AuditEngine {
             (singleMisses + multiMisses).sorted()
         }
 
+        val nativeTotal = nativeResult?.let { it.resolved.size + it.missing.size } ?: 0
+        val nativeResolved = nativeResult?.resolved?.size ?: 0
+        val nativeMissing = nativeResult?.missing?.toSortedMap() ?: emptyMap()
+        val nativeOffsets = if (nativeResult == null || nativeResult.resolved.isEmpty()) {
+            emptyMap()
+        } else {
+            val out = sortedMapOf<String, Map<String, String>>()
+            for ((id, res) in nativeResult.resolved.entries.sortedBy { it.key }) {
+                if (res.resolvedOffsets.isNotEmpty()) {
+                    val hexMap = sortedMapOf<String, String>()
+                    for ((k, v) in res.resolvedOffsets) {
+                        hexMap[k] = "0x${java.lang.Long.toHexString(v)}"
+                    }
+                    out[id] = hexMap
+                }
+            }
+            out
+        }
+        val effectiveFlutterHash = flutterSnapshotHash
+            ?: nativeResult?.resolved?.values?.firstNotNullOfOrNull { it.flutterSnapshotHash }
+
         val reasons = ArrayList<String>()
         if (!conserved) reasons += "四态不守恒($resolvedCount+$missingCount+$ambiguousCount+$collidedCount+$absentCount!=$total)"
         if (!splitSignaturesConsistent) reasons += "拆分包签名不一致(${splitSignatureErrors.size})"
         if (criticalMisses.isNotEmpty()) reasons += "关键域缺失 ${criticalMisses.size} 个(${criticalMisses.take(5).joinToString()})"
         if (!policy.allowCollisions && (collisions.isNotEmpty() || collidedCount > 0)) reasons += "未声明碰撞 ${collisions.size} 组（受阻符号 $collidedCount 个）"
         if (ambiguousCount > policy.maxAmbiguous) reasons += "歧义符号 $ambiguousCount > ${policy.maxAmbiguous}"
+        if (policy.requireNativeOk && nativeResult != null && !nativeResult.ok) {
+            reasons += "原生符号校验失败 ${nativeResult.missing.size} 项(${nativeResult.missing.keys.sorted().take(5).joinToString()})"
+        }
 
         val verdict = when {
             reasons.isNotEmpty() || coverage < policy.holdBelowCoveragePct -> AuditVerdict.HOLD_UPGRADE
@@ -214,8 +250,12 @@ object AuditEngine {
             missingFunnels = funnels,
             splitSignaturesConsistent = splitSignaturesConsistent,
             splitSignatureErrors = splitSignatureErrors,
-            flutterSnapshotHash = flutterSnapshotHash,
+            flutterSnapshotHash = effectiveFlutterHash,
             elapsedMs = elapsedMs,
+            nativeTotal = nativeTotal,
+            nativeResolved = nativeResolved,
+            nativeMissing = nativeMissing,
+            nativeOffsets = nativeOffsets,
         )
     }
 
@@ -303,6 +343,24 @@ object AuditEngine {
             appendLine()
             for (b in withFlutter) {
                 appendLine("- `${b.buildId}`: `${b.flutterSnapshotHash}`")
+            }
+            appendLine()
+        }
+
+        val withNative = report.builds.filter { it.nativeTotal > 0 }
+        if (withNative.isNotEmpty()) {
+            appendLine("## 原生与 Flutter 符号校验")
+            appendLine()
+            appendLine("| 构建 | 命中/总数 | 失败项 | 锚定偏移 |")
+            appendLine("|---|---:|---|---|")
+            for (b in withNative) {
+                val missText = if (b.nativeMissing.isEmpty()) "0" else cell(b.nativeMissing.entries.joinToString("; ") { "${it.key}: ${it.value}" })
+                val offText = if (b.nativeOffsets.isEmpty()) "-" else cell(
+                    b.nativeOffsets.entries.joinToString("; ") { (id, m) ->
+                        "$id{" + m.entries.joinToString(", ") { "${it.key}=${it.value}" } + "}"
+                    },
+                )
+                appendLine("| `${cell(b.buildId)}` | ${b.nativeResolved}/${b.nativeTotal} | $missText | $offText |")
             }
             appendLine()
         }

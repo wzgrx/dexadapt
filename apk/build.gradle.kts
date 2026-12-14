@@ -4,7 +4,7 @@ plugins {
 }
 
 dependencies {
-    api(project(":core"))
+    api(project(":apk-lite"))
     implementation(libs.apksig)
     testImplementation(libs.junit)
 }

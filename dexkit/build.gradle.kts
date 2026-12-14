@@ -14,6 +14,7 @@ val dexkitJar = files(layout.buildDirectory.file("dexkit/classes.jar")).builtBy(
 dependencies {
     dexkitAar("org.luckypray:dexkit:${libs.versions.dexkit.get()}@aar")
     api(project(":core"))
+    api(project(":runtime"))
     compileOnly(dexkitJar)
     testImplementation(dexkitJar)
     testImplementation(libs.dexkit.flatbuffers)

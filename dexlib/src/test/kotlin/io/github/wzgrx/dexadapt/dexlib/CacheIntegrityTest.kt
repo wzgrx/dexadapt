@@ -20,7 +20,11 @@ class CacheIntegrityTest {
         assertEquals(12,dir.listFiles()!!.count { it.extension=="dxi" })
         System.setProperty(keys[1],"3");IndexCache.write("new",DexIndex.assemble(emptyList(),"new"))
         assertEquals(3,dir.listFiles()!!.count { it.extension=="dxi" });assertFalse(File(dir,"key0.dxi").exists());assertTrue(File(dir,"new.dxi").exists())
-        System.setProperty(keys[2],"1");IndexCache.write("too-big",DexIndex.assemble(emptyList(),"new"));assertEquals(0,dir.listFiles()!!.count { it.extension=="dxi" })
+        System.setProperty(keys[2],"1");IndexCache.write("too-big",DexIndex.assemble(emptyList(),"new"))
+        // P1-12：单条超预算记录放弃发布，已有 3 条有效缓存保持完好且不残留临时文件
+        assertEquals(3,dir.listFiles()!!.count { it.extension=="dxi" })
+        assertFalse(File(dir,"too-big.dxi").exists())
+        assertEquals(0,dir.listFiles()!!.count { it.name.endsWith(".tmp") })
     }
     @Test fun `corrupt payload and wrong code identity cannot be reused`() {
         IndexCache.write("good",DexIndex.assemble(emptyList(),"expected"));assertNotNull(IndexCache.read("good","expected"));assertNull(IndexCache.read("good","other"))
@@ -43,18 +47,34 @@ class CacheIntegrityTest {
             "负长度" to byteArrayOf(-1, -1, -1, -1, 15),
             "字符串表" to huge,
             "字符串" to byteArrayOf(1) + huge,
-            "操作码表" to byteArrayOf(0) + huge,
-            "类表" to byteArrayOf(0, 0) + huge,
-            // 一个空字符串、空操作码表、一个类。接口列表长度后只剩 5 字节。
-            "接口列表" to byteArrayOf(1, 0, 0, 1, 0, 0) + huge + ByteArray(5),
+            "类表" to byteArrayOf(0) + huge,
+            // 一个空字符串、一个类：接口列表长度后只剩 5 字节
+            "接口列表" to byteArrayOf(1, 0, 1, 0, 0) + huge + ByteArray(5),
         )
         val file = File(dir, "bad.dxi")
         for ((name, body) in cases) {
-            val payload = header + body
-            file.writeBytes(payload + MessageDigest.getInstance("SHA-256").digest(payload))
+            val sec1 = header + body
+            val sec1Sha = MessageDigest.getInstance("SHA-256").digest(sec1)
+            val sec2 = byteArrayOf(0, 0)
+            val sec2Sha = MessageDigest.getInstance("SHA-256").apply {
+                update(sec1Sha)
+                update(sec2)
+            }.digest()
+            file.writeBytes(sec1 + sec1Sha + sec2 + sec2Sha)
             assertNull(name, IndexCache.read("bad"))
             assertFalse(name, file.exists())
         }
+        // Section 1 合法而 Section 2 操作码表声明超大计数时，完整读取同样必须拒绝并清理
+        val validSec1 = header + byteArrayOf(0, 0)
+        val validSec1Sha = MessageDigest.getInstance("SHA-256").digest(validSec1)
+        val badSec2 = byteArrayOf(0) + huge
+        val badSec2Sha = MessageDigest.getInstance("SHA-256").apply {
+            update(validSec1Sha)
+            update(badSec2)
+        }.digest()
+        file.writeBytes(validSec1 + validSec1Sha + badSec2 + badSec2Sha)
+        assertNull("Section2操作码表", IndexCache.read("bad"))
+        assertFalse("Section2操作码表", file.exists())
     }
 
     @Test

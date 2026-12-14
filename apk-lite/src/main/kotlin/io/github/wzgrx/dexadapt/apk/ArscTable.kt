@@ -14,7 +14,8 @@ import java.util.zip.ZipFile
  * - 解析 `RES_TABLE_TYPE`、`RES_STRING_POOL_TYPE`、`RES_TABLE_PACKAGE_TYPE`、
  *   `RES_TABLE_TYPE_SPEC_TYPE` 与 `RES_TABLE_TYPE_TYPE`；
  * - 同时支持 UTF-8 与 UTF-16 字符串池，兼容标准条目、`FLAG_SPARSE`、`FLAG_OFFSET16` 与 Android 14+ `FLAG_COMPACT` 紧凑条目；
- * - 内置字节上限保护（防畸形压缩炸弹），跳过与资源名无关的全局值字符串池，低内存快速提取 `type/name ↔ resId` 映射。
+ * - 正确处理拆分资源包的 `typeIdOffset`（类型名按局部编号索引，最终资源 ID 叠加 `typeIdOffset`）；
+ * - 全部块/池偏移运算使用 64 位 `Long` 防溢出，内置字节上限保护（防畸形压缩炸弹），低内存快速提取 `type/name ↔ resId` 映射。
  */
 class ArscTable private constructor(
     private val byTypeAndName: Map<String, Int>,
@@ -85,11 +86,11 @@ class ArscTable private constructor(
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val rootType = buf.getShort(0).toInt() and 0xffff
             val rootHeaderSize = buf.getShort(2).toInt() and 0xffff
-            val rootSize = buf.getInt(4)
+            val rootSize = buf.getInt(4).toLong() and 0xffffffffL
             require(rootType == RES_TABLE_TYPE) { "不是合法的 resources.arsc（chunk type=0x${rootType.toString(16)}）" }
-            require(rootHeaderSize >= 12 && rootSize >= rootHeaderSize) { "resources.arsc 头部尺寸无效" }
+            require(rootHeaderSize >= 12 && rootSize >= rootHeaderSize.toLong()) { "resources.arsc 头部尺寸无效" }
 
-            val limit = minOf(rootSize.toLong() and 0xffffffffL, bytes.size.toLong()).toInt()
+            val limit = minOf(rootSize, bytes.size.toLong()).toInt()
             val byTypeAndName = LinkedHashMap<String, Int>()
             val byPkgTypeAndName = LinkedHashMap<String, Int>()
             val nameById = LinkedHashMap<Int, String>()
@@ -97,17 +98,18 @@ class ArscTable private constructor(
             val pkgNames = LinkedHashSet<String>()
 
             var pos = rootHeaderSize
-            while (pos + 8 <= limit) {
+            while (pos.toLong() + 8L <= limit.toLong()) {
                 val type = buf.getShort(pos).toInt() and 0xffff
                 val hdrSize = buf.getShort(pos + 2).toInt() and 0xffff
-                val chunkSize = buf.getInt(pos + 4)
-                if (hdrSize < 8 || chunkSize < hdrSize || pos.toLong() + chunkSize.toLong() > limit.toLong()) break
+                val chunkSize = buf.getInt(pos + 4).toLong() and 0xffffffffL
+                if (hdrSize < 8 || chunkSize < hdrSize.toLong() || pos.toLong() + chunkSize > limit.toLong()) break
+                val chunkEnd = (pos.toLong() + chunkSize).toInt()
                 if (type == RES_TABLE_PACKAGE_TYPE) {
                     parsePackage(
                         buf = buf,
                         pkgStart = pos,
                         pkgHeaderSize = hdrSize,
-                        pkgEnd = pos + chunkSize,
+                        pkgEnd = chunkEnd,
                         byTypeAndName = byTypeAndName,
                         byPkgTypeAndName = byPkgTypeAndName,
                         nameById = nameById,
@@ -115,7 +117,7 @@ class ArscTable private constructor(
                         pkgNames = pkgNames,
                     )
                 }
-                pos += chunkSize
+                pos = chunkEnd
             }
             return ArscTable(byTypeAndName, byPkgTypeAndName, nameById, fullNameById, pkgNames)
         }
@@ -143,10 +145,10 @@ class ArscTable private constructor(
             }
         }
 
-        /** 从 [ApkSet] 解析并合并各拆分包的 `resources.arsc`（`base.apk` 优先）；全部不含时返回 null。 */
-        fun fromApkSet(set: ApkSet, maxBytes: Int = DEFAULT_MAX_BYTES): ArscTable? {
+        /** 从一组 APK 文件解析并合并各包的 `resources.arsc`（先出现的优先）；全部不含时返回 null。 */
+        fun fromApks(apks: List<File>, maxBytes: Int = DEFAULT_MAX_BYTES): ArscTable? {
             val tables = ArrayList<ArscTable>()
-            for (apk in set.files) {
+            for (apk in apks) {
                 val table = fromApk(apk, maxBytes)
                 if (table != null) tables += table
             }
@@ -175,6 +177,10 @@ class ArscTable private constructor(
             return ArscTable(byTypeAndName, byPkgTypeAndName, nameById, fullNameById, pkgNames)
         }
 
+        /** 从 [ApkSet] 解析并合并各拆分包的 `resources.arsc`（`base.apk` 优先）；全部不含时返回 null。 */
+        fun fromApkSet(set: ApkSet, maxBytes: Int = DEFAULT_MAX_BYTES): ArscTable? =
+            fromApks(set.files, maxBytes)
+
         private fun readLimited(input: InputStream, maxBytes: Int): ByteArray {
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
@@ -200,48 +206,56 @@ class ArscTable private constructor(
             fullNameById: MutableMap<Int, String>,
             pkgNames: MutableSet<String>,
         ) {
-            if (pkgHeaderSize < 284 || pkgStart + pkgHeaderSize > pkgEnd) return
+            val pkgStartLong = pkgStart.toLong()
+            val pkgEndLong = pkgEnd.toLong()
+            if (pkgStart < 0 || pkgHeaderSize < 284 || pkgStartLong + pkgHeaderSize.toLong() > pkgEndLong) return
             val pkgId = buf.getInt(pkgStart + 8) and 0xff
             val pkgName = readUtf16Fixed(buf, pkgStart + 12, 128)
             if (pkgName.isNotEmpty()) {
                 val _ = pkgNames.add(pkgName)
             }
-            val typeStringsOff = buf.getInt(pkgStart + 268)
-            val keyStringsOff = buf.getInt(pkgStart + 276)
-            val typeIdOffset = if (pkgHeaderSize >= 288) buf.getInt(pkgStart + 284).coerceAtLeast(0) else 0
+            val typeStringsOff = buf.getInt(pkgStart + 268).toLong() and 0xffffffffL
+            val keyStringsOff = buf.getInt(pkgStart + 276).toLong() and 0xffffffffL
+            val typeIdOffset = if (pkgHeaderSize >= 288) buf.getInt(pkgStart + 284).toLong() and 0xffffffffL else 0L
 
-            val typeStrings = if (typeStringsOff >= pkgHeaderSize && pkgStart + typeStringsOff + 28 <= pkgEnd) {
-                parseStringPoolAt(buf, pkgStart + typeStringsOff, pkgEnd)
+            val typeStringsPos = pkgStartLong + typeStringsOff
+            val typeStrings = if (
+                typeStringsOff >= pkgHeaderSize.toLong() &&
+                typeStringsPos >= pkgStartLong &&
+                typeStringsPos + 28L <= pkgEndLong
+            ) {
+                parseStringPoolAt(buf, typeStringsPos.toInt(), pkgEnd)
             } else {
                 emptyList()
             }
-            val keyStrings = if (keyStringsOff >= pkgHeaderSize && pkgStart + keyStringsOff + 28 <= pkgEnd) {
-                parseStringPoolAt(buf, pkgStart + keyStringsOff, pkgEnd)
+
+            val keyStringsPos = pkgStartLong + keyStringsOff
+            val keyStrings = if (
+                keyStringsOff >= pkgHeaderSize.toLong() &&
+                keyStringsPos >= pkgStartLong &&
+                keyStringsPos + 28L <= pkgEndLong
+            ) {
+                parseStringPoolAt(buf, keyStringsPos.toInt(), pkgEnd)
             } else {
                 emptyList()
             }
 
-            // 扫描包内子块：识别 RES_TABLE_TYPE_SPEC_TYPE（校验跳过）与 RES_TABLE_TYPE_TYPE（提取具体条目）
-            var pos = pkgStart + pkgHeaderSize
-            val knownTypes = HashSet<Int>()
-            while (pos + 8 <= pkgEnd) {
+            // 扫描包内子块：跳过 RES_TABLE_TYPE_SPEC_TYPE，解析 RES_TABLE_TYPE_TYPE 提取资源条目
+            var pos = (pkgStartLong + pkgHeaderSize.toLong()).toInt()
+            while (pos.toLong() + 8L <= pkgEndLong) {
                 val chunkType = buf.getShort(pos).toInt() and 0xffff
                 val hdrSize = buf.getShort(pos + 2).toInt() and 0xffff
-                val chunkSize = buf.getInt(pos + 4)
-                if (hdrSize < 8 || chunkSize < hdrSize || pos.toLong() + chunkSize.toLong() > pkgEnd.toLong()) break
+                val chunkSize = buf.getInt(pos + 4).toLong() and 0xffffffffL
+                if (hdrSize < 8 || chunkSize < hdrSize.toLong() || pos.toLong() + chunkSize > pkgEndLong) break
+                val nextPos = (pos.toLong() + chunkSize).toInt()
                 when (chunkType) {
-                    RES_TABLE_TYPE_SPEC_TYPE -> {
-                        if (hdrSize >= 16) {
-                            val typeId = buf.get(pos + 8).toInt() and 0xff
-                            val _ = knownTypes.add(typeId)
-                        }
-                    }
+                    RES_TABLE_TYPE_SPEC_TYPE -> Unit // 配置掩码块不含资源名称，跳过
                     RES_TABLE_TYPE_TYPE -> {
                         parseTypeChunk(
                             buf = buf,
                             chunkStart = pos,
                             hdrSize = hdrSize,
-                            chunkEnd = pos + chunkSize,
+                            chunkEnd = nextPos,
                             pkgId = pkgId,
                             pkgName = pkgName,
                             typeIdOffset = typeIdOffset,
@@ -254,7 +268,7 @@ class ArscTable private constructor(
                         )
                     }
                 }
-                pos += chunkSize
+                pos = nextPos
             }
         }
 
@@ -265,7 +279,7 @@ class ArscTable private constructor(
             chunkEnd: Int,
             pkgId: Int,
             pkgName: String,
-            typeIdOffset: Int,
+            typeIdOffset: Long,
             typeStrings: List<String>,
             keyStrings: List<String>,
             byTypeAndName: MutableMap<String, Int>,
@@ -273,54 +287,58 @@ class ArscTable private constructor(
             nameById: MutableMap<Int, String>,
             fullNameById: MutableMap<Int, String>,
         ) {
-            if (hdrSize < 20 || chunkStart + hdrSize > chunkEnd) return
+            val chunkStartLong = chunkStart.toLong()
+            val chunkEndLong = chunkEnd.toLong()
+            if (chunkStart < 0 || hdrSize < 20 || chunkStartLong + hdrSize.toLong() > chunkEndLong) return
             val typeId = buf.get(chunkStart + 8).toInt() and 0xff
             val flags = buf.get(chunkStart + 9).toInt() and 0xff
-            val entryCount = buf.getInt(chunkStart + 12)
-            val entriesStart = buf.getInt(chunkStart + 16)
-            if (typeId <= 0 || entryCount <= 0 || entriesStart < hdrSize) return
+            val entryCount = buf.getInt(chunkStart + 12).toLong() and 0xffffffffL
+            val entriesStart = buf.getInt(chunkStart + 16).toLong() and 0xffffffffL
+            if (typeId <= 0 || entryCount <= 0L || entriesStart < hdrSize.toLong()) return
 
-            val typeIdxAdjusted = (typeId - 1) - typeIdOffset
-            val typeName = typeStrings.getOrNull(typeIdxAdjusted)?.takeIf { it.isNotEmpty() }
-                ?: typeStrings.getOrNull(typeId - 1)?.takeIf { it.isNotEmpty() }
-                ?: return
+            val typeName = typeStrings.getOrNull(typeId - 1)?.takeIf { it.isNotEmpty() } ?: return
+            val actualTypeId = typeId.toLong() + typeIdOffset
+            if (actualTypeId !in 1L..255L) return
+            val finalTypeId = actualTypeId.toInt()
 
             val isSparse = (flags and TYPE_FLAG_SPARSE) != 0
             val isOffset16 = !isSparse && (flags and TYPE_FLAG_OFFSET16) != 0
-            val tableStart = chunkStart + hdrSize
-            val dataBase = chunkStart + entriesStart
-            if (dataBase > chunkEnd) return
+            val tableStartLong = chunkStartLong + hdrSize.toLong()
+            val dataBaseLong = chunkStartLong + entriesStart
+            if (dataBaseLong < tableStartLong || dataBaseLong > chunkEndLong) return
 
-            val offsetItemSize = if (isOffset16) 2 else 4
-            val maxOffsets = ((chunkEnd - tableStart) / offsetItemSize).coerceAtLeast(0)
-            val count = minOf(entryCount, maxOffsets)
+            val offsetItemSize = if (isOffset16) 2L else 4L
+            val maxOffsets = ((chunkEndLong - tableStartLong) / offsetItemSize).coerceAtLeast(0L)
+            val count = minOf(entryCount, maxOffsets).toInt()
 
             for (i in 0 until count) {
+                val itemPosLong = tableStartLong + i.toLong() * offsetItemSize
+                if (itemPosLong < tableStartLong || itemPosLong + offsetItemSize > chunkEndLong) break
+                val itemPos = itemPosLong.toInt()
                 val entryId: Int
-                val entryRelOffset: Int
+                val entryRelOffsetLong: Long
                 when {
                     isSparse -> {
-                        val p = tableStart + i * 4
-                        entryId = buf.getShort(p).toInt() and 0xffff
-                        val off16 = buf.getShort(p + 2).toInt() and 0xffff
+                        entryId = buf.getShort(itemPos).toInt() and 0xffff
+                        val off16 = buf.getShort(itemPos + 2).toInt() and 0xffff
                         if (off16 == NO_ENTRY_16) continue
-                        entryRelOffset = off16 * 4
+                        entryRelOffsetLong = off16.toLong() * 4L
                     }
                     isOffset16 -> {
                         entryId = i
-                        val off16 = buf.getShort(tableStart + i * 2).toInt() and 0xffff
+                        val off16 = buf.getShort(itemPos).toInt() and 0xffff
                         if (off16 == NO_ENTRY_16) continue
-                        entryRelOffset = off16 * 4
+                        entryRelOffsetLong = off16.toLong() * 4L
                     }
                     else -> {
                         entryId = i
-                        val off32 = buf.getInt(tableStart + i * 4)
-                        if (off32 == NO_ENTRY || off32 < 0) continue
-                        entryRelOffset = off32
+                        val off32 = buf.getInt(itemPos)
+                        if (off32 == NO_ENTRY) continue
+                        entryRelOffsetLong = off32.toLong() and 0xffffffffL
                     }
                 }
-                val entryPosLong = dataBase.toLong() + entryRelOffset.toLong()
-                if (entryPosLong < dataBase.toLong() || entryPosLong + 8L > chunkEnd.toLong()) continue
+                val entryPosLong = dataBaseLong + entryRelOffsetLong
+                if (entryPosLong < dataBaseLong || entryPosLong + 8L > chunkEndLong) continue
                 val entryPos = entryPosLong.toInt()
                 val entryFlags = buf.getShort(entryPos + 2).toInt() and 0xffff
                 val keyIndex = if ((entryFlags and ENTRY_FLAG_COMPACT) != 0) {
@@ -329,7 +347,7 @@ class ArscTable private constructor(
                     buf.getInt(entryPos + 4)
                 }
                 val entryName = keyStrings.getOrNull(keyIndex)?.takeIf { it.isNotEmpty() } ?: continue
-                val resId = (pkgId shl 24) or (typeId shl 16) or (entryId and 0xffff)
+                val resId = (pkgId shl 24) or (finalTypeId shl 16) or (entryId and 0xffff)
                 val shortKey = "$typeName/$entryName"
                 val _ = nameById.putIfAbsent(resId, shortKey)
                 val _ = byTypeAndName.putIfAbsent(shortKey, resId)
@@ -342,83 +360,86 @@ class ArscTable private constructor(
         }
 
         private fun parseStringPoolAt(buf: ByteBuffer, start: Int, limit: Int): List<String> {
-            if (start < 0 || start + 28 > limit) return emptyList()
+            val startLong = start.toLong()
+            val limitLong = limit.toLong()
+            if (start < 0 || limit < start || startLong + 28L > limitLong) return emptyList()
             val type = buf.getShort(start).toInt() and 0xffff
             val hdrSize = buf.getShort(start + 2).toInt() and 0xffff
-            val chunkSize = buf.getInt(start + 4)
-            if (type != RES_STRING_POOL_TYPE || hdrSize < 28 || chunkSize < hdrSize) return emptyList()
-            val poolEnd = minOf(limit.toLong(), start.toLong() + (chunkSize.toLong() and 0xffffffffL)).toInt()
-            val count = buf.getInt(start + 8)
+            val chunkSize = buf.getInt(start + 4).toLong() and 0xffffffffL
+            if (type != RES_STRING_POOL_TYPE || hdrSize < 28 || chunkSize < hdrSize.toLong()) return emptyList()
+            val poolEndLong = minOf(limitLong, startLong + chunkSize)
+            val count = buf.getInt(start + 8).toLong() and 0xffffffffL
             val flags = buf.getInt(start + 16)
-            val stringsStart = buf.getInt(start + 20)
-            if (count <= 0 || stringsStart < hdrSize) return emptyList()
-            val offsetsBase = start + hdrSize
-            val maxEntries = ((poolEnd - offsetsBase) / 4).coerceAtLeast(0)
-            val safeCount = minOf(count, maxEntries)
-            val dataBase = start + stringsStart
-            if (dataBase >= poolEnd) return emptyList()
+            val stringsStart = buf.getInt(start + 20).toLong() and 0xffffffffL
+            if (count <= 0L || stringsStart < hdrSize.toLong()) return emptyList()
+            val offsetsBaseLong = startLong + hdrSize.toLong()
+            if (offsetsBaseLong > poolEndLong) return emptyList()
+            val maxEntries = ((poolEndLong - offsetsBaseLong) / 4L).coerceAtLeast(0L)
+            val safeCount = minOf(count, maxEntries).toInt()
+            val dataBaseLong = startLong + stringsStart
+            if (dataBaseLong < offsetsBaseLong || dataBaseLong >= poolEndLong) return emptyList()
             val utf8 = (flags and UTF8_FLAG) != 0
 
             val out = ArrayList<String>(safeCount)
             for (i in 0 until safeCount) {
-                val rel = buf.getInt(offsetsBase + i * 4)
-                if (rel < 0) {
-                    out += ""
-                    continue
-                }
-                var p = dataBase + rel
-                if (p < dataBase || p >= poolEnd) {
+                val offPosLong = offsetsBaseLong + i.toLong() * 4L
+                if (offPosLong < offsetsBaseLong || offPosLong + 4L > poolEndLong) break
+                val rel = buf.getInt(offPosLong.toInt()).toLong() and 0xffffffffL
+                var pLong = dataBaseLong + rel
+                if (pLong < dataBaseLong || pLong >= poolEndLong) {
                     out += ""
                     continue
                 }
                 if (utf8) {
                     // UTF-16 字符长度（1~2 字节，跳过）
-                    val charLenFirst = buf.get(p).toInt() and 0xff
-                    p += if ((charLenFirst and 0x80) != 0) 2 else 1
-                    if (p >= poolEnd) {
+                    val charLenFirst = buf.get(pLong.toInt()).toInt() and 0xff
+                    pLong += if ((charLenFirst and 0x80) != 0) 2L else 1L
+                    if (pLong >= poolEndLong) {
                         out += ""
                         continue
                     }
                     // UTF-8 字节长度（1~2 字节）
-                    var byteLen = buf.get(p).toInt() and 0xff
+                    var byteLen = buf.get(pLong.toInt()).toInt() and 0xff
                     if ((byteLen and 0x80) != 0) {
-                        if (p + 1 >= poolEnd) {
+                        if (pLong + 1L >= poolEndLong) {
                             out += ""
                             continue
                         }
-                        byteLen = ((byteLen and 0x7f) shl 8) or (buf.get(p + 1).toInt() and 0xff)
-                        p += 2
+                        byteLen = ((byteLen and 0x7f) shl 8) or (buf.get((pLong + 1L).toInt()).toInt() and 0xff)
+                        pLong += 2L
                     } else {
-                        p += 1
+                        pLong += 1L
                     }
-                    if (p + byteLen > poolEnd) {
+                    if (byteLen < 0 || pLong + byteLen.toLong() > poolEndLong) {
                         out += ""
                         continue
                     }
+                    val p = pLong.toInt()
                     val bytes = ByteArray(byteLen)
                     for (k in 0 until byteLen) bytes[k] = buf.get(p + k)
                     out += String(bytes, Charsets.UTF_8)
                 } else {
-                    if (p + 2 > poolEnd) {
+                    if (pLong + 2L > poolEndLong) {
                         out += ""
                         continue
                     }
-                    var charLen = buf.getShort(p).toInt() and 0xffff
+                    var charLen = buf.getShort(pLong.toInt()).toInt() and 0xffff
                     if ((charLen and 0x8000) != 0) {
-                        if (p + 4 > poolEnd) {
+                        if (pLong + 4L > poolEndLong) {
                             out += ""
                             continue
                         }
-                        charLen = ((charLen and 0x7fff) shl 16) or (buf.getShort(p + 2).toInt() and 0xffff)
-                        p += 4
+                        charLen = ((charLen and 0x7fff) shl 16) or (buf.getShort((pLong + 2L).toInt()).toInt() and 0xffff)
+                        pLong += 4L
                     } else {
-                        p += 2
+                        pLong += 2L
                     }
-                    val byteLen = charLen.toLong() * 2L
-                    if (charLen < 0 || p.toLong() + byteLen > poolEnd.toLong()) {
+                    val byteLenLong = charLen.toLong() * 2L
+                    if (charLen < 0 || pLong + byteLenLong > poolEndLong) {
                         out += ""
                         continue
                     }
+                    val p = pLong.toInt()
                     val chars = CharArray(charLen) { k -> buf.getChar(p + k * 2) }
                     out += String(chars)
                 }
@@ -428,8 +449,11 @@ class ArscTable private constructor(
 
         private fun readUtf16Fixed(buf: ByteBuffer, start: Int, maxChars: Int): String {
             val sb = StringBuilder()
+            val limitLong = buf.limit().toLong()
             for (i in 0 until maxChars) {
-                val c = buf.getChar(start + i * 2)
+                val posLong = start.toLong() + i.toLong() * 2L
+                if (posLong < 0L || posLong + 2L > limitLong) break
+                val c = buf.getChar(posLong.toInt())
                 if (c == '\u0000') break
                 sb.append(c)
             }

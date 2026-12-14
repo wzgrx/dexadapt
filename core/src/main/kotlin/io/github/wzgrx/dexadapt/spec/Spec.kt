@@ -19,6 +19,8 @@ import io.github.wzgrx.dexadapt.MethodVariant
 import io.github.wzgrx.dexadapt.MultiClassSymbol
 import io.github.wzgrx.dexadapt.MultiMethodSymbol
 import io.github.wzgrx.dexadapt.MultiSymbol
+import io.github.wzgrx.dexadapt.NativeQuery
+import io.github.wzgrx.dexadapt.NativeSymbol
 import io.github.wzgrx.dexadapt.Pin
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.TypeRef
@@ -73,6 +75,8 @@ data class Spec(
     val catalog: Catalog,
     /** 多包名/多渠道宿主包名列表（可选，v4 增量字段；为空时不写出，保持 v1/v2/v3 字节级兼容）。 */
     val apps: List<String> = emptyList(),
+    /** 顶层原生库与 Flutter AOT 校验声明（可选，v4 增量字段；为空时不写出，不污染 [Catalog.fingerprint]）。 */
+    val nativeSymbols: List<NativeSymbol> = emptyList(),
 ) {
     /** 合并主包名 [app] 与多包名列表 [apps] 后的去重包名集合。 */
     val allApps: List<String> get() = (listOfNotNull(app?.takeIf { it.isNotBlank() }) + apps.filter { it.isNotBlank() }).distinct()
@@ -87,6 +91,7 @@ data class Spec(
 
     fun encode(): JsonObject = buildJsonObject {
         val usesV4 = apps.isNotEmpty() ||
+            nativeSymbols.isNotEmpty() ||
             catalog.multiSymbols.isNotEmpty() ||
             catalog.coupledGroups.isNotEmpty() ||
             catalog.jointGroups.isNotEmpty() ||
@@ -110,22 +115,38 @@ data class Spec(
         if (catalog.jointGroups.isNotEmpty()) {
             put("jointGroups", buildJsonArray { catalog.jointGroups.forEach { add(SpecCodec.jointGroup(it)) } })
         }
+        if (nativeSymbols.isNotEmpty()) {
+            put("nativeSymbols", buildJsonArray { nativeSymbols.forEach { add(SpecCodec.nativeSymbol(it)) } })
+        }
     }
 
-    /** 合并候选定义后重新绑定全部符号引用，保留原契约、多包名及构建元数据；原 spec 不被修改。 */
+    /** 合并候选定义后重新绑定全部符号引用，保留原契约、多包名、原生符号及构建元数据；跨符号类型替换时自动清理旧类型互斥键；原 spec 不被修改。 */
     fun withSymbols(replacements: Collection<Symbol>): Spec {
         require(replacements.map { it.id }.distinct().size == replacements.size) { "候选符号id重复" }
         val original = encode()
         val replacement = Spec(null, Catalog(replacements.toList())).encode()
         val changed = replacement.getValue("symbols").jsonArray
             .associateBy { it.jsonObject.getValue("id").jsonPrimitive.content }
+        val kindKeys = setOf("alias", "class", "method", "field")
+        val kindSpecificKeys = kindKeys + setOf("pins", "contract")
         val seen = HashSet<String>()
         val merged = original.getValue("symbols").jsonArray.map { item ->
             val old = item.jsonObject
             val id = old.getValue("id").jsonPrimitive.content
             seen += id
             val next = changed[id]?.jsonObject
-            if (next == null) item else JsonObject(old + next)
+            if (next == null) {
+                item
+            } else {
+                val oldKind = kindKeys.firstOrNull { it in old }
+                val newKind = kindKeys.firstOrNull { it in next }
+                if (oldKind == newKind) {
+                    JsonObject(old + next)
+                } else {
+                    // 跨符号类型替换（如 alias -> class、class -> method）时移除旧类型独占键与不兼容 pins/contract，仅保留通用渠道/元数据
+                    JsonObject(old.filterKeys { it !in kindSpecificKeys } + next)
+                }
+            }
         } + changed.filterKeys { it !in seen }.values
         val version = maxOf(
             original.getValue("dexadapt").jsonPrimitive.long,
@@ -165,10 +186,12 @@ data class Spec(
             val multiSymbols = root["multiSymbols"]?.jsonArray?.map { SpecCodec.readMultiSymbol(it.jsonObject, byId) }.orEmpty()
             val coupledGroups = root["coupledGroups"]?.jsonArray?.map { SpecCodec.readCoupledGroup(it.jsonObject) }.orEmpty()
             val jointGroups = root["jointGroups"]?.jsonArray?.map { SpecCodec.readJointGroup(it.jsonObject, byId) }.orEmpty()
+            val nativeSymbols = root["nativeSymbols"]?.jsonArray?.let(SpecCodec::readNativeSymbols).orEmpty()
             return Spec(
                 app = app,
                 catalog = Catalog(symbols, contracts, coupledGroups, multiSymbols, jointGroups),
                 apps = apps,
+                nativeSymbols = nativeSymbols,
             )
         }
 
@@ -867,6 +890,27 @@ internal object SpecCodec {
             }
         }.orEmpty()
         return JointGroup(id, members, constraints, maxDomain)
+    }
+
+    fun nativeSymbol(ns: NativeSymbol): JsonObject = buildJsonObject {
+        put("id", JsonPrimitive(ns.id))
+        put("native", compactJson.encodeToJsonElement(NativeQuery.serializer(), ns.query))
+    }
+
+    fun readNativeSymbols(items: JsonArray): List<NativeSymbol> {
+        val seen = HashSet<String>(items.size)
+        return items.map { el ->
+            val o = el.jsonObject
+            val id = o.str("id")?.takeIf { it.isNotBlank() } ?: error("nativeSymbol without id: $o")
+            require(seen.add(id)) { "duplicate nativeSymbol id $id" }
+            val queryObj = o["native"]?.jsonObject ?: if ("library" in o) {
+                JsonObject(o.filterKeys { it != "id" })
+            } else {
+                error("$id: nativeSymbol needs native object")
+            }
+            val query = compactJson.decodeFromJsonElement(NativeQuery.serializer(), queryObj)
+            NativeSymbol(id, query)
+        }
     }
 
     private fun readPin(id: String, o: JsonObject): Pin {

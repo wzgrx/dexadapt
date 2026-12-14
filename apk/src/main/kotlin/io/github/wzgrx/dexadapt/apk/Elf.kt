@@ -282,7 +282,7 @@ class Elf private constructor(
         }
 
         /** 解析 ZIP Central Directory，找到未压缩（STORED）条目在文件内的精确数据起始偏移和长度。 */
-        private fun findStoredEntrySlice(zipFile: File, entryName: String): Pair<Long, Long>? = try {
+        internal fun findStoredEntrySlice(zipFile: File, entryName: String): Pair<Long, Long>? = try {
             val targetBytes = entryName.toByteArray(Charsets.UTF_8)
             FileChannel.open(zipFile.toPath(), StandardOpenOption.READ).use { ch ->
                 val fileSize = ch.size()
@@ -296,17 +296,29 @@ class Elf private constructor(
                     if (tailBuf[i] == 0x50.toByte() && tailBuf[i + 1] == 0x4b.toByte() &&
                         tailBuf[i + 2] == 0x05.toByte() && tailBuf[i + 3] == 0x06.toByte()
                     ) {
-                        eocdPos = i
-                        break
+                        val commentLen = (tailBuf[i + 20].toInt() and 0xff) or ((tailBuf[i + 21].toInt() and 0xff) shl 8)
+                        if (i + 22 + commentLen == tailLen) {
+                            eocdPos = i
+                            break
+                        }
                     }
                 }
                 if (eocdPos < 0) return null
-                val eocd = ByteBuffer.wrap(tailBuf, eocdPos, 22).order(ByteOrder.LITTLE_ENDIAN)
+                val eocd = ByteBuffer.wrap(tailBuf, eocdPos, 22).slice().order(ByteOrder.LITTLE_ENDIAN)
                 val cdSize = eocd.getInt(12).toLong() and 0xffffffffL
-                val cdOffset = eocd.getInt(16).toLong() and 0xffffffffL
-                if (cdSize == 0xffffffffL || cdOffset == 0xffffffffL || cdOffset + cdSize > fileSize || cdSize > 32L * 1024 * 1024) {
-                    return null // ZIP64 或超大目录直接回退 ZipFile 流式解压
+                val cdOffsetRaw = eocd.getInt(16).toLong() and 0xffffffffL
+                if (cdSize == 0L || cdSize == 0xffffffffL || cdOffsetRaw == 0xffffffffL || cdSize > 32L * 1024 * 1024) {
+                    return null // 空目录、ZIP64 或超大目录直接回退 ZipFile 流式解压
                 }
+                val eocdFilePos = fileSize - tailLen + eocdPos
+                val zipBaseDelta = (eocdFilePos - (cdOffsetRaw + cdSize)).coerceAtLeast(0L)
+                val cdOffset = when {
+                    cdOffsetRaw + cdSize <= fileSize && hasMagicAt(ch, cdOffsetRaw, 0x02014b50) -> cdOffsetRaw
+                    zipBaseDelta > 0L && cdOffsetRaw + zipBaseDelta + cdSize <= fileSize &&
+                        hasMagicAt(ch, cdOffsetRaw + zipBaseDelta, 0x02014b50) -> cdOffsetRaw + zipBaseDelta
+                    else -> return null
+                }
+                val actualDelta = cdOffset - cdOffsetRaw
                 val cdBytes = ByteArray(cdSize.toInt())
                 readFully(ch, cdOffset, cdBytes)
                 val cd = ByteBuffer.wrap(cdBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -319,7 +331,7 @@ class Elf private constructor(
                     val nameLen = cd.getShort(p + 28).toInt() and 0xffff
                     val extraLen = cd.getShort(p + 30).toInt() and 0xffff
                     val commentLen = cd.getShort(p + 32).toInt() and 0xffff
-                    val localHeaderOff = cd.getInt(p + 42).toLong() and 0xffffffffL
+                    val localHeaderOff = (cd.getInt(p + 42).toLong() and 0xffffffffL) + actualDelta
                     if (nameLen == targetBytes.size && p + 46 + nameLen <= cdBytes.size) {
                         var eq = true
                         for (k in 0 until nameLen) {
@@ -327,6 +339,7 @@ class Elf private constructor(
                         }
                         if (eq) {
                             if (method != ZipEntry.STORED || compSize != uncompSize || compSize == 0xffffffffL) return null
+                            if (localHeaderOff < 0L || localHeaderOff + 30L > fileSize) return null
                             val lfhBytes = ByteArray(30)
                             readFully(ch, localHeaderOff, lfhBytes)
                             val lfh = ByteBuffer.wrap(lfhBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -348,6 +361,13 @@ class Elf private constructor(
             throw e
         } catch (_: Exception) {
             null
+        }
+
+        private fun hasMagicAt(ch: SeekableByteChannel, offset: Long, expectedMagic: Int): Boolean {
+            if (offset < 0L || offset + 4L > ch.size()) return false
+            val raw = ByteArray(4)
+            readFully(ch, offset, raw)
+            return ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(0) == expectedMagic
         }
 
         private fun readFully(ch: SeekableByteChannel, offset: Long, dst: ByteArray) {
@@ -873,7 +893,8 @@ object ItaniumDemangler {
                     if (pos + 1 < src.length && src[pos + 1] == 't') {
                         pos += 2
                         val id = parseUnqualifiedName(null, depth + 1) ?: return null
-                        ParsedName("std::$id")
+                        val withTpl = maybeTemplateArgs("std::$id", depth + 1) ?: return null
+                        ParsedName(withTpl)
                     } else {
                         val sub = parseSubstitution() ?: return null
                         ParsedName(sub)
@@ -903,14 +924,18 @@ object ItaniumDemangler {
             var lastClass: String? = null
             var prefixAccum = ""
             while (pos < src.length && src[pos] != 'E') {
+                val isFirst = parts.isEmpty()
+                val isSubstitution = src[pos] == 'S'
                 val seg = when {
-                    src[pos] == 'S' -> parseSubstitution() ?: return null
+                    isSubstitution -> parseSubstitution() ?: return null
                     src[pos] == 'I' -> {
                         if (parts.isEmpty()) return null
                         val tpl = parseTemplateArgs(depth + 1) ?: return null
                         parts[parts.lastIndex] = parts.last() + tpl
                         prefixAccum = parts.joinToString("::")
-                        addSub(prefixAccum)
+                        if (pos < src.length && src[pos] != 'E') {
+                            addSub(prefixAccum)
+                        }
                         continue
                     }
                     else -> parseUnqualifiedName(lastClass, depth + 1) ?: return null
@@ -920,8 +945,8 @@ object ItaniumDemangler {
                     lastClass = seg
                 }
                 prefixAccum = parts.joinToString("::")
-                // 记录除最后一个限定段外的前缀替换表（嵌套名标准替换规则）
-                if (pos < src.length && src[pos] != 'E') {
+                // 记录除最后一个限定段外的前缀替换表；首个组件为标准缩写或替换引用时不得再次入表
+                if (!(isFirst && isSubstitution) && pos < src.length && src[pos] != 'E') {
                     addSub(prefixAccum)
                 }
             }
@@ -1043,12 +1068,19 @@ object ItaniumDemangler {
                     addSub(nested.full)
                     nested.full
                 }
-                'S' -> parseSubstitution()
+                'S' -> {
+                    val sub = parseSubstitution() ?: return null
+                    maybeTemplateArgs(sub, depth + 1)
+                }
                 in '0'..'9' -> {
                     val ident = parseLengthPrefixed() ?: return null
-                    val full = maybeTemplateArgs(ident, depth + 1) ?: return null
-                    addSub(full)
-                    full
+                    if (pos < src.length && src[pos] == 'I') {
+                        addSub(ident)
+                        maybeTemplateArgs(ident, depth + 1)
+                    } else {
+                        addSub(ident)
+                        ident
+                    }
                 }
                 else -> null
             }

@@ -153,14 +153,40 @@ object StageChannel {
         fun count(pkg: String): Int = targets[pkg]?.size ?: 0
     }
 
-    class Publisher @JvmOverloads constructor(
-        executor: Executor? = null,
-        maxTargetsPerPackage: Int = DEFAULT_MAX_TARGETS_PER_PACKAGE,
-    ) {
-        val epoch: String = java.util.UUID.randomUUID().toString()
-        val endpoint: IBinder = Binder()
+    internal fun transactNotice(binder: IBinder, payload: String): Boolean {
+        val data = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DESCRIPTOR)
+            data.writeString(payload)
+            binder.transact(NOTICE, data, null, IBinder.FLAG_ONEWAY)
+        } finally {
+            data.recycle()
+        }
+    }
 
-        private class Target(val binder: IBinder) {
+    class Publisher internal constructor(
+        executor: Executor?,
+        maxTargetsPerPackage: Int,
+        endpointFactory: () -> IBinder,
+        private val sendNotice: (IBinder, String) -> Boolean,
+    ) {
+        @JvmOverloads
+        constructor(
+            executor: Executor? = null,
+            maxTargetsPerPackage: Int = DEFAULT_MAX_TARGETS_PER_PACKAGE,
+        ) : this(executor, maxTargetsPerPackage, { Binder() }, ::transactNotice)
+
+        val epoch: String = java.util.UUID.randomUUID().toString()
+        val endpoint: IBinder = endpointFactory()
+
+        private class BinderKey(val pkg: String, val binder: IBinder) {
+            override fun equals(other: Any?): Boolean =
+                other is BinderKey && pkg == other.pkg && binder === other.binder
+
+            override fun hashCode(): Int = 31 * pkg.hashCode() + System.identityHashCode(binder)
+        }
+
+        private class Target(val pkg: String, val binder: IBinder) {
             @Volatile
             var death: IBinder.DeathRecipient? = null
         }
@@ -173,12 +199,14 @@ object StageChannel {
                 target.binder.linkToDeath(recipient, 0)
             },
             onDetach = { target ->
-                val _ = binderToTarget.remove(target.binder, target)
+                val _ = binderToTarget.remove(BinderKey(target.pkg, target.binder), target)
                 target.death?.let { d -> target.binder.unlinkToDeath(d, 0) }
             },
         )
-        private val binderToTarget = ConcurrentHashMap<IBinder, Target>()
+        // 按 (pkg, IBinder) 复合键索引，避免同一 Binder 订阅多包时覆盖或误删他包 DeathRecipient
+        private val binderToTarget = ConcurrentHashMap<BinderKey, Target>()
         private val latest = ConcurrentHashMap<String, StageNotice>()
+        private val dirtyPackages = ConcurrentHashMap.newKeySet<String>()
         private val serial = AtomicLong()
         private val sent = AtomicLong()
         private val dispatchVersion = AtomicLong()
@@ -188,8 +216,9 @@ object StageChannel {
         }
 
         fun subscribe(pkg: String, binder: IBinder): String {
-            val target = binderToTarget.computeIfAbsent(binder) { Target(binder) }
+            val target = binderToTarget.computeIfAbsent(BinderKey(pkg, binder)) { Target(pkg, binder) }
             registry.subscribe(pkg, target)
+            val _ = dirtyPackages.add(pkg)
             val _ = dispatchVersion.incrementAndGet()
             schedule()
             return epoch
@@ -201,49 +230,60 @@ object StageChannel {
         fun publish(pkg: String, version: Long, digest: String, catalog: String, partial: Boolean, at: Long) {
             val notice = StageNotice(epoch, serial.incrementAndGet(), pkg, version, digest, catalog, partial, at)
             val _ = latest.compute(pkg) { _, old -> selectNewer(old, notice) }
+            val _ = dirtyPackages.add(pkg)
             val _ = dispatchVersion.incrementAndGet()
             schedule()
         }
 
+        /** 清除指定包名缓存的最新阶段通知（用于优先批交付后全量失败或取消时的收尾，避免后续订阅收到悬空 partial 提示）。 */
+        internal fun clearLatest(pkg: String) {
+            val _ = latest.remove(pkg)
+            val _ = dirtyPackages.remove(pkg)
+        }
+
         private fun remove(pkg: String, target: Target) {
             registry.remove(pkg, target)
-            val _ = binderToTarget.remove(target.binder, target)
+            val _ = binderToTarget.remove(BinderKey(pkg, target.binder), target)
         }
 
         private fun schedule() {
             if (!queued.compareAndSet(false, true)) return
-            io.execute {
-                val observedDispatch = dispatchVersion.get()
-                val boundary = serial.get()
-                try {
-                    latest.forEach { (pkg, notice) ->
-                        val endpoints = registry.endpointsOf(pkg)
-                        if (endpoints.isEmpty()) return@forEach
-                        val payload = notice.toJson()
-                        for (target in endpoints) {
-                            val data = Parcel.obtain()
-                            try {
-                                data.writeInterfaceToken(DESCRIPTOR)
-                                data.writeString(payload)
-                                if (!target.binder.transact(NOTICE, data, null, IBinder.FLAG_ONEWAY)) {
+            try {
+                io.execute {
+                    val observedDispatch = dispatchVersion.get()
+                    val boundary = serial.get()
+                    try {
+                        // 仅派发已标记为待分发的包，避免任一包更新触发无关包的重复通知
+                        for (pkg in dirtyPackages.toList()) {
+                            if (!dirtyPackages.remove(pkg)) continue
+                            val notice = latest[pkg] ?: continue
+                            val endpoints = registry.endpointsOf(pkg)
+                            if (endpoints.isEmpty()) continue
+                            val payload = notice.toJson()
+                            for (target in endpoints) {
+                                try {
+                                    if (!sendNotice(target.binder, payload)) {
+                                        remove(pkg, target)
+                                    }
+                                } catch (_: android.os.RemoteException) {
+                                    // 仅移除失效端点，绝不连坐同包其他存活进程
                                     remove(pkg, target)
                                 }
-                            } catch (_: android.os.RemoteException) {
-                                // 仅移除失效端点，绝不连坐同包其他存活进程
-                                remove(pkg, target)
-                            } finally {
-                                data.recycle()
                             }
                         }
-                    }
-                } finally {
-                    val _ = sent.accumulateAndGet(boundary, ::maxOf)
-                    queued.set(false)
-                    // 发送期间若有新发布或新进程订阅，立即补派一轮，旧标记由宿主序号门禁丢弃。
-                    if (dispatchVersion.get() != observedDispatch || latest.values.any { it.sequence > sent.get() }) {
-                        schedule()
+                    } finally {
+                        val _ = sent.accumulateAndGet(boundary, ::maxOf)
+                        queued.set(false)
+                        // 发送期间若有新发布或新进程订阅，立即补派一轮，旧标记由宿主序号门禁丢弃。
+                        if (dirtyPackages.isNotEmpty() || dispatchVersion.get() != observedDispatch) {
+                            schedule()
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                // 防止外部执行器拒绝（RejectedExecutionException）或异常导致 queued 永久卡死在 true
+                queued.set(false)
+                throw t
             }
         }
     }

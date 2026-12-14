@@ -3,6 +3,7 @@ package io.github.wzgrx.dexadapt.hooks
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.runtime.HookCircuitBreaker
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -16,10 +17,24 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object SafeHook {
     /**
-     * 堆栈归因截断边界类名：任何发生在 `ChainCall` 之下的异常帧均源自宿主原方法内部，
+     * 堆栈归因截断边界类名：任何发生在 `ChainCall` 或已注册宿主边界桥接类之下的异常帧均源自宿主原方法内部，
      * `CrashGuard` 据此截断调用栈，绝不把宿主自身的崩溃误杀归因到外层等待 `proceed()` 的模块 Hook。
      */
     val HOST_CALL_BOUNDARY: String = ChainCall::class.java.name
+
+    private val registeredHostBoundaries = CopyOnWriteArraySet<String>().apply {
+        add(HOST_CALL_BOUNDARY)
+    }
+
+    /** 注册额外的无 Lambda 宿主调用边界运行时类名（兼容 R8 混淆后的实际类名）。 */
+    fun registerHostCallBoundary(className: String) {
+        if (className.isNotBlank()) {
+            val _ = registeredHostBoundaries.add(className)
+        }
+    }
+
+    /** 返回全部已注册的宿主调用边界类名快照。 */
+    fun hostCallBoundaries(): Set<String> = registeredHostBoundaries.toSet()
 
     /** 零栈分配异常：仅用于向 [SafeHook] 标记该异常源自宿主原方法 `proceed()` 内部，必须原样重抛且不计模块失败。 */
     class HostThrew(val hostCause: Throwable) : RuntimeException(null, hostCause, false, false) {
@@ -36,15 +51,35 @@ object SafeHook {
         override fun fillInStackTrace(): Throwable = this
     }
 
+    /** 无 Lambda 宿主调用桥接接口：供各 Hook 框架适配层在不引入额外 Lambda 栈帧的前提下穿透 [ChainCall] 边界。 */
+    internal fun interface HostCallBridge {
+        fun invokeHost(target: Any?, arg1: Any?, arg2: Any?): Any?
+    }
+
     /**
      * 宿主原方法幂等单次调用边界：
      * 缓存首次 `proceed` 的返回值或异常，防止 Hook 回调或异常回退分支重复执行带副作用的宿主原方法。
      */
-    class ChainCall(
+    class ChainCall private constructor(
         val thisObject: Any?,
         val args: List<Any?>,
-        private val invokeOriginal: (Any?, Array<Any?>?) -> Any?,
+        private val invokeOriginal: ((Any?, Array<Any?>?) -> Any?)?,
+        private val bridge: HostCallBridge?,
+        private val bridgeTarget: Any?,
     ) {
+        constructor(
+            thisObject: Any?,
+            args: List<Any?>,
+            invokeOriginal: (Any?, Array<Any?>?) -> Any?,
+        ) : this(thisObject, args, invokeOriginal, null, null)
+
+        internal constructor(
+            thisObject: Any?,
+            args: List<Any?>,
+            bridge: HostCallBridge,
+            bridgeTarget: Any?,
+        ) : this(thisObject, args, null, bridge, bridgeTarget)
+
         private var invoked = false
         private var cachedResult: Any? = null
         private var cachedError: Throwable? = null
@@ -76,7 +111,12 @@ object SafeHook {
             if (mutatedArgs) changedFlag = true
             invoked = true
             return try {
-                val out = invokeOriginal(targetThis, targetArgs)
+                val out = if (bridge != null) {
+                    bridge.invokeHost(bridgeTarget, targetThis, targetArgs)
+                } else {
+                    val fn = invokeOriginal ?: error("ChainCall 缺少原方法调用器")
+                    fn(targetThis, targetArgs)
+                }
                 cachedResult = out
                 out
             } catch (e: CancellationException) {
@@ -114,6 +154,14 @@ object SafeHook {
              */
             @JvmStatic
             internal fun invokeHostBoundary(call: () -> Any?): Any? = call()
+
+            /**
+             * 无 Lambda 宿主调用入口：确保异常栈同时经过 [HOST_CALL_BOUNDARY] 与已注册的 [HostCallBridge]，
+             * 且在边界之上绝不残留任何模块 Lambda 或适配层包装帧。
+             */
+            @JvmStatic
+            internal fun invokeHostThrough(bridge: HostCallBridge, target: Any?, arg1: Any?, arg2: Any?): Any? =
+                bridge.invokeHost(target, arg1, arg2)
         }
     }
 
@@ -187,23 +235,31 @@ object SafeHook {
             record { handle.close() }
         }
 
-        /** 在事务块内执行安装，捕获非 VM/取消异常时自动逆序回滚并重新抛出。 */
+        /** 在事务块内执行安装，捕获非 VM 异常或取消时自动完整逆序回滚全部已安装句柄并保留原异常。 */
         inline fun <T> installTransaction(block: InstallRecorder.() -> T): T {
             val mark = size
             return try {
                 block()
             } catch (e: CancellationException) {
-                rollbackTo(mark)
+                try {
+                    rollbackTo(mark)
+                } catch (cancelDuringRollback: CancellationException) {
+                    e.addSuppressed(cancelDuringRollback)
+                }
                 throw e
             } catch (e: VirtualMachineError) {
                 throw e
             } catch (t: Throwable) {
-                rollbackTo(mark)
+                try {
+                    rollbackTo(mark)
+                } catch (cancelDuringRollback: CancellationException) {
+                    t.addSuppressed(cancelDuringRollback)
+                }
                 throw t
             }
         }
 
-        /** 逆序回滚到 [mark] 标记点。 */
+        /** 逆序回滚到 [mark] 标记点：遇到单个回调抛出 [CancellationException] 时延迟重抛，确保剩余句柄 100% 完成卸载。 */
         fun rollbackTo(mark: Int) {
             val toRun = synchronized(lock) {
                 if (mark >= handles.size) return
@@ -211,17 +267,23 @@ object SafeHook {
                 handles.subList(mark, handles.size).clear()
                 slice
             }
+            var firstCancellation: CancellationException? = null
             for (unhook in toRun.asReversed()) {
                 try {
                     unhook()
                 } catch (e: CancellationException) {
-                    throw e
+                    if (firstCancellation == null) {
+                        firstCancellation = e
+                    } else {
+                        firstCancellation.addSuppressed(e)
+                    }
                 } catch (e: VirtualMachineError) {
                     throw e
                 } catch (_: Throwable) {
                     // 回滚期间单条卸载异常不阻断其余句柄释放
                 }
             }
+            firstCancellation?.let { throw it }
         }
 
         /** 逆序卸载全部已记录句柄。 */
@@ -267,7 +329,8 @@ object SafeHook {
         if (circuit?.isOpen == true) {
             return call.fallbackOriginal()
         }
-        if (breaker != null && !breaker.allowExecution(breakerKey, symbolId, featureId, table)) {
+        val permit = breaker?.acquirePermit(breakerKey, symbolId, featureId, table)
+        if (permit != null && !permit.allowed) {
             return call.fallbackOriginal()
         }
 
@@ -275,7 +338,7 @@ object SafeHook {
         return try {
             val out = body(call)
             circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, symbolId, featureId, table)
+            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
             val mutated = call.changed ||
                 !call.proceeded ||
                 (!call.hasOriginalError && !sameHookValue(call.originalResultIfCompleted, out))
@@ -284,32 +347,32 @@ object SafeHook {
         } catch (ht: HostThrew) {
             // 宿主原方法自己抛出的异常：绝不记作模块故障，原样重抛给宿主调用方
             circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, symbolId, featureId, table)
+            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
             throw ht.hostCause
         } catch (tt: ThrowToHost) {
             circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, symbolId, featureId, table)
+            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
             emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = true))
             throw tt.target
         } catch (_: SkipHook) {
             circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, symbolId, featureId, table)
-            emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = false))
+            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
+            emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = call.changed))
             call.fallbackOriginal()
         } catch (e: CancellationException) {
-            breaker?.releaseHalfOpenProbe(breakerKey)
+            breaker?.releaseHalfOpenProbe(breakerKey, permit)
             throw e
         } catch (e: VirtualMachineError) {
-            breaker?.releaseHalfOpenProbe(breakerKey)
+            breaker?.releaseHalfOpenProbe(breakerKey, permit)
             throw e
         } catch (err: Throwable) {
             val circuitTripped = circuit?.recordFailure() == true
-            val breakerState = breaker?.recordFailure(breakerKey, err, symbolId, featureId, table)
+            val breakerState = breaker?.recordFailure(breakerKey, err, permit, symbolId, featureId, table)
             val tripped = circuitTripped || breakerState == HookCircuitBreaker.BreakerState.OPEN
             safeNotifyError(onError, err)
             emitEvidence(
                 onEvidence,
-                HookEvidence(featureId, symbolId, invoked = true, changed = false, tripped = tripped, errorClass = err.javaClass.name),
+                HookEvidence(featureId, symbolId, invoked = true, changed = call.changed, tripped = tripped, errorClass = err.javaClass.name),
             )
             call.fallbackOriginal()
         } finally {

@@ -130,4 +130,48 @@ class LibraryV017EnhancementsTest {
         assertEquals("a.b", mapped["lib.StreamReader"])
         assertEquals("a.h", mapped["lib.Helper"])
     }
+
+    @Test
+    fun `P1-19 classCount 按类版本位集精确统计，不受跨版本共享特征字符串虚高影响`() {
+        val lib = LibraryDb.build(
+            id = "demo:shared",
+            name = "SharedFeatureLib",
+            versions = listOf(
+                "v1" to listOf(cls("demo.ClassA", "java.lang.Object", emptyList(), 0, "example-feature-shared!")),
+                "v2" to listOf(cls("demo.ClassB", "java.lang.Object", emptyList(), 0, "example-feature-shared!")),
+            ),
+        )
+        assertEquals(1, lib.classCount("v1"))
+        assertEquals(1, lib.classCount("v2"))
+
+        // 超过 64 个版本时基于变长 classVersionBits 同样精确统计
+        val manyVersions = (0 until 70).map { i ->
+            "v$i" to listOf(cls("demo.VerClass$i", "java.lang.Object", emptyList(), 0, "shared-across-all-versions!"))
+        }
+        val bigLib = LibraryDb.build("demo:many-shared", "ManyShared", manyVersions)
+        assertEquals(1, bigLib.classCount("v0"))
+        assertEquals(1, bigLib.classCount("v68"))
+        assertEquals(1, bigLib.classCount("v69"))
+
+        // 历史 JSON 缺失 classVersions 与 classVersionBits 时平滑走特征回退统计
+        val legacyWithoutClassBits = LibraryDb.fromJson(
+            """
+            {
+              "format": 2,
+              "libraries": [
+                {
+                  "id": "demo:nobits",
+                  "name": "NoBits",
+                  "versions": ["1.0"],
+                  "classes": ["demo.Only"],
+                  "features": [
+                    {"s": "legacy-no-class-bits!", "v": 1, "c": [0]}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        ).libraries.single()
+        assertEquals(1, legacyWithoutClassBits.classCount("1.0"))
+    }
 }

@@ -124,6 +124,12 @@ interface SymbolSource {
      */
     fun resourceId(type: String, name: String): Int? = null
 
+    /**
+     * 查询直接调用了目标方法签名 [calleeSignature] 的调用者方法签名列表（最多返回 [limit] 条）。
+     * 具备反向调用索引的数据源（如桌面 `DexIndex`）可覆写此方法，服务 ART 15–17 反优化调用者推导。
+     */
+    fun callerSignaturesOf(calleeSignature: String, limit: Int = 16): List<String> = emptyList()
+
     // ---- v0.17.0 默认继承链与引用解析工具（限深 64 防环） ----
 
     /** 从 [className] 出发沿 `superName` 向上遍历继承链（含自身，限深 [maxDepth] 防环）。 */
@@ -305,6 +311,21 @@ class MultiSource(
     }
 
     override fun resourceId(type: String, name: String): Int? = sources.firstNotNullOfOrNull { it.resourceId(type, name) }
+
+    override fun callerSignaturesOf(calleeSignature: String, limit: Int): List<String> {
+        if (limit <= 0) return emptyList()
+        val out = LinkedHashSet<String>()
+        for (src in sources) {
+            for (sig in src.callerSignaturesOf(calleeSignature, limit)) {
+                val owner = sig.substringBefore('#')
+                if (definedIn(src, owner)) {
+                    val _ = out.add(sig)
+                    if (out.size >= limit) return out.toList()
+                }
+            }
+        }
+        return out.toList()
+    }
 
     /** 同名类只认最先定义它的来源里的那个（后面拆分包里的同名类不会被加载）。 */
     private fun merged(each: (SymbolSource) -> Sequence<ClassView>): Sequence<ClassView> =

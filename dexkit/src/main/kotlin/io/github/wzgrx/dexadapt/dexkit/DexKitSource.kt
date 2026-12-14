@@ -63,11 +63,8 @@ class DexKitSource(
     private val byStringContains = ConcurrentHashMap<String, List<MethodView>>()
 
     override fun classByName(name: String): ClassView? = classCache.getOrLoad(name) {
-        try {
-            bridge.getClassData(descriptor(name))?.let(::KClass)
-        } catch (_: Exception) {
-            null
-        }
+        // 仅缓存底层明确返回 null 的缺失结果；瞬时异常与 CancellationException 直接向外传播，绝不写入永久负缓存 ABSENT
+        bridge.getClassData(descriptor(name))?.let(::KClass)
     }
 
     override fun classesUsingString(s: String): List<ClassView>? = classesByString[s]

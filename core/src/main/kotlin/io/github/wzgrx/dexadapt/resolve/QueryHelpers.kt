@@ -79,3 +79,50 @@ object QueryHelpers {
         return if (tied) null else best
     }
 }
+
+/**
+ * R8 Full Mode 水平类合并（`$r8$classId`）静态识别器：
+ * - 直接命中名为 `$r8$classId` 的鉴别字段时立即判定为合并类；
+ * - 当字段名被二次混淆或重命名时，按结构特征综合判定：
+ *   1. 类内存在 `public final int` 或带 `SYNTHETIC` 的非静态整型鉴别字段；
+ *   2. 存在带 `int` 参数且写入该鉴别字段（或无字段写元数据记录）的 `<init>` 构造方法；
+ *   3. 类内至少一个业务方法包含 `packed-switch` 或 `sparse-switch` 分支指令（且读取该鉴别字段或无字段读记录）。
+ */
+object R8MergeDetector {
+    /** R8 水平类合并默认合成鉴别字段名。 */
+    const val CLASS_ID_FIELD: String = "\$r8\$classId"
+
+    /** 判断类是否包含显式 `$r8$classId` 字段。 */
+    fun hasClassIdField(cls: ClassView): Boolean =
+        cls.fields.any { it.name == CLASS_ID_FIELD }
+
+    /** 判断 [cls] 是否具备 R8 水平类合并特征（兼容混淆重命名后的鉴别字段）。 */
+    fun isHorizontallyMerged(cls: ClassView): Boolean {
+        if (hasClassIdField(cls)) return true
+        val discFields = cls.fields.filter { f ->
+            !f.isStatic && f.type == "int" && (
+                (f.flags and AccessFlag.SYNTHETIC) != 0 ||
+                    ((f.flags and (AccessFlag.PUBLIC or AccessFlag.FINAL)) == (AccessFlag.PUBLIC or AccessFlag.FINAL))
+                )
+        }
+        if (discFields.isEmpty()) return false
+        val ctorsWithInt = cls.methods.filter { m -> m.name == "<init>" && "int" in m.params }
+        if (ctorsWithInt.isEmpty()) return false
+        val discKeys = discFields.mapTo(HashSet()) { "${it.owner}#${it.name}" }
+        val ctorWritesDisc = ctorsWithInt.any { ctor ->
+            ctor.fieldWrites.any { it in discKeys } ||
+                (ctor.fieldWrites.isEmpty() && ctor.fieldRefs.any { it in discKeys }) ||
+                (ctor.fieldWrites.isEmpty() && ctor.fieldRefs.isEmpty())
+        }
+        if (!ctorWritesDisc) return false
+        return cls.methods.any { m ->
+            m.name != "<init>" && m.name != "<clinit>" &&
+                m.opcodes.any { op -> op == "packed-switch" || op == "sparse-switch" } &&
+                (
+                    m.fieldReads.any { it in discKeys } ||
+                        (m.fieldReads.isEmpty() && m.fieldRefs.any { it in discKeys }) ||
+                        (m.fieldReads.isEmpty() && m.fieldRefs.isEmpty())
+                    )
+        }
+    }
+}

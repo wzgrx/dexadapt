@@ -1,0 +1,111 @@
+package io.github.wzgrx.dexadapt.android
+
+import android.annotation.SuppressLint
+import android.content.Context
+import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.apk.ApkLiteInspector
+import io.github.wzgrx.dexadapt.runtime.InstalledDexIdentityCache
+import java.io.File
+import java.util.concurrent.CancellationException
+
+/**
+ * Android 宿主版本、安装身份与早期上下文读取工具（兼容 API 33+ 与 Android 16/17 HiddenAPI 收紧）：
+ * - 优先使用显式传入的 [Context] / [HostApkInspector] 读取版本与安装信息；
+ * - 当 `Context` 不可用或反射 `ActivityThread` 受 HiddenAPI / 早期生命周期限制返回 null 时，
+ *   绝不崩溃，自动降级至零反射的 [ApkLiteInspector.readManifestSummary] 直接解析 `fallbackSourceDir` 的二进制 AXML！
+ */
+object HostVersion {
+    /** 读取宿主 64 位版本码（优先 `PackageManager`，失败且提供 [fallbackSourceDir] 时自动回退二进制 AXML）。 */
+    @JvmOverloads
+    fun readVersionCode(
+        packageName: String,
+        context: Context? = ownContext(packageName),
+        fallbackSourceDir: String? = null,
+    ): Long? {
+        if (context != null) {
+            HostApkInspector.inspectInstalled(context, packageName)?.let { return it.versionCode }
+        }
+        return HostApkInspector.detectFromSourceDir(fallbackSourceDir)?.versionCode
+    }
+
+    /** 读取宿主版本名（优先 `PackageManager`，失败且提供 [fallbackSourceDir] 时自动回退二进制 AXML）。 */
+    @JvmOverloads
+    fun readVersionName(
+        packageName: String,
+        context: Context? = ownContext(packageName),
+        fallbackSourceDir: String? = null,
+    ): String? {
+        if (context != null) {
+            HostApkInspector.inspectInstalled(context, packageName)?.let { return it.versionName }
+        }
+        return HostApkInspector.detectFromSourceDir(fallbackSourceDir)?.versionName
+    }
+
+    /** 生成宿主 APK 安装身份串（`path:size:lastUpdateTime`）；无 [Context] 时自动回退至 `fallbackSourceDir` 文件元数据。 */
+    @JvmOverloads
+    fun apkIdentity(
+        packageName: String,
+        context: Context? = ownContext(packageName),
+        fallbackSourceDir: String? = null,
+    ): String? {
+        if (context != null) {
+            HostApkInspector.inspectInstalled(context, packageName)?.let { info ->
+                return SymbolTable.apkIdentity(info.baseApk.absolutePath, info.baseApk.length(), info.lastUpdateTime)
+            }
+        }
+        val path = fallbackSourceDir?.takeIf { it.isNotBlank() } ?: return null
+        val file = File(path)
+        if (!file.isFile) return null
+        return SymbolTable.apkIdentity(file.absolutePath, file.length(), file.lastModified())
+    }
+
+    /** 构造 [InstalledDexIdentityCache.Installation]，自动筛除不含 `classes*.dex` 的纯资源/ABI 拆分包。 */
+    @JvmOverloads
+    fun installation(
+        versionCode: Long,
+        files: List<File>,
+        lastUpdateTime: Long = files.maxOfOrNull { it.lastModified() } ?: 0L,
+    ): InstalledDexIdentityCache.Installation {
+        val codeFiles = ApkLiteInspector.codeApks(files)
+        return InstalledDexIdentityCache.Installation(
+            versionCode = versionCode,
+            lastUpdateTime = lastUpdateTime,
+            files = codeFiles.ifEmpty { files.filter { it.isFile } },
+        )
+    }
+
+    /**
+     * 安全尝试获取当前进程或目标包 [Context]：
+     * 反射 `android.app.ActivityThread` 失败时（如 Android 16/17 HiddenAPI 限制或早期启动阶段）绝不抛出异常，安全返回 null。
+     */
+    @SuppressLint("PrivateApi")
+    fun ownContext(packageName: String? = null): Context? {
+        val app = try {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val curApp = atClass.getDeclaredMethod("currentApplication").apply { isAccessible = true }.invoke(null) as? Context
+            curApp ?: run {
+                val thread = atClass.getDeclaredMethod("currentActivityThread").apply { isAccessible = true }.invoke(null)
+                thread?.let {
+                    atClass.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(it) as? Context
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        if (packageName.isNullOrBlank() || app.packageName == packageName) return app
+        return try {
+            app.createPackageContext(packageName, Context.CONTEXT_IGNORE_SECURITY)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            app
+        }
+    }
+}

@@ -514,3 +514,96 @@ object FlutterSnapshotInspector {
         }
     }
 }
+
+/** Blutter 反编译产出的 `pp.txt` 单条 ObjectPool 记录（`[pp+0x1234] ...`）。 */
+data class BlutterPoolEntry(
+    val offset: Int,
+    val raw: String,
+)
+
+/**
+ * Blutter `pp.txt` Dart ObjectPool 索引：
+ * - 解析 `[pp+0x...]` 偏移及其对应的字符串、类名、函数名或对象描述（支持大小写十六进制、前导空格与多行对象块）；
+ * - 支持按关键字反查 `poolByteOffset` 集合，配合 [Arm64XrefScanner.scanDartObjectPoolLoads] 自动锚定目标指令虚拟地址。
+ */
+class BlutterPoolIndex(val entries: List<BlutterPoolEntry>) {
+    /** ObjectPool 字节偏移 → 原始文本描述映射。 */
+    val byOffset: Map<Int, String> = entries.associateTo(LinkedHashMap(entries.size * 2)) { it.offset to it.raw }
+
+    /** 查找描述文本包含 [query] 的所有 ObjectPool 字节偏移集合。 */
+    fun findOffsets(query: String, ignoreCase: Boolean = false): Set<Int> {
+        if (query.isEmpty()) return emptySet()
+        val out = LinkedHashSet<Int>()
+        for (entry in entries) {
+            if (entry.raw.contains(query, ignoreCase = ignoreCase)) {
+                val _ = out.add(entry.offset)
+            }
+        }
+        return out
+    }
+
+    /** 批量查找多个关键字各自命中的 ObjectPool 字节偏移集合。 */
+    fun findOffsetsForAll(queries: Collection<String>, ignoreCase: Boolean = false): Map<String, Set<Int>> {
+        val unique = queries.filter { it.isNotEmpty() }.distinct()
+        if (unique.isEmpty()) return emptyMap()
+        val buckets = LinkedHashMap<String, LinkedHashSet<Int>>(unique.size * 2)
+        for (q in unique) {
+            buckets[q] = LinkedHashSet()
+        }
+        for (entry in entries) {
+            for (q in unique) {
+                if (entry.raw.contains(q, ignoreCase = ignoreCase)) {
+                    val _ = buckets.getValue(q).add(entry.offset)
+                }
+            }
+        }
+        return buckets
+    }
+
+    companion object {
+        private val PP_LINE_REGEX = Regex("""^\s*\[\s*pp\s*\+\s*0[xX]([0-9a-fA-F]+)\s*]\s*(.*)$""", RegexOption.IGNORE_CASE)
+
+        /** 从磁盘文件读取并解析 Blutter `pp.txt`。 */
+        fun parsePpTxt(file: File): BlutterPoolIndex = parsePpText(file.readText(Charsets.UTF_8))
+
+        /** 从文本内容解析 Blutter `pp.txt` 风格 ObjectPool 记录。 */
+        fun parsePpText(text: String): BlutterPoolIndex {
+            val parsed = ArrayList<BlutterPoolEntry>()
+            var currentOffset: Int? = null
+            val currentBody = StringBuilder()
+
+            fun flushCurrent() {
+                val off = currentOffset ?: return
+                parsed += BlutterPoolEntry(off, currentBody.toString().trimEnd())
+                currentOffset = null
+                currentBody.setLength(0)
+            }
+
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.trimEnd('\r')
+                val match = PP_LINE_REGEX.matchEntire(line)
+                if (match != null) {
+                    flushCurrent()
+                    val offLong = match.groupValues[1].toLongOrNull(16)
+                    if (offLong != null && offLong in 0L..Int.MAX_VALUE.toLong()) {
+                        currentOffset = offLong.toInt()
+                        val _ = currentBody.append(match.groupValues[2].trimEnd())
+                    }
+                } else if (currentOffset != null) {
+                    if (line.isBlank()) {
+                        flushCurrent()
+                    } else if (line.startsWith(" ") || line.startsWith("\t") || line.trim() == "}") {
+                        if (currentBody.isNotEmpty()) {
+                            val _ = currentBody.append('\n')
+                        }
+                        val _ = currentBody.append(line.trimEnd())
+                    } else {
+                        flushCurrent()
+                    }
+                }
+            }
+            flushCurrent()
+            return BlutterPoolIndex(parsed)
+        }
+    }
+}

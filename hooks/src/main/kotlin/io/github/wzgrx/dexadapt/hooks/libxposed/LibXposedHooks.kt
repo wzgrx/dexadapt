@@ -23,6 +23,48 @@ import java.util.concurrent.CancellationException
  *   [replaceGuardedHook]（零空窗原子热替换）以及 [AliasSymbol] 全系列重载。
  */
 
+/**
+ * 无 Lambda 宿主原方法调用边界：
+ * 直接转发至 `XposedInterface.Chain.proceed*`，确保当宿主原方法内部抛异常时，
+ * 异常栈自顶向下在遇见模块任何 Lambda 帧之前即命中本边界类名，彻底杜绝 R8 混淆前后 `CrashGuard` 误判。
+ */
+internal object XposedHostBoundary : SafeHook.HostCallBridge {
+    private val UNSET_THIS = Any()
+
+    init {
+        SafeHook.registerHostCallBoundary(XposedHostBoundary::class.java.name)
+    }
+
+    override fun invokeHost(target: Any?, arg1: Any?, arg2: Any?): Any? {
+        val chain = target as XposedInterface.Chain
+        @Suppress("UNCHECKED_CAST")
+        val args = arg2 as Array<out Any?>?
+        val hasCustomThis = arg1 !== UNSET_THIS && arg1 != null && arg1 !== chain.thisObject
+        return when {
+            hasCustomThis && args != null -> chain.proceedWith(arg1, args)
+            hasCustomThis -> chain.proceedWith(arg1)
+            args != null -> chain.proceed(args)
+            else -> chain.proceed()
+        }
+    }
+
+    @JvmStatic
+    fun proceed(chain: XposedInterface.Chain): Any? =
+        SafeHook.ChainCall.invokeHostThrough(this, chain, UNSET_THIS, null)
+
+    @JvmStatic
+    fun proceedArgs(chain: XposedInterface.Chain, args: Array<out Any?>): Any? =
+        SafeHook.ChainCall.invokeHostThrough(this, chain, UNSET_THIS, args)
+
+    @JvmStatic
+    fun proceedWith(chain: XposedInterface.Chain, thisObject: Any): Any? =
+        SafeHook.ChainCall.invokeHostThrough(this, chain, thisObject, null)
+
+    @JvmStatic
+    fun proceedWithArgs(chain: XposedInterface.Chain, thisObject: Any, args: Array<out Any?>): Any? =
+        SafeHook.ChainCall.invokeHostThrough(this, chain, thisObject, args)
+}
+
 /** 包装 [XposedInterface.Chain]，记录 `proceed*` 幂等结果并用 [SafeHook.HostThrew] 隔离宿主原方法抛出的异常。 */
 private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : XposedInterface.Chain {
     private var proceeded = false
@@ -34,20 +76,30 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
     override fun getArgs(): List<Any?> = delegate.args
     override fun getArg(index: Int): Any? = delegate.getArg(index)
 
-    override fun proceed(): Any? = runOriginal { delegate.proceed() }
-    override fun proceed(args: Array<out Any?>): Any? = runOriginal { delegate.proceed(args) }
-    override fun proceedWith(thisObject: Any): Any? = runOriginal { delegate.proceedWith(thisObject) }
+    override fun proceed(): Any? = runOriginal(KIND_PROCEED, null, null)
+    override fun proceed(args: Array<out Any?>): Any? = runOriginal(KIND_PROCEED_ARGS, null, args)
+    override fun proceedWith(thisObject: Any): Any? = runOriginal(KIND_PROCEED_WITH, thisObject, null)
     override fun proceedWith(thisObject: Any, args: Array<out Any?>): Any? =
-        runOriginal { delegate.proceedWith(thisObject, args) }
+        runOriginal(KIND_PROCEED_WITH_ARGS, thisObject, args)
 
-    private fun runOriginal(call: () -> Any?): Any? {
+    private fun runOriginal(kind: Int, thisObj: Any?, args: Array<out Any?>?): Any? {
         if (proceeded) {
             cachedError?.let { throw SafeHook.HostThrew(it) }
             return cachedResult
         }
         proceeded = true
         return try {
-            val out = SafeHook.ChainCall.invokeHostBoundary(call)
+            val out = when (kind) {
+                KIND_PROCEED -> XposedHostBoundary.proceed(delegate)
+                KIND_PROCEED_ARGS -> if (args != null) XposedHostBoundary.proceedArgs(delegate, args) else XposedHostBoundary.proceed(delegate)
+                KIND_PROCEED_WITH -> if (thisObj != null) XposedHostBoundary.proceedWith(delegate, thisObj) else XposedHostBoundary.proceed(delegate)
+                KIND_PROCEED_WITH_ARGS -> if (thisObj != null && args != null) {
+                    XposedHostBoundary.proceedWithArgs(delegate, thisObj, args)
+                } else {
+                    XposedHostBoundary.proceed(delegate)
+                }
+                else -> XposedHostBoundary.proceed(delegate)
+            }
             cachedResult = out
             out
         } catch (e: CancellationException) {
@@ -65,7 +117,7 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
         if (!proceeded) {
             proceeded = true
             return try {
-                val out = SafeHook.ChainCall.invokeHostBoundary { delegate.proceed() }
+                val out = XposedHostBoundary.proceed(delegate)
                 cachedResult = out
                 out
             } catch (t: Throwable) {
@@ -75,6 +127,13 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
         }
         cachedError?.let { throw it }
         return cachedResult
+    }
+
+    private companion object {
+        const val KIND_PROCEED = 0
+        const val KIND_PROCEED_ARGS = 1
+        const val KIND_PROCEED_WITH = 2
+        const val KIND_PROCEED_WITH_ARGS = 3
     }
 }
 
@@ -86,7 +145,7 @@ private fun buildHooker(
     body: (XposedInterface.Chain) -> Any?,
 ): XposedInterface.Hooker = XposedInterface.Hooker { chain ->
     if (!gate.contractOpen) {
-        return@Hooker chain.proceed().also {
+        return@Hooker XposedHostBoundary.proceed(chain).also {
             gate.record(chain.thisObject, chain.args, it, hooks.isMainThread())
         }
     }
@@ -98,8 +157,9 @@ private fun buildHooker(
             body(chain)
         }
     }
-    if (!gate.allowExecution()) {
-        return@Hooker chain.proceed()
+    val permit = breaker?.acquirePermit(gate.breakerKey, gate.symbolId, gate.featureId, hooks.linker.table)
+    if (permit != null && !permit.allowed) {
+        return@Hooker XposedHostBoundary.proceed(chain)
     }
     val guarded = GuardedXposedChain(chain)
     val featureId = gate.featureId ?: gate.symbolId
@@ -110,25 +170,25 @@ private fun buildHooker(
         } else {
             body(guarded)
         }
-        gate.recordSuccess()
+        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
         out
     } catch (ht: SafeHook.HostThrew) {
-        gate.recordSuccess()
+        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
         throw ht.hostCause
     } catch (tt: SafeHook.ThrowToHost) {
-        gate.recordSuccess()
+        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
         throw tt.target
     } catch (_: SafeHook.SkipHook) {
-        gate.recordSuccess()
+        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
         guarded.fallbackOriginal()
     } catch (e: CancellationException) {
-        gate.releaseHalfOpenProbe()
+        breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
         throw e
     } catch (e: VirtualMachineError) {
-        gate.releaseHalfOpenProbe()
+        breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
         throw e
     } catch (err: Throwable) {
-        val _ = gate.recordFailure(err)
+        val _ = breaker?.recordFailure(gate.breakerKey, err, permit, gate.symbolId, gate.featureId, hooks.linker.table)
         guarded.fallbackOriginal()
     } finally {
         activeStack?.pop(stackToken)
@@ -176,6 +236,7 @@ fun XposedInterface.hook(
         } catch (_: Throwable) {
             // 反优化失败不阻断挂钩
         }
+        val _ = deoptimizeCallers(hooks, symbol)
     }
     val builder = hook(member)
     val _ = builder.setId(symbol.id)
@@ -204,6 +265,7 @@ fun XposedInterface.hook(
         } catch (_: Throwable) {
             // 忽略反优化异常
         }
+        val _ = deoptimizeCallers(hooks, symbol)
     }
     val builder = hook(member)
     val _ = builder.setId(symbol.id)
@@ -229,20 +291,11 @@ fun XposedInterface.hookSafe(
     configure(builder)
     builder.intercept { chain ->
         if (!gate.contractOpen) {
-            return@intercept chain.proceed().also {
+            return@intercept XposedHostBoundary.proceed(chain).also {
                 gate.record(chain.thisObject, chain.args, it, hooks.isMainThread())
             }
         }
-        val call = SafeHook.ChainCall(chain.thisObject, chain.args) { targetThis, targetArgs ->
-            when {
-                targetThis != null && targetThis !== chain.thisObject && targetArgs != null ->
-                    chain.proceedWith(targetThis, targetArgs)
-                targetThis != null && targetThis !== chain.thisObject ->
-                    chain.proceedWith(targetThis)
-                targetArgs != null -> chain.proceed(targetArgs)
-                else -> chain.proceed()
-            }
-        }
+        val call = SafeHook.ChainCall(chain.thisObject, chain.args, XposedHostBoundary, chain)
         val runBody: (SafeHook.ChainCall) -> Any? = if (autoSnapshot) {
             { c -> hooks.linker.withSnapshot { body(c) } }
         } else {
@@ -338,6 +391,41 @@ fun XposedInterface.deoptimizeAll(hooks: SymbolHooks, symbols: Iterable<Symbol>)
         }
     }
     return out
+}
+
+/**
+ * ART 15–17 方法内联防御：对符号表中记录的 [symbol] 调用者列表（`SymbolTable.deoptimizeCallers`）逐一调用
+ * API 102 `deoptimize(caller)`，破除调用方已将目标短方法内联进机器码导致的漏 Hook 问题。
+ * 返回成功反优化的调用者数量。
+ */
+fun XposedInterface.deoptimizeCallers(hooks: SymbolHooks, symbol: MethodSymbol): Int =
+    deoptimizeCallersById(hooks, symbol.id)
+
+/** 面向指向方法的 [AliasSymbol] 的调用者批量反优化（优先查别名自身，缺失时回落目标符号 ID）。 */
+fun XposedInterface.deoptimizeCallers(hooks: SymbolHooks, symbol: AliasSymbol): Int {
+    val table = hooks.linker.table ?: return 0
+    val targetId = if (symbol.id in table.deoptimizeCallers) symbol.id else (symbol.canonicalTarget()?.id ?: symbol.id)
+    return deoptimizeCallersById(hooks, targetId)
+}
+
+private fun XposedInterface.deoptimizeCallersById(hooks: SymbolHooks, symbolId: String): Int {
+    val signatures = hooks.linker.table?.deoptimizeCallers?.get(symbolId).orEmpty()
+    if (signatures.isEmpty()) return 0
+    var count = 0
+    for (sig in signatures) {
+        val executable = hooks.linker.resolveExecutableOrNull(sig) ?: continue
+        val ok = try {
+            deoptimize(executable)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        if (ok) count++
+    }
+    return count
 }
 
 /** 封装 API 102 `getInvoker(Method)`，获取可绕过当前 Hook 链直调宿主原方法的调用器。 */

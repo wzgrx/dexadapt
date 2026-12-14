@@ -109,7 +109,8 @@ internal object JointSolver {
             val iter = domI.iterator()
             while (iter.hasNext()) {
                 val vi = iter.next()
-                val supported = domJ.any { vj -> edge.check(vi, vj) }
+                // 自环约束（xi == xj）必须校验同一候选自身满足 edge.check(vi, vi)，不可与其他候选混配
+                val supported = if (xi == xj) edge.check(vi, vi) else domJ.any { vj -> edge.check(vi, vj) }
                 if (!supported) {
                     iter.remove()
                     revised = true
@@ -122,14 +123,15 @@ internal object JointSolver {
                 )
             }
             if (revised) {
-                for ((xk, reverseEdge) in neighbors.getValue(xi)) {
+                // 先按相邻变量 ID 去重，避免多条并行约束导致同一邻居的反向弧被重复入队
+                val adjacentIds = neighbors.getValue(xi).mapTo(LinkedHashSet()) { it.first }
+                for (xk in adjacentIds) {
                     if (xk == xj) continue
                     for ((target, edgeFromK) in neighbors.getValue(xk)) {
                         if (target == xi) {
                             queue.addLast(xk to edgeFromK)
                         }
                     }
-                    val _ = reverseEdge
                 }
             }
         }
@@ -140,7 +142,7 @@ internal object JointSolver {
 
         fun isConsistent(varId: String, value: Candidate): Boolean {
             for ((otherId, edge) in neighbors.getValue(varId)) {
-                val otherVal = current[otherId] ?: continue
+                val otherVal = if (otherId == varId) value else (current[otherId] ?: continue)
                 if (!edge.check(value, otherVal)) return false
             }
             return true
@@ -184,15 +186,21 @@ internal object JointSolver {
             else -> {
                 val diffsByMember = LinkedHashMap<String, List<CandidateDiff>>()
                 for (id in memberIds) {
-                    val distinctCands = solutions.map { it.getValue(id) }.distinctBy { it.label }
-                    diffsByMember[id] = distinctCands.mapIndexed { idx, cand ->
-                        val peerSummary = solutions.getOrNull(idx)?.entries
-                            ?.filter { it.key != id }
-                            ?.joinToString(", ") { "${it.key}=${it.value.label}" }
-                            .orEmpty()
+                    val grouped = LinkedHashMap<String, MutableList<Pair<Int, Map<String, Candidate>>>>()
+                    solutions.forEachIndexed { solIdx, sol ->
+                        val label = sol.getValue(id).label
+                        grouped.getOrPut(label) { ArrayList() } += (solIdx to sol)
+                    }
+                    diffsByMember[id] = grouped.map { (candLabel, matchingSolutions) ->
+                        val features = matchingSolutions.mapNotNull { (solIdx, sol) ->
+                            val peerSummary = sol.entries
+                                .filter { it.key != id }
+                                .joinToString(", ") { "${it.key}=${it.value.label}" }
+                            if (peerSummary.isEmpty()) null else "solution#$solIdx: $peerSummary"
+                        }
                         CandidateDiff(
-                            candidate = cand.label,
-                            distinguishingFeatures = if (peerSummary.isEmpty()) emptyList() else listOf("solution#$idx: $peerSummary"),
+                            candidate = candLabel,
+                            distinguishingFeatures = features,
                         )
                     }
                 }

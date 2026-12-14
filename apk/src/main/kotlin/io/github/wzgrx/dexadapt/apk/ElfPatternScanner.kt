@@ -7,15 +7,18 @@ import java.nio.channels.SeekableByteChannel
  * AOB（Array of Bytes）掩码字节模式，支持精确字节与通配符（`??` / `?` 及半字节掩码如 `9?`、`?1`）。
  */
 class BytePattern(
-    val bytes: ByteArray,
-    val mask: ByteArray,
+    bytes: ByteArray,
+    mask: ByteArray,
 ) {
+    val bytes: ByteArray = bytes.copyOf()
+    val mask: ByteArray = mask.copyOf()
+
     init {
-        require(bytes.isNotEmpty()) { "字节模式不能为空" }
-        require(bytes.size == mask.size) { "字节数组与掩码长度不一致：${bytes.size} != ${mask.size}" }
+        require(this.bytes.isNotEmpty()) { "字节模式不能为空" }
+        require(this.bytes.size == this.mask.size) { "字节数组与掩码长度不一致：${this.bytes.size} != ${this.mask.size}" }
         // 预先将字节与掩码按位与归一化，加速扫描热路径
-        for (i in bytes.indices) {
-            bytes[i] = (bytes[i].toInt() and mask[i].toInt()).toByte()
+        for (i in this.bytes.indices) {
+            this.bytes[i] = (this.bytes[i].toInt() and this.mask[i].toInt()).toByte()
         }
     }
 

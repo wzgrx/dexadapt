@@ -598,6 +598,40 @@ class SymbolLinker(
         Result.failure(e)
     }
 
+    /**
+     * 按方法签名（`owner#name(p1,p2)ret`）沿多 `ClassLoader` 优先级链解析对应的 `Method` 或 `Constructor`；
+     * 解析失败返回 null（供 ART 15–17 `deoptimizeCallers` 等运行时辅助能力复用）。
+     */
+    fun resolveExecutableOrNull(signature: String): Executable? {
+        val hash = signature.indexOf('#')
+        val open = signature.indexOf('(', hash + 1)
+        val close = signature.indexOf(')', open + 1)
+        if (hash <= 0 || open <= hash + 1 || close < open) return null
+        val ownerName = signature.substring(0, hash)
+        val methodName = signature.substring(hash + 1, open)
+        if (methodName == "<clinit>") return null
+        val paramsPart = signature.substring(open + 1, close)
+        val paramNames = if (paramsPart.isEmpty()) emptyList() else paramsPart.split(',')
+        val retName = signature.substring(close + 1)
+        return try {
+            val owner = load(ownerName)
+            val paramClasses = paramNames.map(::load).toTypedArray()
+            if (methodName == "<init>") {
+                owner.getDeclaredConstructor(*paramClasses)
+            } else {
+                val m = owner.getDeclaredMethod(methodName, *paramClasses)
+                if (retName.isNotEmpty() && m.returnType != load(retName)) return null
+                m
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun load(name: String): Class<*> {
         PRIMITIVES[name]?.let { return it }
         if (name.endsWith("[]")) return java.lang.reflect.Array.newInstance(load(name.removeSuffix("[]")), 0).javaClass

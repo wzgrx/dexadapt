@@ -3,6 +3,7 @@ package io.github.wzgrx.dexadapt.runtime
 import io.github.wzgrx.dexadapt.SymbolTable
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 生产级 Hook 熔断器（`CLOSED -> OPEN -> HALF_OPEN`）：
@@ -80,6 +81,13 @@ class HookCircuitBreaker(
         val openedAtMs: Long,
     )
 
+    /** 单次放行凭据：绑定进入时的状态代际与是否为半开试探探针，防止旧在途调用迟到误关或误杀新半开探针。 */
+    data class ExecutionPermit(
+        val allowed: Boolean,
+        val generation: Long,
+        val isHalfOpenProbe: Boolean,
+    )
+
     private data class TableStamp(
         val packageName: String,
         val versionCode: Long,
@@ -87,11 +95,13 @@ class HookCircuitBreaker(
         val catalog: String,
     )
 
-    private class Slot {
+    private class Slot(initialGeneration: Long) {
         var state: BreakerState = BreakerState.CLOSED
+        var generation: Long = initialGeneration
         var consecutiveFailures: Int = 0
         var halfOpenSuccesses: Int = 0
         var halfOpenProbeInFlight: Boolean = false
+        var activeProbeGeneration: Long = -1L
         var openedAtMs: Long = 0L
         val failureTimestamps: ArrayDeque<Long> = ArrayDeque()
 
@@ -107,10 +117,29 @@ class HookCircuitBreaker(
         }
     }
 
+    private val generationSeq = AtomicLong(0L)
+    private val baseGeneration = AtomicLong(0L)
     private val slots = ConcurrentHashMap<String, Slot>()
+    private val threadPermits = ThreadLocal<HashMap<String, ExecutionPermit>?>()
     private val tableLock = Any()
     @Volatile
     private var lastTableStamp: TableStamp? = null
+
+    private fun saveThreadPermit(key: String, permit: ExecutionPermit) {
+        var map = threadPermits.get()
+        if (map == null) {
+            map = HashMap(4)
+            threadPermits.set(map)
+        }
+        map[key] = permit
+    }
+
+    private fun consumeThreadPermit(key: String): ExecutionPermit? {
+        val map = threadPermits.get() ?: return null
+        val permit = map.remove(key)
+        if (map.isEmpty()) threadPermits.remove()
+        return permit
+    }
 
     /** 查询指定熔断键的当前状态（若冷却期已过，会反馈为 [BreakerState.HALF_OPEN] 语义但不提前占用探针）。 */
     fun state(key: String): BreakerState {
@@ -156,29 +185,33 @@ class HookCircuitBreaker(
     }
 
     /**
-     * 申请执行权限：
-     * - `CLOSED` 放行；
+     * 申请执行许可并返回带代际令牌的 [ExecutionPermit]：
+     * - `CLOSED` 放行，标记 `isHalfOpenProbe = false` 并绑定当前代际；
      * - `OPEN` 且冷却未到拒绝；
-     * - `OPEN` 且冷却到期时切入 `HALF_OPEN` 并仅放行单个试探请求，避免并发惊群。
+     * - `OPEN` 且冷却到期或 `HALF_OPEN` 无在途探针时递增代际，仅放行单个试探探针（`isHalfOpenProbe = true`）。
      */
-    fun allowExecution(
+    fun acquirePermit(
         key: String,
         symbolId: String = key,
         featureId: String? = null,
         table: SymbolTable? = null,
-    ): Boolean {
-        val slot = slots[key] ?: return true
+    ): ExecutionPermit {
+        val baseGen = baseGeneration.get()
+        val slot = slots[key] ?: return ExecutionPermit(allowed = true, generation = baseGen, isHalfOpenProbe = false)
         val now = clockMs()
         var transitionEvent: BreakerEvent? = null
-        val allowed = synchronized(slot) {
+        val permit = synchronized(slot) {
             when (slot.state) {
-                BreakerState.CLOSED -> true
+                BreakerState.CLOSED -> ExecutionPermit(allowed = true, generation = slot.generation, isHalfOpenProbe = false)
                 BreakerState.OPEN -> {
                     if (policy.cooldownMs > 0L && now - slot.openedAtMs >= policy.cooldownMs) {
                         val prev = slot.state
+                        val nextGen = generationSeq.incrementAndGet()
                         slot.state = BreakerState.HALF_OPEN
+                        slot.generation = nextGen
                         slot.halfOpenSuccesses = 0
                         slot.halfOpenProbeInFlight = true
+                        slot.activeProbeGeneration = nextGen
                         slot.pruneWindow(now, policy.windowMs)
                         transitionEvent = buildEvent(
                             key = key,
@@ -192,58 +225,108 @@ class HookCircuitBreaker(
                             table = table,
                             nowMs = now,
                         )
-                        true
+                        ExecutionPermit(allowed = true, generation = nextGen, isHalfOpenProbe = true)
                     } else {
-                        false
+                        ExecutionPermit(allowed = false, generation = slot.generation, isHalfOpenProbe = false)
                     }
                 }
                 BreakerState.HALF_OPEN -> {
                     if (slot.halfOpenProbeInFlight) {
-                        false
+                        ExecutionPermit(allowed = false, generation = slot.generation, isHalfOpenProbe = false)
                     } else {
+                        val nextGen = generationSeq.incrementAndGet()
+                        slot.generation = nextGen
                         slot.halfOpenProbeInFlight = true
-                        true
+                        slot.activeProbeGeneration = nextGen
+                        ExecutionPermit(allowed = true, generation = nextGen, isHalfOpenProbe = true)
                     }
                 }
             }
         }
         transitionEvent?.let(::emit)
-        return allowed
+        return permit
     }
 
-    /** 记录一次成功执行：清零连续失败，若在半开态且达标则恢复为闭合。 */
+    /**
+     * 申请执行权限（兼容旧布尔签名；放行时在当前线程暂存 [ExecutionPermit]，供同线程后续 [recordSuccess] / [recordFailure] 校验代际）：
+     * - `CLOSED` 放行；
+     * - `OPEN` 且冷却未到拒绝；
+     * - `OPEN` 且冷却到期时切入 `HALF_OPEN` 并仅放行单个试探请求，避免并发惊群。
+     */
+    fun allowExecution(
+        key: String,
+        symbolId: String = key,
+        featureId: String? = null,
+        table: SymbolTable? = null,
+    ): Boolean {
+        val permit = acquirePermit(key, symbolId, featureId, table)
+        if (permit.allowed) {
+            saveThreadPermit(key, permit)
+        }
+        return permit.allowed
+    }
+
+    /** 记录一次成功执行：清零连续失败，若在半开态且代际校验通过且达标则恢复为闭合。 */
     fun recordSuccess(
         key: String,
         symbolId: String = key,
         featureId: String? = null,
         table: SymbolTable? = null,
     ) {
+        recordSuccess(key, consumeThreadPermit(key), symbolId, featureId, table)
+    }
+
+    /** 使用显式放行凭据 [permit] 记录一次成功执行，严格拒绝旧代际在途调用误改 `CLOSED` / `HALF_OPEN` 状态。 */
+    fun recordSuccess(
+        key: String,
+        permit: ExecutionPermit?,
+        symbolId: String = key,
+        featureId: String? = null,
+        table: SymbolTable? = null,
+    ) {
+        if (permit != null && !permit.allowed) return
         val slot = slots[key] ?: return
         val now = clockMs()
         var transitionEvent: BreakerEvent? = null
         synchronized(slot) {
-            slot.consecutiveFailures = 0
-            if (slot.state == BreakerState.HALF_OPEN) {
-                slot.halfOpenProbeInFlight = false
-                slot.halfOpenSuccesses++
-                if (slot.halfOpenSuccesses >= policy.halfOpenSuccessesToClose) {
-                    val prev = slot.state
-                    slot.state = BreakerState.CLOSED
-                    slot.halfOpenSuccesses = 0
-                    slot.openedAtMs = 0L
-                    slot.failureTimestamps.clear()
-                    transitionEvent = buildEvent(
-                        key = key,
-                        symbolId = symbolId,
-                        featureId = featureId,
-                        prev = prev,
-                        next = BreakerState.CLOSED,
-                        consecutive = 0,
-                        windowCount = 0,
-                        error = null,
-                        table = table,
-                        nowMs = now,
-                    )
+            when (slot.state) {
+                BreakerState.CLOSED -> {
+                    if (permit == null || (!permit.isHalfOpenProbe && permit.generation == slot.generation)) {
+                        slot.consecutiveFailures = 0
+                    }
+                }
+                BreakerState.OPEN -> {
+                    // 熔断打开后忽略旧代际迟到成功
+                }
+                BreakerState.HALF_OPEN -> {
+                    if (permit != null && (!permit.isHalfOpenProbe || permit.generation != slot.activeProbeGeneration)) {
+                        // 非本次半开探针（如早期 CLOSED 期慢速调用迟到返回）绝不可释放探针或关闭熔断器
+                        return@synchronized
+                    }
+                    slot.consecutiveFailures = 0
+                    slot.halfOpenProbeInFlight = false
+                    slot.activeProbeGeneration = -1L
+                    slot.halfOpenSuccesses++
+                    if (slot.halfOpenSuccesses >= policy.halfOpenSuccessesToClose) {
+                        val prev = slot.state
+                        slot.state = BreakerState.CLOSED
+                        slot.generation = generationSeq.incrementAndGet()
+                        slot.halfOpenSuccesses = 0
+                        slot.openedAtMs = 0L
+                        slot.failureTimestamps.clear()
+                        transitionEvent = buildEvent(
+                            key = key,
+                            symbolId = symbolId,
+                            featureId = featureId,
+                            prev = prev,
+                            next = BreakerState.CLOSED,
+                            consecutive = 0,
+                            windowCount = 0,
+                            error = null,
+                            table = table,
+                            nowMs = now,
+                        )
+                    }
                 }
             }
         }
@@ -257,12 +340,46 @@ class HookCircuitBreaker(
         symbolId: String = key,
         featureId: String? = null,
         table: SymbolTable? = null,
+    ): BreakerState = recordFailure(key, error, consumeThreadPermit(key), symbolId, featureId, table)
+
+    /** 使用显式放行凭据 [permit] 记录一次模块侧失败，统一校验 `CLOSED` / `OPEN` / `HALF_OPEN` 代际防止旧在途调用误记故障。 */
+    fun recordFailure(
+        key: String,
+        error: Throwable,
+        permit: ExecutionPermit?,
+        symbolId: String = key,
+        featureId: String? = null,
+        table: SymbolTable? = null,
     ): BreakerState {
-        val slot = slots.computeIfAbsent(key) { Slot() }
+        if (permit != null && !permit.allowed) return state(key)
+        val baseGen = baseGeneration.get()
+        val existing = slots[key]
+        if (existing == null && permit != null && (permit.isHalfOpenProbe || permit.generation != baseGen)) {
+            return BreakerState.CLOSED
+        }
+        val slot = existing ?: slots.computeIfAbsent(key) { Slot(baseGen) }
         val now = clockMs()
         var event: BreakerEvent? = null
         val nextState = synchronized(slot) {
             val prev = slot.state
+            // 统一代际语义：旧代际迟到失败不可计入新一轮 CLOSED、不可破坏 HALF_OPEN 活跃探针、不可延长 OPEN 冷却计时
+            if (permit != null) {
+                when (prev) {
+                    BreakerState.CLOSED -> {
+                        if (permit.isHalfOpenProbe || permit.generation != slot.generation) {
+                            return@synchronized prev
+                        }
+                    }
+                    BreakerState.HALF_OPEN -> {
+                        if (!permit.isHalfOpenProbe || permit.generation != slot.activeProbeGeneration) {
+                            return@synchronized prev
+                        }
+                    }
+                    BreakerState.OPEN -> {
+                        return@synchronized prev
+                    }
+                }
+            }
             slot.consecutiveFailures++
             if (policy.windowMs > 0L) {
                 slot.pruneWindow(now, policy.windowMs)
@@ -274,10 +391,12 @@ class HookCircuitBreaker(
                 windowCount >= policy.maxFailuresInWindow
             if (prev == BreakerState.HALF_OPEN) {
                 slot.halfOpenProbeInFlight = false
+                slot.activeProbeGeneration = -1L
                 slot.halfOpenSuccesses = 0
             }
             if (shouldOpen) {
                 slot.state = BreakerState.OPEN
+                slot.generation = generationSeq.incrementAndGet()
                 slot.openedAtMs = now
             }
             event = buildEvent(
@@ -311,21 +430,22 @@ class HookCircuitBreaker(
         fallback: () -> T,
         action: () -> T,
     ): T {
-        if (!allowExecution(key, symbolId, featureId, table)) {
+        val permit = acquirePermit(key, symbolId, featureId, table)
+        if (!permit.allowed) {
             return fallback()
         }
         return try {
             val result = action()
-            recordSuccess(key, symbolId, featureId, table)
+            recordSuccess(key, permit, symbolId, featureId, table)
             result
         } catch (e: CancellationException) {
-            releaseHalfOpenProbe(key)
+            releaseHalfOpenProbe(key, permit)
             throw e
         } catch (e: VirtualMachineError) {
-            releaseHalfOpenProbe(key)
+            releaseHalfOpenProbe(key, permit)
             throw e
         } catch (e: Throwable) {
-            val _ = recordFailure(key, e, symbolId, featureId, table)
+            val _ = recordFailure(key, e, permit, symbolId, featureId, table)
             fallback()
         }
     }
@@ -335,9 +455,12 @@ class HookCircuitBreaker(
         val _ = slots.remove(key)
     }
 
-    /** 复位全部熔断状态。 */
+    /** 复位全部熔断状态并推进基础代际，阻止复位前在途旧凭据污染新周期。 */
     fun resetAll() {
-        slots.clear()
+        synchronized(tableLock) {
+            baseGeneration.set(generationSeq.incrementAndGet())
+            slots.clear()
+        }
     }
 
     /**
@@ -352,6 +475,7 @@ class HookCircuitBreaker(
             val prev = lastTableStamp
             lastTableStamp = nextStamp
             if (prev == null || prev == nextStamp) return false
+            baseGeneration.set(generationSeq.incrementAndGet())
             slots.clear()
             return true
         }
@@ -359,10 +483,20 @@ class HookCircuitBreaker(
 
     /** 释放因取消或 VM 异常而中断的半开探针占位，避免熔断器永久卡死在 `HALF_OPEN`。 */
     fun releaseHalfOpenProbe(key: String) {
+        releaseHalfOpenProbe(key, consumeThreadPermit(key))
+    }
+
+    /** 使用显式放行凭据 [permit] 释放半开探针占位，拒绝旧代际或未放行凭据误释放新探针。 */
+    fun releaseHalfOpenProbe(key: String, permit: ExecutionPermit?) {
+        if (permit != null && !permit.allowed) return
         val slot = slots[key] ?: return
         synchronized(slot) {
             if (slot.state == BreakerState.HALF_OPEN) {
+                if (permit != null && (!permit.isHalfOpenProbe || permit.generation != slot.activeProbeGeneration)) {
+                    return@synchronized
+                }
                 slot.halfOpenProbeInFlight = false
+                slot.activeProbeGeneration = -1L
             }
         }
     }
@@ -400,10 +534,9 @@ class HookCircuitBreaker(
             cb.onEvent(event)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // 遥测异常绝不影响宿主主路径
+        } catch (_: LinkageError) {
         }
     }
 

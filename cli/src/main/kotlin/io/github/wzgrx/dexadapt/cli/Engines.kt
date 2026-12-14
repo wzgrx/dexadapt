@@ -42,6 +42,13 @@ object Engines {
 
     fun open(path: File, engine: Engine): Opened = open(identify(path), engine)
 
+    /** 仅加载 DEX 元数据与字符串段（跳过 v5 索引缓存中的方法体段），服务 `libs` 等轻量命令大幅降低内存与耗时。 */
+    fun openMetadataOnly(path: File): Opened {
+        val input = identify(path)
+        val sources = input.code.map { (file, digest) -> DexIndex.loadMetadataOnlyWithIdentity(file, digest) }
+        return Opened(input.set, input.info, combineSource(sources), {}, sources)
+    }
+
     internal fun open(input: Input, engine: Engine): Opened {
         val (set, info, withCode) = input.let { Triple(it.set, it.info, it.code) }
         val arsc = try {

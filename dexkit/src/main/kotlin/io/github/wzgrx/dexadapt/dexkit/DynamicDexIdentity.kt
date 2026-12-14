@@ -35,19 +35,24 @@ object DynamicDexIdentity {
 
     /**
      * 为运行中的 [ClassLoader] 计算确定性 64 位小写 SHA-256 身份：
-     * 1. 优先反射检查 Android `BaseDexClassLoader.pathList.dexElements` 中的物理 APK/DEX/JAR 文件或内存 DEX 元数据；
+     * 1. 优先反射检查 Android `BaseDexClassLoader.pathList.dexElements` 中的物理 APK/DEX/JAR 文件并按真实字节算摘要；
+     *    严禁将 ART `DexFile.mCookie`（ASLR 堆指针）混入持久化身份令牌；
      * 2. 兼容 JVM `URLClassLoader` 本地文件/URL 集合；
-     * 3. 若未提取到物理文件且传入了 [bridge]，尝试通过 `bridge.exportDexFile(...)` 到临时目录计算真实内存 DEX 内容摘要后立即清理；
-     * 4. 最终兜底结合 `PREFIX`、加载器类名、字符串描述与 `bridge?.dexNum` 生成确定性 64 位 SHA-256（绝不返回非法字面量）。
+     * 3. 只要未提取到物理文件或检测到内存/不可读 DEX 且传入了 [bridge]，立即通过 `bridge.exportDexFile(...)` 计算真实内容 SHA-256；
+     * 4. 仅在无 [bridge] 或导出失败时才退化到不含 ASLR 指针与对象内存地址的稳定元数据，保证跨冷启 100% 确定一致。
      */
     fun ofClassLoader(loader: ClassLoader, bridge: DexKitBridge? = null): String {
         val tokens = ArrayList<String>()
-        collectBaseDexElements(loader, tokens)
+        val fallbackMeta = ArrayList<String>()
+        val hasInMemoryOrUnreadable = collectBaseDexElements(loader, tokens, fallbackMeta)
         if (tokens.isEmpty() && loader is URLClassLoader) {
             collectUrlClassLoaderEntries(loader, tokens)
         }
-        if (tokens.isEmpty() && bridge != null) {
+        if ((tokens.isEmpty() || hasInMemoryOrUnreadable) && bridge != null) {
             exportBridgeDexDigests(bridge, tokens)
+        }
+        if (tokens.isEmpty() && fallbackMeta.isNotEmpty()) {
+            tokens.addAll(fallbackMeta)
         }
         val md = MessageDigest.getInstance("SHA-256")
         md.update(PREFIX.toByteArray(Charsets.UTF_8))
@@ -62,14 +67,22 @@ object DynamicDexIdentity {
                 md.update('\n'.code.toByte())
             }
         } else {
-            md.update("fallback=${loader}\n".toByteArray(Charsets.UTF_8))
+            // 严禁写入 loader.toString() 中的 identityHashCode，保持跨冷启确定性
+            md.update("fallbackClass=${loader.javaClass.name}\n".toByteArray(Charsets.UTF_8))
         }
         return Hex.of(md.digest())
     }
 
-    private fun collectBaseDexElements(loader: ClassLoader, out: MutableList<String>) {
-        val pathList = readFieldValue(loader, "pathList") ?: return
-        val elements = readFieldValue(pathList, "dexElements") as? Array<*> ?: return
+    /** 返回是否发现无物理可读文件的内存 DEX / 虚拟路径 DEX（需由 [exportBridgeDexDigests] 补齐内容摘要）。 */
+    private fun collectBaseDexElements(
+        loader: ClassLoader,
+        out: MutableList<String>,
+        fallbackMeta: MutableList<String>,
+    ): Boolean {
+        val pathList = readFieldValue(loader, "pathList") ?: return false
+        val elements = readFieldValue(pathList, "dexElements") as? Array<*> ?: return false
+        var hasInMemory = false
+        var memCount = 0
         for (el in elements) {
             if (el == null) continue
             val file = (readFieldValue(el, "path") as? File)
@@ -83,24 +96,26 @@ object DynamicDexIdentity {
             val dexFileObj = readFieldValue(el, "dexFile")
             if (dexFileObj != null) {
                 val mFileName = readFieldValue(dexFileObj, "mFileName") as? String
-                val mCookie = readFieldValue(dexFileObj, "mCookie")
-                val cookieDesc = when (mCookie) {
-                    is LongArray -> mCookie.joinToString(",")
-                    is IntArray -> mCookie.joinToString(",")
-                    else -> mCookie?.toString().orEmpty()
-                }
                 if (!mFileName.isNullOrBlank()) {
                     val f = File(mFileName)
                     if (f.isFile && f.canRead()) {
                         out += "dexFile:${f.absolutePath}:${f.length()}:${fileContentDigest(f)}"
-                    } else {
-                        out += "dexFileName:$mFileName:$cookieDesc"
+                        continue
                     }
-                } else if (cookieDesc.isNotEmpty()) {
-                    out += "memDex:$cookieDesc"
+                    // 虚拟或不可读路径：标记存在内存/虚拟 DEX，仅记录不含 mCookie 指针的稳定文件名元数据作兜底
+                    hasInMemory = true
+                    fallbackMeta += "dexFileName:$mFileName"
+                } else {
+                    // 纯内存 DEX（InMemoryDexClassLoader）：绝不写入 mCookie ASLR 指针，交由 bridge 导出真实内容摘要
+                    hasInMemory = true
+                    memCount++
                 }
             }
         }
+        if (memCount > 0) {
+            fallbackMeta += "memDexCount:$memCount"
+        }
+        return hasInMemory
     }
 
     private fun collectUrlClassLoaderEntries(loader: URLClassLoader, out: MutableList<String>) {

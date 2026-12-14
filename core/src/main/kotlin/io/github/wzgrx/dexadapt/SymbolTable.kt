@@ -93,6 +93,8 @@ data class SymbolTable(
     val confidenceScores: Map<String, Double> = emptyMap(),
     /** 生成该表时的解析器纪元（[DexAdaptEngine.RESOLVER_EPOCH]）。 */
     val engineEpoch: Int? = null,
+    /** ART 15–17 高内联风险短方法的调用者签名表（符号 ID → 需同步反优化的调用者签名列表）；为空时不写 JSON。 */
+    val deoptimizeCallers: Map<String, List<String>> = emptyMap(),
 ) {
     /** 推测的位置和推测方法。 */
     @Serializable

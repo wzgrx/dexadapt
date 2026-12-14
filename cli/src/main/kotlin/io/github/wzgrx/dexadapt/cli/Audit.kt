@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.cli
 
 import io.github.wzgrx.dexadapt.apk.FlutterSnapshotInspector
+import io.github.wzgrx.dexadapt.apk.NativeSymbolResolver
 import io.github.wzgrx.dexadapt.audit.AuditEngine
 import io.github.wzgrx.dexadapt.audit.AuditPolicy
 import io.github.wzgrx.dexadapt.audit.AuditReport
@@ -80,6 +81,7 @@ internal fun runAuditWithGates(opts: Opts): AuditOutcome {
         maxAmbiguous = opts.get("max-ambiguous")?.toIntOrNull() ?: 0,
         allowCollisions = opts.flag("allow-collisions"),
         criticalPrefixes = opts.all("critical"),
+        requireNativeOk = !opts.flag("allow-native-miss"),
     )
     val buildReports = ArrayList<BuildAuditReport>(apks.size)
     val extraFailures = ArrayList<String>()
@@ -97,7 +99,12 @@ internal fun runAuditWithGates(opts: Opts): AuditOutcome {
                 strictCollisions = !policy.allowCollisions,
             )
             val table = resolver.table(spec.catalog).copy(packageName = o.info.packageName)
-            val flutter = try {
+            val nativeResult = if (spec.nativeSymbols.isNotEmpty()) {
+                NativeSymbolResolver.verify(o.set, spec.nativeSymbols)
+            } else {
+                null
+            }
+            val flutter = nativeResult?.resolved?.values?.firstNotNullOfOrNull { it.flutterSnapshotHash } ?: try {
                 FlutterSnapshotInspector.inspectApk(o.set)?.snapshotHash
             } catch (e: CancellationException) {
                 throw e
@@ -120,6 +127,7 @@ internal fun runAuditWithGates(opts: Opts): AuditOutcome {
                 splitSignatureErrors = o.info.splitSignatureErrors,
                 flutterSnapshotHash = flutter,
                 elapsedMs = elapsedMs,
+                nativeResult = nativeResult,
             )
 
             // 扩展门禁 1：单点纯形状脆弱度门禁
