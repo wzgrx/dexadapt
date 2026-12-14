@@ -36,8 +36,11 @@ data class CallRef(
             val rawParams = sig.substring(open + 1, close)
             val returns = sig.substring(close + 1)
             if (owner.isBlank() || name.isBlank() || returns.isBlank()) return null
+            if ('#' in name || '#' in returns || '(' in owner || ')' in owner ||
+                '(' in name || ')' in name || '(' in returns || ')' in returns
+            ) return null
             val params = if (rawParams.isEmpty()) emptyList() else rawParams.split(',')
-            if (params.any { it.isBlank() }) return null
+            if (params.any { it.isBlank() || '#' in it || '(' in it || ')' in it }) return null
             return CallRef(owner, name, params, returns)
         }
     }

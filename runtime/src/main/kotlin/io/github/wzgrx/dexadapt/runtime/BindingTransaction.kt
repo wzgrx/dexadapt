@@ -1,9 +1,13 @@
 package io.github.wzgrx.dexadapt.runtime
 
 import io.github.wzgrx.dexadapt.SymbolTable
+import java.util.concurrent.CancellationException
 
 /** 仅描述安装绑定，不包含模块UI；调用方在自己的串行调度中执行。 */
 object BindingTransaction {
+    /** 事务执行终态：成功提交、干净回滚至旧态、或回滚失败（受影响功能保持停用/暂停）。 */
+    enum class Status { APPLIED, ROLLED_BACK, ROLLBACK_FAILED }
+
     interface Node {
         val id: String
         val installed: Boolean
@@ -15,14 +19,55 @@ object BindingTransaction {
         fun install(): Boolean
         fun requireRestart()
     }
-    data class Result(val applied: Boolean, val rebound: Set<String> = emptySet(), val restart: Set<String> = emptySet(), val failed: List<String> = emptyList())
 
+    data class Result(val applied: Boolean, val rebound: Set<String> = emptySet(), val restart: Set<String> = emptySet(), val failed: List<String> = emptyList()) {
+        // 由事务回滚真实结果直接驱动（不改变数据类主构造器与 JVM ABI）
+        internal var rollbackFailedDirect: Boolean = false
+
+        /** 回滚过程是否失败（新节点卸载失败、旧表恢复失败或旧节点重装失败），此时受影响功能保持暂停停用态。 */
+        val rollbackFailed: Boolean
+            get() = !applied && (rollbackFailedDirect || failed.any(::isRollbackFailureEntry))
+
+        /** 结构化事务终态，便于调用方精准区分干净回滚与回滚失败。 */
+        val status: Status
+            get() = when {
+                applied -> Status.APPLIED
+                rollbackFailed -> Status.ROLLBACK_FAILED
+                else -> Status.ROLLED_BACK
+            }
+    }
+
+    internal fun isRollbackFailureEntry(entry: String): Boolean =
+        entry.startsWith("uninstall:") ||
+            entry.startsWith("restore-table:") ||
+            entry.startsWith("restore:") ||
+            entry.startsWith("rollback-failed:")
+
+    /** 计算新旧符号表之间的语义变化集合：独立比较正式条目、推测条目、多命中条目、缺席与不适用状态。 */
     fun changed(old: SymbolTable?, next: SymbolTable): Set<String> {
-        val ids = old?.let { it.entries.keys + it.guesses.keys + it.absent }.orEmpty() + next.entries.keys + next.guesses.keys + next.absent
+        val ids = LinkedHashSet<String>()
+        if (old != null) {
+            ids.addAll(old.entries.keys)
+            ids.addAll(old.guesses.keys)
+            ids.addAll(old.multiEntries.keys)
+            ids.addAll(old.absent)
+            ids.addAll(old.notApplicable)
+        }
+        ids.addAll(next.entries.keys)
+        ids.addAll(next.guesses.keys)
+        ids.addAll(next.multiEntries.keys)
+        ids.addAll(next.absent)
+        ids.addAll(next.notApplicable)
+        val oldAbsent = old?.absent.orEmpty().toHashSet()
+        val nextAbsent = next.absent.toHashSet()
+        val oldNotApp = old?.notApplicable.orEmpty()
+        val nextNotApp = next.notApplicable
         return ids.filterTo(LinkedHashSet()) { id ->
-            val a = old?.entries?.get(id) ?: old?.guesses?.get(id)?.at
-            val b = next.entries[id] ?: next.guesses[id]?.at
-            a != b || (id in old?.absent.orEmpty()) != (id in next.absent)
+            old?.entries?.get(id) != next.entries[id] ||
+                old?.guesses?.get(id) != next.guesses[id] ||
+                old?.multiEntries?.get(id) != next.multiEntries[id] ||
+                (id in oldAbsent) != (id in nextAbsent) ||
+                (id in oldNotApp) != (id in nextNotApp)
         }
     }
 
@@ -53,7 +98,9 @@ object BindingTransaction {
             if (node.id in visited) return
             require(visiting.add(node.id)) { "功能依赖成环：${node.id}" }
             node.dependsOn.forEach { byId[it]?.let(::visit) }
-            visiting.remove(node.id); visited += node.id; ordered += node
+            val _ = visiting.remove(node.id)
+            visited += node.id
+            ordered += node
         }
         nodes.forEach(::visit)
         val live = ordered.filter { it.installed }
@@ -70,30 +117,145 @@ object BindingTransaction {
         expand(restart)
         val hot = live.filter { it.id in affected && it.id !in restart }
         val failed = ArrayList<String>()
+        val uninstalledOld = ArrayList<Node>(hot.size)
+        val installedNew = ArrayList<Node>(hot.size)
+        var tableReplaced = false
+        var rollbackBroken = false
+        // 默认保持暂停，仅在确认完整提交或彻底干净回滚后才允许在 finally 放行
+        var resumeOnExit = false
         pause(true)
-        try {
-            try {
-                hot.asReversed().forEach { it.uninstall() }
-                replace(next)
-                for (node in hot) {
-                    if (!node.install()) { failed += node.id; error("新绑定安装失败") }
+
+        fun rollbackAfterFailure(): Boolean {
+            // 1. 仅卸载本次新表下实际已经安装过的节点
+            for (node in installedNew.asReversed()) {
+                try {
+                    node.uninstall()
+                } catch (e: CancellationException) {
+                    rollbackBroken = true
+                    throw e
+                } catch (e: VirtualMachineError) {
+                    rollbackBroken = true
+                    throw e
+                } catch (t: Throwable) {
+                    rollbackBroken = true
+                    failed += "uninstall:${node.id}:${t.javaClass.simpleName}"
                 }
-            } catch (e: Exception) {
-                if (failed.isEmpty()) failed += "binding:${e.javaClass.simpleName}"
-                hot.asReversed().forEach { try { it.uninstall() } catch (t: Throwable) { failed += "uninstall:${t.javaClass.simpleName}" } }
-                try { replace(old) } catch (t: Throwable) { failed += "restore-table:${t.javaClass.simpleName}" }
-                hot.forEach { node ->
+            }
+            // 2. 仅当表已切换时才恢复旧表，且确认旧表恢复成功后再决定是否重装旧节点
+            var oldTableActive = !tableReplaced
+            if (tableReplaced) {
+                try {
+                    replace(old)
+                    oldTableActive = true
+                } catch (e: CancellationException) {
+                    rollbackBroken = true
+                    throw e
+                } catch (e: VirtualMachineError) {
+                    rollbackBroken = true
+                    throw e
+                } catch (t: Throwable) {
+                    rollbackBroken = true
+                    oldTableActive = false
+                    failed += "restore-table:${t.javaClass.simpleName}"
+                }
+            }
+            // 3. 只有旧表确认生效且新节点已干净卸载时，才按原顺序重装曾被卸载的旧节点
+            if (oldTableActive && !rollbackBroken) {
+                for (node in uninstalledOld.asReversed()) {
+                    var restoreError: Throwable? = null
                     val ok = try {
                         node.install()
-                    } catch (_: Exception) {
+                    } catch (e: CancellationException) {
+                        rollbackBroken = true
+                        throw e
+                    } catch (e: VirtualMachineError) {
+                        rollbackBroken = true
+                        throw e
+                    } catch (t: Throwable) {
+                        restoreError = t
                         false
                     }
-                    if (!ok) failed += "restore:${node.id}"
+                    if (!ok) {
+                        rollbackBroken = true
+                        failed += if (restoreError != null) {
+                            "restore:${node.id}:${restoreError.javaClass.simpleName}"
+                        } else {
+                            "restore:${node.id}"
+                        }
+                        // 非普通 Exception（如 LinkageError）须保留原异常传播，同时 resumeOnExit 保持 false
+                        if (restoreError != null && restoreError !is Exception) {
+                            throw restoreError
+                        }
+                    }
                 }
-                return Result(false, failed = failed)
+            } else if (!oldTableActive) {
+                rollbackBroken = true
+                failed += "rollback-failed:old-table-unrestored"
+            }
+            if (rollbackBroken && failed.none(::isRollbackFailureEntry)) {
+                failed += "rollback-failed:incomplete"
+            }
+            return !rollbackBroken
+        }
+
+        try {
+            try {
+                for (node in hot.asReversed()) {
+                    node.uninstall()
+                    uninstalledOld += node
+                }
+                replace(next)
+                tableReplaced = true
+                for (node in hot) {
+                    if (!node.install()) {
+                        failed += node.id
+                        error("新绑定安装失败")
+                    }
+                    installedNew += node
+                }
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: CancellationException) {
+                var cleanRollback = false
+                try {
+                    cleanRollback = rollbackAfterFailure()
+                } catch (rollbackErr: Throwable) {
+                    e.addSuppressed(rollbackErr)
+                }
+                if (cleanRollback) {
+                    resumeOnExit = true
+                }
+                throw e
+            } catch (e: Exception) {
+                if (failed.isEmpty()) failed += "binding:${e.javaClass.simpleName}"
+                val cleanRollback = rollbackAfterFailure()
+                if (cleanRollback) {
+                    resumeOnExit = true
+                }
+                return Result(false, failed = failed).apply {
+                    rollbackFailedDirect = rollbackBroken
+                }
+            } catch (t: Throwable) {
+                // 捕获 LinkageError 等其余非 VM 致命错误并执行完整回滚，绝不放行半成品绑定，清理后保留原异常传播
+                if (failed.isEmpty()) failed += "binding:${t.javaClass.simpleName}"
+                var cleanRollback = false
+                try {
+                    cleanRollback = rollbackAfterFailure()
+                } catch (rollbackErr: Throwable) {
+                    t.addSuppressed(rollbackErr)
+                }
+                if (cleanRollback) {
+                    resumeOnExit = true
+                }
+                throw t
             }
             live.filter { it.id in restart }.forEach { it.requireRestart() }
+            resumeOnExit = true
             return Result(true, hot.mapTo(LinkedHashSet()) { it.id }, restart)
-        } finally { pause(false) }
+        } finally {
+            if (resumeOnExit) {
+                pause(false)
+            }
+        }
     }
 }

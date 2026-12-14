@@ -138,6 +138,9 @@ internal object NativeInspect {
             require(file.isFile) { "Blutter pp.txt 文件不存在：${file.path}" }
             BlutterPoolIndex.parsePpTxt(file)
         }
+        require(blutterQueries.isEmpty() || blutterIndex != null) {
+            "--blutter-query 需要配合 --blutter-pp 指定 pp.txt 索引文件"
+        }
         val effectivePpOffsets = LinkedHashSet<Int>(dartPpOffsets)
         if (blutterIndex != null) {
             if (blutterQueries.isNotEmpty()) {
@@ -395,13 +398,14 @@ internal object NativeInspect {
                 "pattern_${autoIdx++}" to item.trim()
             }
             require(name.isNotEmpty() && spec.isNotEmpty()) { "无效的 --pattern 参数：$item（应为 名称=AOB）" }
+            require(name !in out) { "重复的 --pattern 名称：$name" }
             out[name] = BytePattern.parse(spec)
         }
         return out
     }
 
     private fun normalizeLibName(name: String): String {
-        val base = name.substringAfterLast('/')
+        val base = name.replace('\\', '/').substringAfterLast('/')
         return when {
             base.endsWith(".so") -> base
             base.startsWith("lib") -> "$base.so"

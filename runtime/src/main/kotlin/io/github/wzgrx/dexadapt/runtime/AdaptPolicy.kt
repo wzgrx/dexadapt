@@ -40,6 +40,7 @@ object AdaptPolicy {
         multiEntries = table.multiEntries.toSortedMap(),
         dexProofs = table.dexProofs.toSortedMap(),
         confidenceScores = table.confidenceScores.toSortedMap(),
+        deoptimizeCallers = table.deoptimizeCallers.toSortedMap(),
         partial = table.isStagedPartial,
         staged = null,
         generator = "",

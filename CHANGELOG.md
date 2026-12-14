@@ -1,5 +1,36 @@
 # 更新日志
 
+## 0.18.0 · 100% 全仓深度重构、全部 P0/P1 清零与全框架安全护盾对齐
+
+- **全部 17 项 P0 严重缺陷彻底根治（零破坏向后兼容）**：
+  - **`:runtime` / `:android-runtime` 状态机与并发持久化**：
+    - `RecoverySession` & `RecoveryTrace`：使用可空退避截止时间与差值比较 `(now - target) >= 0L`，根治 `System.nanoTime()` 为负时 `RecoveryOutbox.next()` 永久死锁及 `RecoveryTrace.observe()` 时间戳归零；修复迟到 `effect(A)` 覆盖当前活跃交付 `B`；`publish()` 先提交回执再改本地状态；`recoveryTableFingerprint` 委托 `AdaptPolicy.canonicalDelivery` 固定 UTF-8 并剥离易变耗时。
+    - `DirectoryAdaptationStore` & `FileContractStore`：按各自专属文件名模式（64 位 hex / `contract-`+64 位 hex）白名单隔离淘汰，绝不误删同目录其他业务 JSON；加目录级互斥锁覆盖写入与淘汰杜绝并发互删；增加符号链接防护与单条目字节上限校验。
+    - `RemoteFileTableChannel`：为同包同渠道 `syncTable()` 与 `cleanupStale()` 加范围互斥锁杜绝并发互删新版本；统一纯 ASCII 渠道文件名编码（附 8 位哈希后缀并兼容读取旧名），支持中文及超长渠道名往返一致。
+    - `BindingTransaction`：精确追踪卸载旧节点/换表/安装新节点状态，修复回滚中 `replace(old)` 失败仍继续 `node.install()` 及 `finally` 无条件恢复运行的混合态缺陷，新增零破坏衍生只读属性 `rollbackFailed`/`status`；`changed()` 补齐 `multiEntries`/`notApplicable`；绝不吞 `VirtualMachineError`/`CancellationException`。
+    - `ContractMonitor`：通过 `persistLock` 序列化快照构造与落盘，杜绝并发旧快照覆写新判定；全路径透传 VME/CE 并不缓存取消异常；缓存正则且先发布失败原因再切换 `VIOLATED`。
+  - **`:dexlib` / `:core` 并发解析与图安全**：
+    - `OpcodeNames`：重构为全量静态 Dalvik 0x00–0xFF 操作码表（227 条标准指令 + smali payload 伪指令）与 `AtomicReferenceArray` + `ConcurrentHashMap` 无锁并发读，超额扩展名落入哨兵槽 255（`"<unknown>"`）永不硬崩；`IndexCache` 同步支持 256 槽快照与防软链读取，`DexIndex` 线程名中性缩短至 `dex-parse-N`（≤12B）且对 ZIP 内 DEX 施加 128 MiB 上限。
+    - `SymbolGraph`：对 `TypeRef` 遍历增加基于对象身份的循环检测与深度上限（64），符号环检查改显式迭代栈，`topologicalLevels` 优化为 O(V+E) Kahn 分层队列。
+  - **`:cli` 数据完整性与参数防误覆写**：
+    - `DexDumpAlign`：禁止盲信旧 `file_size` 截断有效非零尾部数据（仅在尾部全零、前缀同时通过 SHA-1 + Adler-32 校验或显式 `--trim-to-header` 时裁剪）；同时验证 SHA-1 与 Adler-32；白名单支持标准 112B DEX `035`–`040` 并明确拒绝尚未实现容器感知的 `041`；增设 256 MiB 上限。
+    - `Opts` / `Main`：严格区分布尔标志与取值参数，`--out` 等非布尔选项缺值或空串立即报错，彻底杜绝静默归入 flags 退化为原地覆写。
+  - **`:diff` / `:libs` / `:jadx-plugin` 安全与防注入**：
+    - `DiffReport` & `LibraryReport`：全面转义 Markdown 标题/单元格/列表/代码跨度与 HTML 尖括号；`LibraryReport` 仅格式化固定数值串根治含 `%` 库名触发 `IllegalFormatException` 崩溃。
+    - `Maven` & `JarIndex`：严格校验 Maven 坐标、规范路径禁越出缓存根目录与防软链；禁用自动重定向并校验 HTTPS/限跳/防降级/防跨主机；按流式上限（4 MiB 元数据 / 64 MiB 构件）防堆耗尽；`JarIndex` 实施条目数（50,000）、单条（16 MiB）、总展开字节（256 MiB，内外层嵌套 JAR 共享预算）三重防 ZIP 炸弹门禁。
+    - `DexAdaptJadxPlugin`：集中逐行转义注释防代码注入、转义全部 Kotlin 关键字与纯下划线、正确输出 `Long.MIN_VALUE`、校验畸形方法描述符防死循环、将文件扫描移出 EDT（线程名 `da-jadx-N`）并防剪贴板竞态，补齐全部 v0.17 DSL 字段。
+- **`:hooks` 全框架安全对齐与 Android 13–16 加固**：
+  - 开放 `SafeHook.HostCallBridge` 与 `SafeHook.ChainCall.ofBridge`/`invokeHost`；
+  - 修复 `LibXposedHooks` `breaker == null && activeStack == null` fast-path 绕过 `XposedHostBoundary` 与 `SkipHook`/`ThrowToHost`，提前构造 `hookSafe` 快照闭包消除热路径分配，并补齐 `hookSafe(AliasSymbol)` 与 `deoptimizeOnInstall` 重载；
+  - 全面重构 `XposedHooks`、`EzXHelperHooks`、`YukiHooks`（共享内部 `LegacyXposedBridge` 与 `YukiHookRunner`）：接入 `withSnapshot`、实例注入的 `hooks.isMainThread()`、`HookCircuitBreaker`、`ActiveHookStack`、严格三态状态机（跳过 `before` 绝不误调 `gate.record()`）与中性短键（`"__da_g"`/`"__da_yg"`/`"__da_yp"`），补齐 `featureId`/`activeStack`/`AliasSymbol` 及 `*Safe` 零破坏重载；
+  - 升级 `AndroidUpgradeEvents`：API 33+ 切换 `Context.RECEIVER_NOT_EXPORTED`，锁外执行 `enqueue` 消除死锁且初始投递失败自动回滚注册状态，防护空 `applicationContext`/`sourceDir` 与广播/注销异常；
+  - `CrashGuard` `FeatureQuarantineStore` 增软链校验，`BootGuard.selectBootMode` 在 `markHealthy()` 后保持幂等，`BlackBoxFlightRecorder` 脱敏 `processName`。
+- **全仓高危 P1 / P2 全面收口与生态扩充**：
+  - **`:core`**：新增 `ScanContext` 与 `SymbolResolver.withContext` / `tableWithVerifiedEntries(Catalog)`（协作取消与截止时间贯穿 `SymbolResolver`/`JointSolver`）；`Accessors` 默认 `explicitExceptionCatch = true` 并彻底移除全部 4 处裸 `runCatching` 生成模板，改用验证白名单 `ANDROID_PLAIN`（`ArrayAdapter`/`SparseArray` 安全回落 `Any?`）并完善派生名/分组去重与字符串转义；`AuditEngine` 切换 `classDiscriminator = "kind"`（含 `fromJson` 旧格式兼容）、集合级严格四态守恒与参数校验；`Report`/`Html`/`Matrix` 修复 XSS、`Locale.US`、多包/重复 `versionCode` 漂移对齐与无障碍属性；`SymbolResolver` 并行线程名中性化为 `bg-wk-N`；`TableSignature` 换用纯 Kotlin RFC 4648 Base64 兼容 API 24–25；`Fingerprints` 精确区分 `string`/`CONTAINS` 与完整 Dalvik→smali 操作码表；`SpecLint` 补传 `isStatic` 与字段修饰符空查判定。
+  - **`:runtime` / `:android-runtime` / `:dexkit` / `:dexkit-desktop` / `:apk-lite` / `:apk`**：新增 `StagedAdaptation.plan/run(Catalog)` 保留耦合/联合组闭包；`UpgradeCoordinator` 异常退出必复位 `scheduled` 并移出磁盘 IO 到锁外、`MANUAL_SCAN` 直扫不读旧缓存；`DynamicDexAdapter` 取消后绝不再触发终态且不误关共享调度器；`AndroidHostAdapterCoordinator` 修正 `publishedNanos` 单位；`HostVersion` 轻量查 `PackageInfo` 避免反复打开 APK ZIP；`SymbolLinker` 修复嵌套快照 `table` 读取、`ClassLoader` 不可变快照与叠加表元数据同步；`DexKitScan`/`RecyclableScan` 原子关闭与引用计数租约杜绝原生桥并发泄漏；`DesktopDexKit` 修复 `"darwin"` 被 `"win"` 误判为 Windows；`ApkSet` 移除 Java 16 `Stream.toList()` 并加 1 GiB 成员上限，`ApkInfo` 保留 `port` 与 16 MiB 清单上限。
+  - **`:diff` / `:synth` / `:libs` / `:cli` / 构建与脚本**：`PackageDiff` 补 `SignerStatus` 区分双空签名并含拆包字段；`CodeDiff`/`ClassMatcher` 修复默认包截断与大类 O(N²) 内存分配；`NativeDiff` 支持多共同 ABI；`KnownLibraries` 扩充至 31 个主流库（新增 OkHttp 5 / Kotlinx Serialization / Coil 2&3 / Fastjson2 / Ktor / Wire / Room / WorkManager / DataStore / Koin / Sentry / MMKV）；`MethodPrint` 固定 UTF-8 升级带长度前缀 `FORMAT = 2`；`cli` 全量切换 `AtomicFiles` 与完整 `Catalog`（`matrix`/`diff`/`repair`/`probe`/`--parity`）、`keygen` 原子 `rw-------` 消除 `0644` 竞态、`sign` 拒签 staged/残缺表、`decompile` 防路径穿越、`MatrixCache` 跨 OS 规范路径、`Mcp` 固定 UTF-8 + `@argfile` 突破 Windows 32KB `-cp` 上限 + 进程完整 `try/finally` + 注册 `align_dex`；`settings.gradle.kts` 数值排序 Android API 级别并兼容 `ANDROID_SDK_ROOT`/Windows；CI 增加 Windows 矩阵与 SDK 模块断言。
+- **全仓单测补盲与 ABI 守卫**：为历史 8 个零直测文件、4 个间接测文件与 4 个薄覆盖 `:hooks` 适配器全面补齐单元测试与全部 P0/P1 回归测试；8 个公开模块 `.api` 仅含零破坏增量变更，14 模块全绿并通过 `publishToMavenLocal`。
+
 ## 0.17.0 · 宿主运行时安全熔断、API 102 深度集成、流式 ELF/ARM64/ARSC 引擎与全链路加固
 
 - **`:core` / `:dexlib` / `:dexkit` / `:dexkit-desktop` 解析与引擎底座升级**：

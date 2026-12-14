@@ -6,6 +6,7 @@ import io.github.wzgrx.dexadapt.resolve.SymbolSource
 import org.luckypray.dexkit.DexKitBridge
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 用 DexKit 打开一个宿主安装包（base.apk 加带代码的拆分包），合成一个数据源：每个带代码 APK 一个桥，类以 base 为准
@@ -22,6 +23,7 @@ class DexKitScan private constructor(
     warn: (String, Throwable) -> Unit,
     config: DexKitConfig,
 ) : Closeable {
+    private val closed = AtomicBoolean(false)
     val source: SymbolSource
 
     private data class Input(val apks: List<File>, val digest: String)
@@ -47,18 +49,28 @@ class DexKitScan private constructor(
     ) : this(prepareInput(apks, dexSha256, preverifiedDigest), warn, config)
 
     init {
-        val sources = bridges.mapIndexed { i, b -> DexKitSource(b, if (i == 0) dexSha256 else "", warn, config) }
-        source = if (sources.size == 1) sources[0] else MultiSource(sources, explicitDexSha256 = dexSha256)
+        source = try {
+            val sources = bridges.mapIndexed { i, b -> DexKitSource(b, if (i == 0) dexSha256 else "", warn, config) }
+            if (sources.size == 1) sources[0] else MultiSource(sources, explicitDexSha256 = dexSha256)
+        } catch (t: Throwable) {
+            close()
+            throw t
+        }
     }
 
     override fun close() {
-        bridges.forEach {
+        if (!closed.compareAndSet(false, true)) return
+        val snapshot = synchronized(bridges) {
+            val copy = ArrayList(bridges)
+            bridges.clear()
+            copy
+        }
+        snapshot.forEach {
             try {
                 it.close()
             } catch (_: Exception) {
             }
         }
-        bridges.clear()
     }
 
     companion object {
@@ -142,8 +154,8 @@ class DexKitScan private constructor(
             try {
                 apks.forEach { file ->
                     val bridge = DexKitBridge.create(file.path)
-                    config.applyTo(bridge)
                     out += bridge
+                    config.applyTo(bridge)
                 }
             } catch (e: Throwable) {
                 out.forEach {
@@ -199,8 +211,16 @@ class DexKitScan private constructor(
             require(dexes.isNotEmpty()) { "no dex" }
             val sha = DynamicDexIdentity.ofDexBytes(dexes)
             val bridge = DexKitBridge.create(dexes.toTypedArray())
-            config.applyTo(bridge)
-            return DexKitScan(arrayListOf(bridge), sha, warn, config)
+            return try {
+                config.applyTo(bridge)
+                DexKitScan(arrayListOf(bridge), sha, warn, config)
+            } catch (e: Throwable) {
+                try {
+                    bridge.close()
+                } catch (_: Exception) {
+                }
+                throw e
+            }
         }
 
         /** 兼容旧 2 参签名。 */

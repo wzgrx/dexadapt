@@ -121,8 +121,19 @@ public final class io/github/wzgrx/dexadapt/runtime/BindingTransaction$Result {
 	public final fun getFailed ()Ljava/util/List;
 	public final fun getRebound ()Ljava/util/Set;
 	public final fun getRestart ()Ljava/util/Set;
+	public final fun getRollbackFailed ()Z
+	public final fun getStatus ()Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Status;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/BindingTransaction$Status : java/lang/Enum {
+	public static final field APPLIED Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Status;
+	public static final field ROLLBACK_FAILED Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Status;
+	public static final field ROLLED_BACK Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Status;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Status;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Status;
 }
 
 public final class io/github/wzgrx/dexadapt/runtime/ContractMonitor {
@@ -937,6 +948,9 @@ public final class io/github/wzgrx/dexadapt/runtime/StageRegistration$Companion 
 
 public final class io/github/wzgrx/dexadapt/runtime/StagedAdaptation {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/StagedAdaptation;
+	public final fun plan (Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Set;)Ljava/util/List;
+	public final fun run (Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Request;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Checkpoint;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun run$default (Lio/github/wzgrx/dexadapt/runtime/StagedAdaptation;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Request;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Checkpoint;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun scan (Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Request;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/util/List;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Checkpoint;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ScanTiming;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public static synthetic fun scan$default (Lio/github/wzgrx/dexadapt/runtime/StagedAdaptation;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Request;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/util/List;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Checkpoint;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ScanTiming;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
 }

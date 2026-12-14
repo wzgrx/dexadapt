@@ -20,6 +20,7 @@ import io.github.wzgrx.dexadapt.MultiMethodSymbol
 import io.github.wzgrx.dexadapt.MultiSymbol
 import io.github.wzgrx.dexadapt.Pin
 import io.github.wzgrx.dexadapt.Resolved
+import io.github.wzgrx.dexadapt.ScanContext
 import io.github.wzgrx.dexadapt.ScanTiming
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.SymbolTable
@@ -75,6 +76,7 @@ class SymbolResolver internal constructor(
     private val resolving = ThreadLocal.withInitial { LinkedHashSet<String>() }
     private val nestedNanos = ThreadLocal.withInitial { ArrayList<Long>() }
 
+    private var context = ScanContext.NONE
     private var timing = ScanTiming.NONE
     private var parallelism = 1
     private var coupledGroups: List<CoupledGroup> = emptyList()
@@ -95,6 +97,15 @@ class SymbolResolver internal constructor(
     fun withTiming(value: ScanTiming): SymbolResolver {
         check(done.isEmpty())
         timing = value
+        context = context.withTiming(value)
+        return this
+    }
+
+    /** 配置单次扫描运行上下文（承载计时器、协作取消探针、截止时间与运行标识），向后兼容 [withTiming]。 */
+    fun withContext(value: ScanContext): SymbolResolver {
+        check(done.isEmpty())
+        context = value
+        timing = value.timing
         return this
     }
 
@@ -238,6 +249,13 @@ class SymbolResolver internal constructor(
     fun table(
         catalog: Catalog,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): SymbolTable = tableWithVerifiedEntries(catalog, emptyMap(), onProgress)
+
+    /** 完整目录增量解析入口：自动装载 [Catalog] 全部原语（耦合原子组、多命中符号、联合求解子图）并安全复用已验证单目标条目。 */
+    fun tableWithVerifiedEntries(
+        catalog: Catalog,
+        verifiedEntries: Map<String, Resolved>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SymbolTable {
         if (coupledGroups.isEmpty() && catalog.coupledGroups.isNotEmpty()) coupledGroups = catalog.coupledGroups
         if (multiSymbols.isEmpty() && catalog.multiSymbols.isNotEmpty()) multiSymbols = catalog.multiSymbols
@@ -249,7 +267,7 @@ class SymbolResolver internal constructor(
                 recordedDiagnostics.clear()
             }
         }
-        return tableWithVerifiedEntries(catalog.symbols, emptyMap(), onProgress)
+        return tableWithVerifiedEntries(catalog.symbols, verifiedEntries, onProgress)
     }
 
     fun table(symbols: List<Symbol>, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): SymbolTable =
@@ -283,6 +301,7 @@ class SymbolResolver internal constructor(
         val missing = sortedMapOf<String, String>()
         val diagOut = sortedMapOf<String, ResolutionFunnel>()
 
+        context.checkCancelled()
         val activeSymbols = symbols.filter { !isSkipped(it) && it.id !in verifiedEntries }
         val activeMulti = multiSymbols.filter { !isSkippedMulti(it) }
         val plan = buildPrefetchPlan(activeSymbols, activeMulti)
@@ -332,10 +351,11 @@ class SymbolResolver internal constructor(
             val workers = minOf(parallelism, activeSymbols.size)
             val counter = AtomicInteger(0)
             val pool = Executors.newFixedThreadPool(workers) { task ->
-                Thread(task, "da-solve-${counter.incrementAndGet()}").apply { isDaemon = true }
+                Thread(task, "bg-wk-${counter.incrementAndGet()}").apply { isDaemon = true }
             }
             try {
                 for (level in levels) {
+                    context.checkCancelled()
                     val toRun = level.filter { !isSkipped(it) && it.id in activeIds && !done.containsKey(it.id) }
                     if (toRun.size <= 1) {
                         for (s in toRun) {
@@ -384,6 +404,7 @@ class SymbolResolver internal constructor(
             }
         } else {
             symbols.forEach { s ->
+                context.checkCancelled()
                 val started = System.nanoTime()
                 if (!isSkipped(s)) {
                     recordSingleResult(s, resolve(s))
@@ -417,6 +438,7 @@ class SymbolResolver internal constructor(
 
         // 3. 求解多命中符号（MultiClassSymbol / MultiMethodSymbol）
         for (ms in multiSymbols) {
+            context.checkCancelled()
             if (!isSkippedMulti(ms)) {
                 resolveMulti(ms).fold(
                     { multiOut[ms.id] = it },
@@ -590,6 +612,7 @@ class SymbolResolver internal constructor(
         var count = 0
         val visited = HashSet<String>()
         stages.forEachIndexed { i, stage ->
+            context.checkCancelled()
             val pending = stage.filter { visited.add(it.id) }
             if (jointGroups.isEmpty()) {
                 val plan = buildPrefetchPlan(pending.filterNot(::isSkipped), emptyList())
@@ -744,6 +767,7 @@ class SymbolResolver internal constructor(
                 domainsProvider = { member -> collectJointCandidates(member) },
                 isSubclass = ::isSubclassOf,
                 invokes = ::invokes,
+                checkCancelled = context::checkCancelled,
             )
         }.getOrElse { err ->
             domainError[0] = err
@@ -1062,6 +1086,7 @@ class SymbolResolver internal constructor(
     }
 
     private fun resolveInternal(symbol: Symbol): Result<Resolved> {
+        context.checkCancelled()
         done[symbol.id]?.let { return it }
         val activeChain = resolving.get()
         if (symbol.id in activeChain) {

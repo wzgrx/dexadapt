@@ -404,7 +404,8 @@ class V017CoreEngineTest {
         assertTrue(code, code.contains("fun calcAlias(a0: Int): String? = call(\"acc.calc\", null, arrayOf<Any?>(a0)) as String?"))
         // 字段别名补齐 setScoreAlias
         assertTrue(code, code.contains("fun setScoreAlias(target: Any?, value: Int) = f(\"acc.score\").set(target, value)"))
-        assertTrue(code, code.contains("try { c(\"acc.box\") } catch (_: Exception) { null }"))
+        assertTrue(code, code.contains("try { c(\"acc.box\") } catch (e: CancellationException) { throw e } catch (_: Exception) { null }"))
+        assertFalse("生成代码不应再包含裸 runCatching", legacyCode.contains("runCatching"))
     }
 
     // ---- 9. 高价值新原语：CallRef/FieldRef、继承链、TypeRef 扩展、InstructionStep、资源、字段查询 ----

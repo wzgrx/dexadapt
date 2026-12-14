@@ -41,7 +41,14 @@ class LibraryScanner(private val db: LibraryDb, private val minHits: Int = MIN_H
             else -> "低"
         }
 
-        val versionText: String get() = if (versions.size == 1) versions[0] else "${versions.first()} ～ ${versions.last()}"
+        /** 展示最可能版本或实际评分并列的版本列表，避免把不连续的并列版本误写成连续区间。 */
+        val versionText: String
+            get() = when {
+                versions.isEmpty() -> "—"
+                versions.size == 1 -> versions[0]
+                versions.size <= 5 -> versions.joinToString(", ")
+                else -> "${versions.take(3).joinToString(", ")}, …, ${versions.last()}（共 ${versions.size} 个并列）"
+            }
     }
 
     @Serializable
@@ -97,22 +104,32 @@ class LibraryScanner(private val db: LibraryDb, private val minHits: Int = MIN_H
         if (coveredVersions.isEmpty) return null
 
         data class Score(val index: Int, val version: String, val hits: Int, val total: Int, val against: Int) {
-            val score get() = hits - against
+            val score: Int get() = hits - against
+            val recall: Double get() = if (total > 0) hits.toDouble() / total.toDouble() else 0.0
         }
-        val scores = List(versionCount) { i ->
+        // 先逐版本应用命中与召回门槛，再对合格版本排名与取并列结果，防止低召回新版拖垮高召回旧版
+        val eligible = List(versionCount) { i ->
             val h = hitCounts[i]
             Score(i, lib.versions[i], h, totalCounts[i], present.size - h)
-        }
-        val bestScore = scores.maxOf { it.score }
-        val best = scores.filter { it.score == bestScore }
-        val top = best.last()
-        val recall = top.hits.toDouble() / top.total.coerceAtLeast(1)
-        if (top.hits < minHits || recall < MIN_RECALL) return null
+        }.filter { it.hits >= minHits && it.recall >= MIN_RECALL }
+        if (eligible.isEmpty()) return null
+
+        val bestScore = eligible.maxOf { it.score }
+        val best = eligible.filter { it.score == bestScore }
+        val top = best.maxWith(compareBy<Score>({ it.recall }, { it.index }))
+        val recall = top.recall
 
         val classes = matchClasses(lib, top.index, index)
         val packages = classes.filter { it.library != it.apk }
             .groupBy { it.library.substringBeforeLast('.', "") }
-            .mapValues { (_, ms) -> ms.groupingBy { it.apk.substringBeforeLast('.', "") }.eachCount().maxBy { it.value }.key }
+            .mapValues { (_, ms) ->
+                ms.groupingBy { it.apk.substringBeforeLast('.', "") }
+                    .eachCount()
+                    .entries
+                    .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                    .first()
+                    .key
+            }
             .filter { (k, v) -> k != v }
             .toSortedMap()
         return Detection(
@@ -170,10 +187,15 @@ class LibraryScanner(private val db: LibraryDb, private val minHits: Int = MIN_H
                 }
             }
         }
-        // 一个 APK 类被几个库类认领（R8 把它们的代码内联、合并到了一起）：只留字符串对得最好的那个
-        val claims = out.groupBy { it.apk }
-        val _ = out.retainAll { m -> claims.getValue(m.apk).maxWith(compareBy<ClassMatch>({ it.votes.toDouble() / it.strings }, { it.votes })) === m }
-        return out.sortedBy { it.library }
+        // 一个 APK 类被几个库类认领（R8 把它们的代码内联、合并到了一起）：零分母分数定义为 0.0 杜绝 NaN 抢占，每组只计算一次胜者
+        val claimOrder = compareBy<ClassMatch>(
+            { it.votes > 0 },
+            { if (it.strings > 0) it.votes.toDouble() / it.strings.toDouble() else 0.0 },
+            { it.votes },
+            { it.library == it.apk },
+        ).thenByDescending { it.library }
+        val winners = out.groupBy { it.apk }.values.map { group -> group.maxWith(claimOrder) }
+        return winners.sortedBy { it.library }
     }
 
     /**

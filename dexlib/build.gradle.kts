@@ -9,7 +9,7 @@ dependencies {
 }
 
 tasks.test {
-    // IndexCacheTest 同时放两份小红书的完整索引
+    // IndexCacheTest 同时放两份大型宿主 APK 的完整索引
     maxHeapSize = "12g"
     testLogging { events("standard_error") }
 }

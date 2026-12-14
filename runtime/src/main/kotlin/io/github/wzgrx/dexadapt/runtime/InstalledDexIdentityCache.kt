@@ -284,9 +284,10 @@ class InstalledDexIdentityCache(
                 var document = safeReadTicket(packageName, VerifiedDigestTicket.fileName(stamp))?.let(VerifiedDigestTicket::parse)
                 val lease = if (document == null) safeReadTicket(packageName, VerifiedDigestTicket.pendingName(stamp))?.let(DigestReadLease::parse) else null
                 val now = ticketClock()
-                if (document == null && lease?.installation == stamp && lease.expiresNanos in (now + 1)..(now + 3_000_000_000L)) {
+                val leaseRemaining = if (lease != null) lease.expiresNanos - now else 0L
+                if (document == null && lease?.installation == stamp && leaseRemaining in 1L..3_000_000_000L) {
                     timing.measure("ticket_wait") {
-                        while (ticketClock() < lease.expiresNanos && document == null &&
+                        while (ticketClock() - lease.expiresNanos < 0L && document == null &&
                             slot.generation.get() == generation
                         ) {
                             try {
@@ -382,7 +383,8 @@ class InstalledDexIdentityCache(
     }
 
     private fun load(pkg: String, value: Snapshot): HostCodeIdentity? = try {
-        val lines = record(pkg)?.takeIf { it.length() in 1..1024 }?.readLines()
+        val file = record(pkg)
+        val lines = file?.takeIf { !Files.isSymbolicLink(it.toPath()) && it.length() in 1..1024 }?.readLines(Charsets.UTF_8)
         if (lines == null || lines.size != 3 || lines[0] != key(pkg, value) || !lines[1].matches(Regex("[a-f0-9]{64}")) ||
             lines[2] != hash(lines[0] + "\n" + lines[1])
         ) {

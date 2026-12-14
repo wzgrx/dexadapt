@@ -11,6 +11,8 @@ import java.security.MessageDigest
  * R8 内联、删参数会让一部分方法对不上，所以识别只看命中的比例，不要求全中。
  */
 object MethodPrint {
+    /** 指纹明文格式版本：v2 为所有字段与列表元素增加长度前缀，消除含 NUL 等分隔符时的碰撞。 */
+    const val FORMAT = 2
     const val MIN_CALLS = 3
 
     /** 平台（Android 系统和 Java 标准库）的包：混淆不会改它们的名字。 */
@@ -27,12 +29,12 @@ object MethodPrint {
         return if (base in PRIMITIVES || isPlatform(base)) type else "?" + type.substring(base.length)
     }
 
-    /** 指纹的明文（调试用）；没有特征时为 null。 */
+    /** 指纹的明文（带版本号与长度前缀，调试用）；没有特征时为 null。 */
     fun text(m: MethodView): String? {
         val strings = m.strings.filter { it.isNotEmpty() }.sorted()
         val calls = m.calls.asSequence()
             .filter { c -> isPlatform(c) && NOISE.none { c.startsWith(it) } }
-            .map { it.substringBefore('(') }.toSortedSet()
+            .map { it.substringBefore('(') }.toSortedSet().toList()
         if (strings.isEmpty() && calls.size < MIN_CALLS) return null
         val kind = when {
             m.name == "<init>" -> "C"
@@ -41,18 +43,33 @@ object MethodPrint {
             else -> "V"
         }
         return buildString {
-            append(kind).append('|').append(m.params.joinToString(",") { mask(it) }).append('|').append(mask(m.returns))
-            append('|').append(strings.joinToString("\u0000"))
-            append('|').append(calls.joinToString(","))
+            append('v').append(FORMAT).append('|')
+            appendPrefixed(kind)
+            appendList(m.params.map(::mask))
+            appendPrefixed(mask(m.returns))
+            appendList(strings)
+            appendList(calls)
         }
     }
 
     fun of(m: MethodView): Long? = text(m)?.let(::hash)
 
     fun hash(text: String): Long {
-        val d = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        val d = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         var h = 0L
         for (i in 0 until 8) h = (h shl 8) or (d[i].toLong() and 0xff)
         return h
+    }
+
+    private fun StringBuilder.appendPrefixed(value: String) {
+        append(value.length).append(':').append(value).append(';')
+    }
+
+    private fun StringBuilder.appendList(items: List<String>) {
+        append(items.size).append('[')
+        for (item in items) {
+            appendPrefixed(item)
+        }
+        append(']')
     }
 }

@@ -6,9 +6,11 @@ import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.FieldQuery
 import io.github.wzgrx.dexadapt.FieldSymbol
+import io.github.wzgrx.dexadapt.InstructionStep
 import io.github.wzgrx.dexadapt.MethodQuery
 import io.github.wzgrx.dexadapt.MethodShape
 import io.github.wzgrx.dexadapt.MethodSymbol
+import io.github.wzgrx.dexadapt.MethodVariant
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.TypeRef
@@ -32,7 +34,12 @@ import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 import javax.swing.JButton
 import javax.swing.JComboBox
@@ -44,9 +51,9 @@ import javax.swing.JTextArea
 
 /**
  * jadx 插件（设计 10.9）：
- * - 在代码里右键一个类、方法或字段 →“DexAdapt：生成查询（YAML / Kotlin DSL）”，对当前打开的 APK（或多 Split-APK）跑 `suggest`，
+ * - 在代码里右键一个类、方法或字段 →“DexAdapt：生成查询（YAML / Kotlin DSL）”，对当前打开的 APK（或多 Split-APK / 独立 DEX）跑 `suggest`，
  *   支持在弹窗中实时切换 **YAML** 与 **Kotlin DSL** 输出并一键复制剪贴板；
- * - 自动检测 Split-APK / `.apks` / `.xapk` 场景：同时打开多个拆包时自动合并全部带代码拆包加载；
+ * - 自动检测 Split-APK / `.apks` / `.xapk` 与混合输入场景：同时打开多个拆包或独立 DEX 时合并全部代码输入加载；
  *   仅单独打开一个无清单拆分包（如 `split_*.apk`）时给出清晰的 Split-APK 友好提示，避免跨拆包引用缺失造成困惑。
  */
 class DexAdaptJadxPlugin : JadxPlugin {
@@ -56,11 +63,24 @@ class DexAdaptJadxPlugin : JadxPlugin {
         KOTLIN_DSL("Kotlin DSL"),
     }
 
-    /** jadx 打开输入文件的分析摘要（用于 Split-APK 合并加载与友好提示）。 */
+    /** jadx 打开输入文件的分析摘要（用于 Split-APK 与混合 DEX 合并加载与友好提示）。 */
     data class InputSummary(
         val codeInputs: List<File>,
         val isSplitSetup: Boolean,
         val hint: String?,
+    )
+
+    /** 输入文件内容指纹（用于缓存键失效与去重）。 */
+    internal data class FileStamp(
+        val path: String,
+        val length: Long,
+        val lastModified: Long,
+    )
+
+    /** 索引缓存键：绑定会话标识与每个输入文件的规范路径、长度及修改时间。 */
+    internal data class CacheKey(
+        val sessionId: Int,
+        val files: List<FileStamp>,
     )
 
     /** 一次查询建议的双格式渲染结果。 */
@@ -78,12 +98,16 @@ class DexAdaptJadxPlugin : JadxPlugin {
             }
             if (splitHint.isNullOrBlank()) return body
             val commentPrefix = if (format == ExportFormat.YAML) "# " else "// "
-            return "$commentPrefix$splitHint\n$body"
+            return "${renderComment(splitHint, commentPrefix)}\n$body"
         }
     }
 
-    @Volatile
-    private var cachedSource: Pair<List<File>, SymbolSource>? = null
+    private val cacheLock = Any()
+    private var cachedKey: CacheKey? = null
+    private var cachedSource: SymbolSource? = null
+    private val inFlight = HashMap<CacheKey, CompletableFuture<SymbolSource>>()
+    private val requestSeq = AtomicLong(0L)
+    private val threadSeq = AtomicInteger(0)
 
     override fun getPluginInfo() = JadxPluginInfo(
         "dexadapt",
@@ -108,38 +132,70 @@ class DexAdaptJadxPlugin : JadxPlugin {
         ref: jadx.api.metadata.ICodeNodeRef?,
         initialFormat: ExportFormat,
     ) {
+        // 菜单回调运行在 Swing EDT：仅快照节点、输入列表、会话标识与请求序号，所有磁盘/ZIP I/O 移至后台线程
         val node = ref?.let { context.decompiler.getJavaNodeByRef(it) } ?: return
-        val summary = inspectInputFiles(context.args.inputFiles)
-        if (summary.codeInputs.isEmpty()) {
-            showSimple(gui, "DexAdapt", summary.hint ?: "没找到打开的 APK / DEX 文件")
-            return
-        }
+        val inputSnapshot = context.args.inputFiles.toList()
+        val sessionId = System.identityHashCode(context.decompiler)
+        val seq = requestSeq.incrementAndGet()
+        val workerName = "da-jadx-${threadSeq.incrementAndGet()}"
         Thread({
+            var summary: InputSummary? = null
             val generated = try {
+                val inspected = inspectInputFiles(inputSnapshot)
+                summary = inspected
+                if (inspected.codeInputs.isEmpty()) {
+                    val emptyMsg = inspected.hint ?: "没找到打开的 APK / DEX 文件"
+                    gui.uiRun {
+                        if (isLatestRequest(seq)) showSimple(gui, "DexAdapt", emptyMsg)
+                    }
+                    return@Thread
+                }
                 val target = target(node)
                 if (target == null) {
-                    GeneratedQuery(false, "这里不支持：${node.javaClass.simpleName}", "# 这里不支持：${node.javaClass.simpleName}", "// 这里不支持：${node.javaClass.simpleName}", summary.hint)
+                    val unsupported = "这里不支持：${node.javaClass.simpleName}"
+                    GeneratedQuery(
+                        ok = false,
+                        why = unsupported,
+                        yaml = renderComment(unsupported, "# "),
+                        kotlinDsl = renderComment(unsupported, "// "),
+                        splitHint = inspected.hint,
+                    )
                 } else {
-                    suggest(summary, target)
+                    suggest(inspected, target, sessionId)
                 }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return@Thread
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VirtualMachineError) {
                 throw e
             } catch (e: Exception) {
-                val msg = e.message ?: e.toString()
-                GeneratedQuery(false, "出错：$msg", "# 出错：$msg", "// 出错：$msg", summary.hint)
+                val msg = "出错：${e.message ?: e.toString()}"
+                GeneratedQuery(
+                    ok = false,
+                    why = msg,
+                    yaml = renderComment(msg, "# "),
+                    kotlinDsl = renderComment(msg, "// "),
+                    splitHint = summary?.hint,
+                )
             }
             gui.uiRun {
+                // 核对请求序号，过期迟到结果直接丢弃，防止覆盖新请求已复制到剪贴板的内容
+                if (!isLatestRequest(seq)) return@uiRun
                 val initialText = generated.render(initialFormat)
                 if (generated.ok) gui.copyToClipboard(initialText)
                 showInteractive(gui, generated, initialFormat)
             }
-        }, "dexadapt-suggest").apply { isDaemon = true }.start()
+        }, workerName).apply { isDaemon = true }.start()
     }
 
-    private fun suggest(summary: InputSummary, target: Resolved): GeneratedQuery {
-        val source = loadSource(summary.codeInputs)
+    internal fun isLatestRequest(seq: Long): Boolean = requestSeq.get() == seq
+
+    internal fun nextRequestSeq(): Long = requestSeq.incrementAndGet()
+
+    private fun suggest(summary: InputSummary, target: Resolved, sessionId: Int): GeneratedQuery {
+        val source = loadSource(summary.codeInputs, sessionId)
         val id = "jadx." + when (target) {
             is Resolved.Class -> target.name.substringAfterLast('.').substringAfterLast('$')
             is Resolved.Method -> target.name.removePrefix("<").removeSuffix(">")
@@ -149,34 +205,89 @@ class DexAdaptJadxPlugin : JadxPlugin {
         val q = s.query ?: return GeneratedQuery(
             ok = false,
             why = s.why,
-            yaml = "# ${s.why}",
-            kotlinDsl = "// ${s.why}",
+            yaml = renderComment(s.why, "# "),
+            kotlinDsl = renderComment(s.why, "// "),
             splitHint = summary.hint,
         )
         val all = s.extra + q
         return GeneratedQuery(
             ok = true,
             why = s.why,
-            yaml = "# ${s.why}\n" + renderYaml(all),
-            kotlinDsl = "// ${s.why}\n" + renderKotlinDsl(all),
+            yaml = "${renderComment(s.why, "# ")}\n" + renderYaml(all),
+            kotlinDsl = "${renderComment(s.why, "// ")}\n" + renderKotlinDsl(all),
             splitHint = summary.hint,
         )
     }
 
-    private fun loadSource(inputs: List<File>): SymbolSource {
-        cachedSource?.takeIf { it.first == inputs }?.let { return it.second }
-        val loaded = if (inputs.size == 1) {
-            DexIndex.load(inputs.single())
-        } else {
-            val codeFiles = inputs.filter { f ->
-                f.isFile && (f.name.endsWith(".dex") || isZipWithDex(f))
-            }.ifEmpty { inputs }
-            val indices = codeFiles.map { DexIndex.load(it) }
-            if (indices.size == 1) indices.single() else MultiSource(indices)
+    /**
+     * 线程安全且合并在途任务的索引加载：
+     * - 缓存键绑定会话与各文件规范路径、`length` 及 `lastModified`，原路径替换新文件后自动失效；
+     * - 同一键的并发请求共享同一在途加载任务，避免重复解析大型 APK。
+     */
+    internal fun loadSource(
+        inputs: List<File>,
+        sessionId: Int = 0,
+        loader: (List<File>) -> SymbolSource = ::defaultLoadSource,
+    ): SymbolSource {
+        val key = buildCacheKey(inputs, sessionId)
+        var leaderFuture: CompletableFuture<SymbolSource>? = null
+        val future: CompletableFuture<SymbolSource> = synchronized(cacheLock) {
+            if (cachedKey == key) {
+                cachedSource?.let { return it }
+            }
+            inFlight[key] ?: CompletableFuture<SymbolSource>().also { f ->
+                inFlight[key] = f
+                leaderFuture = f
+            }
         }
-        cachedSource = inputs to loaded
-        return loaded
+        val owned = leaderFuture
+        if (owned == null) {
+            return try {
+                future.get()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
+        return try {
+            val loaded = loader(inputs)
+            synchronized(cacheLock) {
+                cachedKey = key
+                cachedSource = loaded
+                val _ = inFlight.remove(key, owned)
+            }
+            val _ = owned.complete(loaded)
+            loaded
+        } catch (t: Throwable) {
+            synchronized(cacheLock) {
+                val _ = inFlight.remove(key, owned)
+            }
+            val _ = owned.completeExceptionally(t)
+            throw t
+        }
     }
+
+    private fun defaultLoadSource(inputs: List<File>): SymbolSource {
+        if (inputs.size == 1) return DexIndex.load(inputs.single())
+        val codeFiles = inputs.filter { f ->
+            f.isFile && (f.name.lowercase(Locale.ROOT).endsWith(".dex") || isZipWithDex(f))
+        }.ifEmpty { inputs }
+        val indices = codeFiles.map { DexIndex.load(it) }
+        return if (indices.size == 1) indices.single() else MultiSource(indices)
+    }
+
+    private fun buildCacheKey(inputs: List<File>, sessionId: Int): CacheKey = CacheKey(
+        sessionId = sessionId,
+        files = inputs.map { f ->
+            FileStamp(
+                path = canonicalOrAbsolute(f),
+                length = if (f.isFile) f.length() else -1L,
+                lastModified = if (f.exists()) f.lastModified() else -1L,
+            )
+        },
+    )
 
     private fun showSimple(gui: JadxGuiContext, title: String, text: String) {
         val area = JTextArea(text).apply { isEditable = false; font = Font(Font.MONOSPACED, Font.PLAIN, 12) }
@@ -230,11 +341,37 @@ class DexAdaptJadxPlugin : JadxPlugin {
 
     companion object {
         private val SPLIT_NAME_HINT = Regex("(?i)(^|.*[/\\\\])(split_|config\\.).*\\.apk$")
+        private val KOTLIN_KEYWORDS = setOf(
+            "as", "break", "class", "continue", "do", "else", "false", "for", "fun",
+            "if", "in", "interface", "is", "null", "object", "package", "return",
+            "super", "this", "throw", "true", "try", "typealias", "typeof", "val",
+            "var", "when", "while",
+        )
 
-        /** 分析 jadx 当前打开的输入文件集合，自动识别多 Split-APK 与单拆包误开并生成友好提示。 */
+        /** 逐行添加注释前缀，彻底阻止动态文本中的换行逃逸进 Kotlin 或 YAML 正文。 */
+        internal fun renderComment(text: String, prefix: String): String =
+            text.replace("\r\n", "\n").replace('\r', '\n')
+                .split('\n')
+                .joinToString("\n") { line -> "$prefix$line" }
+
+        /** 安全格式化 Long 字面量：`Long.MIN_VALUE` 显式输出符号常量避免 Kotlin 字面量越界。 */
+        internal fun formatLongLiteral(value: Long): String =
+            if (value == Long.MIN_VALUE) "Long.MIN_VALUE" else "${value}L"
+
+        private fun canonicalOrAbsolute(file: File): String = try {
+            file.canonicalPath
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Exception) {
+            file.absolutePath
+        }
+
+        /** 分析 jadx 当前打开的输入文件集合，统一保留目录展开结果、显式 APK 与显式独立 DEX，保留 base APK 优先顺序。 */
         fun inspectInputFiles(inputFiles: List<File>): InputSummary {
             val candidates = inputFiles.filter { f ->
-                val lower = f.name.lowercase()
+                val lower = f.name.lowercase(Locale.ROOT)
                 f.isDirectory || lower.endsWith(".apk") || lower.endsWith(".dex") ||
                     lower.endsWith(".apks") || lower.endsWith(".xapk") || lower.endsWith(".apkm")
             }
@@ -242,37 +379,65 @@ class DexAdaptJadxPlugin : JadxPlugin {
                 return InputSummary(emptyList(), false, "没找到打开的 APK / DEX 文件")
             }
             val bundleArchive = candidates.firstOrNull { f ->
-                val lower = f.name.lowercase()
+                val lower = f.name.lowercase(Locale.ROOT)
                 f.isFile && (lower.endsWith(".apks") || lower.endsWith(".xapk") || lower.endsWith(".apkm"))
             }
-            if (bundleArchive != null) {
+
+            val collectedApks = LinkedHashMap<String, File>()
+            val collectedDexes = LinkedHashMap<String, File>()
+            fun addCodeFile(file: File) {
+                if (!file.isFile) return
+                val lower = file.name.lowercase(Locale.ROOT)
+                val key = canonicalOrAbsolute(file)
+                when {
+                    lower.endsWith(".apk") -> { val _ = collectedApks.putIfAbsent(key, file) }
+                    lower.endsWith(".dex") -> { val _ = collectedDexes.putIfAbsent(key, file) }
+                }
+            }
+
+            for (f in candidates) {
+                if (f.isDirectory) {
+                    val children = f.listFiles { child ->
+                        val lower = child.name.lowercase(Locale.ROOT)
+                        child.isFile && (lower.endsWith(".apk") || lower.endsWith(".dex"))
+                    }.orEmpty().sortedBy { it.name }
+                    children.forEach(::addCodeFile)
+                } else {
+                    addCodeFile(f)
+                }
+            }
+
+            if (collectedApks.isEmpty() && collectedDexes.isEmpty()) {
+                if (bundleArchive != null) {
+                    return InputSummary(
+                        codeInputs = emptyList(),
+                        isSplitSetup = true,
+                        hint = "提示：检测到打包格式 ${bundleArchive.name}（Split-APK 归档），建议先解压或使用 `dexadapt suggest --apk ${bundleArchive.name}` 生成跨拆包查询。",
+                    )
+                }
+                return InputSummary(emptyList(), false, "没找到打开的 APK / DEX 文件")
+            }
+
+            val orderedApks = orderCodeApks(collectedApks.values.toList())
+            val orderedDexes = collectedDexes.values.sortedBy { it.name }
+            val merged = orderedApks + orderedDexes
+
+            if (orderedApks.isNotEmpty() && orderedDexes.isNotEmpty()) {
                 return InputSummary(
-                    codeInputs = emptyList(),
+                    codeInputs = merged,
                     isSplitSetup = true,
-                    hint = "提示：检测到打包格式 ${bundleArchive.name}（Split-APK 归档），建议先解压或使用 `dexadapt suggest --apk ${bundleArchive.name}` 生成跨拆包查询。",
+                    hint = "提示：检测到 Split-APK / 混合输入（共 ${orderedApks.size} 个带代码 APK + ${orderedDexes.size} 个独立 DEX），已自动合并索引。",
                 )
             }
-            val apks = candidates.filter { it.isFile && it.name.lowercase().endsWith(".apk") }
-            val dirs = candidates.filter { it.isDirectory }
-            if (dirs.isNotEmpty()) {
-                val expanded = dirs.flatMap { d -> d.listFiles { f -> f.isFile && f.name.lowercase().endsWith(".apk") }.orEmpty().toList() }
-                val ordered = orderCodeApks(expanded)
+            if (orderedApks.size > 1) {
                 return InputSummary(
-                    codeInputs = ordered,
-                    isSplitSetup = ordered.size > 1,
-                    hint = if (ordered.size > 1) "提示：检测到 Split-APK 目录（共 ${ordered.size} 个带代码拆包），已自动合并索引。" else null,
-                )
-            }
-            if (apks.size > 1) {
-                val ordered = orderCodeApks(apks)
-                return InputSummary(
-                    codeInputs = ordered,
+                    codeInputs = orderedApks,
                     isSplitSetup = true,
-                    hint = "提示：检测到 Split-APK 多包模式（共 ${apks.size} 个 APK，含代码 ${ordered.size} 个），已自动合并索引。",
+                    hint = "提示：检测到 Split-APK 多包模式（共 ${collectedApks.size} 个 APK，含代码 ${orderedApks.size} 个），已自动合并索引。",
                 )
             }
-            if (apks.size == 1) {
-                val single = apks.single()
+            if (orderedApks.size == 1) {
+                val single = orderedApks.single()
                 val looksSplit = SPLIT_NAME_HINT.matches(single.name) ||
                     (single.isFile && !hasManifest(single) && isZipWithDex(single))
                 val hint = if (looksSplit) {
@@ -282,7 +447,7 @@ class DexAdaptJadxPlugin : JadxPlugin {
                 }
                 return InputSummary(listOf(single), isSplitSetup = looksSplit, hint = hint)
             }
-            return InputSummary(candidates, isSplitSetup = false, hint = null)
+            return InputSummary(orderedDexes, isSplitSetup = orderedDexes.size > 1, hint = null)
         }
 
         private fun orderCodeApks(apks: List<File>): List<File> {
@@ -296,12 +461,20 @@ class DexAdaptJadxPlugin : JadxPlugin {
 
         private fun hasManifest(apk: File): Boolean = try {
             ZipFile(apk).use { it.getEntry("AndroidManifest.xml") != null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
         } catch (_: Exception) {
             false
         }
 
         private fun isZipWithDex(apk: File): Boolean = try {
             DexDigest.hasCode(apk)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
         } catch (_: Exception) {
             false
         }
@@ -343,12 +516,32 @@ class DexAdaptJadxPlugin : JadxPlugin {
             if (q.interfaces.isNotEmpty()) args += "interfaces = listOf(${q.interfaces.joinToString { renderTypeRef(it, props) }})"
             if (q.strings.isNotEmpty()) args += "strings = listOf(${q.strings.joinToString(transform = ::quote)})"
             if (q.anyStrings.isNotEmpty()) args += "anyStrings = listOf(${q.anyStrings.joinToString(transform = ::quote)})"
+            if (q.stringPrefixes.isNotEmpty()) args += "stringPrefixes = listOf(${q.stringPrefixes.joinToString(transform = ::quote)})"
+            if (q.stringContains.isNotEmpty()) args += "stringContains = listOf(${q.stringContains.joinToString(transform = ::quote)})"
+            if (q.stringEndsWith.isNotEmpty()) args += "stringEndsWith = listOf(${q.stringEndsWith.joinToString(transform = ::quote)})"
             if (q.excludeStrings.isNotEmpty()) args += "excludeStrings = listOf(${q.excludeStrings.joinToString(transform = ::quote)})"
+            if (q.excludeStringContains.isNotEmpty()) args += "excludeStringContains = listOf(${q.excludeStringContains.joinToString(transform = ::quote)})"
             if (q.excludeSuperclasses.isNotEmpty()) args += "excludeSuperclasses = listOf(${q.excludeSuperclasses.joinToString { renderTypeRef(it, props) }})"
+            if (q.excludePackagePrefixes.isNotEmpty()) args += "excludePackagePrefixes = listOf(${q.excludePackagePrefixes.joinToString(transform = ::quote)})"
+            if (q.fieldTypes.isNotEmpty()) args += "fieldTypes = listOf(${q.fieldTypes.joinToString { renderTypeRef(it, props) }})"
             if (q.fieldNames.isNotEmpty()) args += "fieldNames = listOf(${q.fieldNames.joinToString(transform = ::quote)})"
             if (q.methods.isNotEmpty()) args += "methods = listOf(${q.methods.joinToString { renderMethodShape(it, props) }})"
+            if (q.excludeMethods.isNotEmpty()) args += "excludeMethods = listOf(${q.excludeMethods.joinToString { renderMethodShape(it, props) }})"
+            q.isInterface?.let { args += "isInterface = $it" }
+            q.isAbstract?.let { args += "isAbstract = $it" }
+            q.samePackageAs?.let { args += "samePackageAs = ${renderTypeRef(it, props)}" }
+            q.fieldOf?.let { args += "fieldOf = ${renderTypeRef(it, props)}" }
+            if (q.instantiatedIn.isNotEmpty()) args += "instantiatedIn = listOf(${q.instantiatedIn.joinToString { props[it.id] ?: it.id }})"
+            if (q.declares.isNotEmpty()) args += "declares = listOf(${q.declares.joinToString { props[it.id] ?: it.id }})"
             q.sourceFile?.let { args += "sourceFile = ${quote(it)}" }
             if (q.annotations.isNotEmpty()) args += "annotations = listOf(${q.annotations.joinToString(transform = ::quote)})"
+            if (q.requiredModifiers != 0) args += "requiredModifiers = ${q.requiredModifiers}"
+            if (q.forbiddenModifiers != 0) args += "forbiddenModifiers = ${q.forbiddenModifiers}"
+            q.minMethods?.let { args += "minMethods = $it" }
+            q.maxMethods?.let { args += "maxMethods = $it" }
+            q.minFields?.let { args += "minFields = $it" }
+            q.maxFields?.let { args += "maxFields = $it" }
+            if (q.mergedClassHint) args += "mergedClassHint = true"
             return "ClassQuery(${args.joinToString(", ")})"
         }
 
@@ -359,12 +552,41 @@ class DexAdaptJadxPlugin : JadxPlugin {
             if (q.shape != MethodShape()) args += "shape = ${renderMethodShape(q.shape, props)}"
             if (q.calls.isNotEmpty()) args += "calls = listOf(${q.calls.joinToString { props[it.id] ?: it.id }})"
             if (q.callsExact.isNotEmpty()) args += "callsExact = listOf(${q.callsExact.joinToString(transform = ::quote)})"
+            if (q.usesFields.isNotEmpty()) args += "usesFields = listOf(${q.usesFields.joinToString { props[it.id] ?: it.id }})"
+            if (q.onlyTheseFields) args += "onlyTheseFields = true"
+            if (q.excludes.isNotEmpty()) args += "excludes = listOf(${q.excludes.joinToString { props[it.id] ?: it.id }})"
+            if (q.excludeCalls.isNotEmpty()) args += "excludeCalls = listOf(${q.excludeCalls.joinToString { props[it.id] ?: it.id }})"
             if (q.excludeCallsExact.isNotEmpty()) args += "excludeCallsExact = listOf(${q.excludeCallsExact.joinToString(transform = ::quote)})"
+            if (q.excludeOwnerPrefixes.isNotEmpty()) args += "excludeOwnerPrefixes = listOf(${q.excludeOwnerPrefixes.joinToString(transform = ::quote)})"
             if (q.calledBy.isNotEmpty()) args += "calledBy = listOf(${q.calledBy.joinToString { props[it.id] ?: it.id }})"
+            if (q.variants.isNotEmpty()) args += "variants = listOf(${q.variants.joinToString { renderMethodVariant(it, props) }})"
+            if (q.noFieldRefs) args += "noFieldRefs = true"
             if (q.readsFields.isNotEmpty()) args += "readsFields = listOf(${q.readsFields.joinToString { props[it.id] ?: it.id }})"
             if (q.writesFields.isNotEmpty()) args += "writesFields = listOf(${q.writesFields.joinToString { props[it.id] ?: it.id }})"
             if (q.searchHierarchy) args += "searchHierarchy = true"
             return "MethodQuery(${args.joinToString(", ")})"
+        }
+
+        private fun renderMethodVariant(v: MethodVariant, props: Map<String, String>): String {
+            val args = ArrayList<String>()
+            args += "shape = ${renderMethodShape(v.shape, props)}"
+            if (v.builds.isNotEmpty()) args += "builds = setOf(${v.builds.sorted().joinToString(transform = ::quote)})"
+            if (v.dexSha256.isNotEmpty()) args += "dexSha256 = setOf(${v.dexSha256.sorted().joinToString(transform = ::quote)})"
+            return "MethodVariant(${args.joinToString(", ")})"
+        }
+
+        private fun renderInstructionStep(step: InstructionStep, props: Map<String, String>): String {
+            val args = ArrayList<String>()
+            step.opcode?.let { args += "opcode = ${quote(it)}" }
+            step.string?.let { args += "string = ${quote(it)}" }
+            step.stringContains?.let { args += "stringContains = ${quote(it)}" }
+            step.number?.let { args += "number = ${formatLongLiteral(it)}" }
+            step.callExact?.let { args += "callExact = ${quote(it)}" }
+            step.callSymbol?.let { args += "callSymbol = ${props[it.id] ?: it.id}" }
+            step.fieldSymbol?.let { args += "fieldSymbol = ${props[it.id] ?: it.id}" }
+            step.fieldAccess?.let { args += "fieldAccess = FieldAccess.${it.name}" }
+            step.maxGap?.let { args += "maxGap = $it" }
+            return "InstructionStep(${args.joinToString(", ")})"
         }
 
         private fun renderMethodShape(s: MethodShape, props: Map<String, String>): String {
@@ -380,9 +602,20 @@ class DexAdaptJadxPlugin : JadxPlugin {
             s.isStatic?.let { args += "isStatic = $it" }
             if (s.strings.isNotEmpty()) args += "strings = listOf(${s.strings.joinToString(transform = ::quote)})"
             if (s.anyStrings.isNotEmpty()) args += "anyStrings = listOf(${s.anyStrings.joinToString(transform = ::quote)})"
+            if (s.stringPrefixes.isNotEmpty()) args += "stringPrefixes = listOf(${s.stringPrefixes.joinToString(transform = ::quote)})"
+            if (s.stringContains.isNotEmpty()) args += "stringContains = listOf(${s.stringContains.joinToString(transform = ::quote)})"
             if (s.excludeStrings.isNotEmpty()) args += "excludeStrings = listOf(${s.excludeStrings.joinToString(transform = ::quote)})"
-            if (s.numbers.isNotEmpty()) args += "numbers = listOf(${s.numbers.joinToString { "${it}L" }})"
+            if (s.excludeStringContains.isNotEmpty()) args += "excludeStringContains = listOf(${s.excludeStringContains.joinToString(transform = ::quote)})"
+            if (s.numbers.isNotEmpty()) args += "numbers = listOf(${s.numbers.joinToString { formatLongLiteral(it) }})"
             if (s.annotations.isNotEmpty()) args += "annotations = listOf(${s.annotations.joinToString(transform = ::quote)})"
+            if (s.opcodes.isNotEmpty()) args += "opcodes = listOf(${s.opcodes.joinToString(transform = ::quote)})"
+            if (s.instructionSteps.isNotEmpty()) args += "instructionSteps = listOf(${s.instructionSteps.joinToString { renderInstructionStep(it, props) }})"
+            if (s.requiredModifiers != 0) args += "requiredModifiers = ${s.requiredModifiers}"
+            if (s.forbiddenModifiers != 0) args += "forbiddenModifiers = ${s.forbiddenModifiers}"
+            s.exactModifiers?.let { args += "exactModifiers = $it" }
+            s.minOpcodes?.let { args += "minOpcodes = $it" }
+            s.maxOpcodes?.let { args += "maxOpcodes = $it" }
+            s.includeSynthetic?.let { args += "includeSynthetic = $it" }
             if (s.usesResources.isNotEmpty()) args += "usesResources = listOf(${s.usesResources.joinToString(transform = ::quote)})"
             return "MethodShape(${args.joinToString(", ")})"
         }
@@ -394,6 +627,9 @@ class DexAdaptJadxPlugin : JadxPlugin {
             q.type?.let { args += "type = ${renderTypeRef(it, props)}" }
             q.isStatic?.let { args += "isStatic = $it" }
             if (q.accessedIn.isNotEmpty()) args += "accessedIn = listOf(${q.accessedIn.joinToString { props[it.id] ?: it.id }})"
+            if (q.searchHierarchy) args += "searchHierarchy = true"
+            if (q.requiredModifiers != 0) args += "requiredModifiers = ${q.requiredModifiers}"
+            if (q.forbiddenModifiers != 0) args += "forbiddenModifiers = ${q.forbiddenModifiers}"
             if (q.readIn.isNotEmpty()) args += "readIn = listOf(${q.readIn.joinToString { props[it.id] ?: it.id }})"
             if (q.writeIn.isNotEmpty()) args += "writeIn = listOf(${q.writeIn.joinToString { props[it.id] ?: it.id }})"
             if (q.annotations.isNotEmpty()) args += "annotations = listOf(${q.annotations.joinToString(transform = ::quote)})"
@@ -416,8 +652,8 @@ class DexAdaptJadxPlugin : JadxPlugin {
             is TypeRef.HierarchyOf -> "TypeRef.HierarchyOf(${props[ref.symbol.id] ?: ref.symbol.id})"
         }
 
-        private fun sanitizeKotlinIdentifier(raw: String, used: Collection<String>): String {
-            val base = buildString {
+        internal fun sanitizeKotlinIdentifier(raw: String, used: Collection<String>): String {
+            val cleaned = buildString {
                 for ((i, ch) in raw.withIndex()) {
                     if (ch.isLetterOrDigit() || ch == '_') {
                         if (i == 0 && ch.isDigit()) append('_')
@@ -426,7 +662,12 @@ class DexAdaptJadxPlugin : JadxPlugin {
                         append('_')
                     }
                 }
-            }.ifEmpty { "sym" }
+            }
+            val base = when {
+                cleaned.isEmpty() || cleaned.all { it == '_' } -> "sym"
+                cleaned in KOTLIN_KEYWORDS -> "${cleaned}_"
+                else -> cleaned
+            }
             var candidate = base
             var idx = 2
             while (candidate in used) {
@@ -462,23 +703,36 @@ class DexAdaptJadxPlugin : JadxPlugin {
             else -> null
         }
 
-        /** `a.b.C.name(Ljava/lang/String;I)V` → 方法位置。 */
+        /** `a.b.C.name(Ljava/lang/String;I)V` → 方法位置（严格校验结构防畸形描述符死循环）。 */
         internal fun method(rawFullId: String): Resolved.Method {
             val paren = rawFullId.indexOf('(')
+            require(paren > 0) { "非法方法标识（缺少左括号）：$rawFullId" }
+            val closeParen = rawFullId.indexOf(')', paren + 1)
+            require(closeParen > paren) { "非法方法标识（缺少右括号）：$rawFullId" }
             val head = rawFullId.substring(0, paren)
-            val owner = head.substringBeforeLast('.')
-            val name = head.substringAfterLast('.')
+            val dot = head.lastIndexOf('.')
+            require(dot > 0 && dot < head.length - 1) { "非法方法标识（缺少类名或方法名）：$rawFullId" }
+            val owner = head.substring(0, dot)
+            val name = head.substring(dot + 1)
             val desc = rawFullId.substring(paren)
             val params = ArrayList<String>()
             var i = 1
-            while (desc[i] != ')') {
+            while (i < desc.length && desc[i] != ')') {
                 val start = i
-                while (desc[i] == '[') i++
-                if (desc[i] == 'L') i = desc.indexOf(';', i)
+                while (i < desc.length && desc[i] == '[') i++
+                require(i < desc.length && desc[i] != ')') { "非法方法参数描述符：$rawFullId" }
+                if (desc[i] == 'L') {
+                    val semi = desc.indexOf(';', i + 1)
+                    require(semi > i + 1) { "非法对象描述符（缺少分号）：$rawFullId" }
+                    i = semi
+                }
                 i++
                 params += Fingerprints.jvm(desc.substring(start, i))
             }
-            return Resolved.Method(owner, name, params, Fingerprints.jvm(desc.substring(i + 1)))
+            require(i < desc.length && desc[i] == ')') { "非法方法描述符（括号未闭合）：$rawFullId" }
+            val returnDesc = desc.substring(i + 1)
+            require(returnDesc.isNotEmpty()) { "非法方法描述符（缺少返回类型）：$rawFullId" }
+            return Resolved.Method(owner, name, params, Fingerprints.jvm(returnDesc))
         }
 
         /** jadx 的类型文字（`int`、`java.lang.String`、`int[]`）→ 描述符。 */

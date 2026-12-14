@@ -37,8 +37,10 @@ button.chip { border:1px solid var(--line); background:var(--card); color:var(--
 button.chip.on { background:var(--accent); border-color:var(--accent); color:#fff; }
 .scroll { overflow-x:auto; border:1px solid var(--line); border-radius:10px; background:var(--card); }
 table { border-collapse:collapse; width:100%; font-size:13px; }
-th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
-th { position:sticky; top:0; background:var(--card); cursor:pointer; user-select:none; white-space:nowrap; }
+th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:start; vertical-align:top; }
+th { position:sticky; top:0; background:var(--card); user-select:none; white-space:nowrap; }
+th button.sort-btn { all:unset; cursor:pointer; display:inline-flex; align-items:center; gap:4px; font:inherit; color:inherit; width:100%; }
+th button.sort-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
 tr:last-child td { border-bottom:0; }
 code { font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; word-break:break-all; }
 td.cell { text-align:center; white-space:nowrap; font-size:12px; }
@@ -65,6 +67,7 @@ document.querySelectorAll('[data-table]').forEach(function (box) {
   var input = box.querySelector('input[data-filter]');
   var chips = Array.prototype.slice.call(box.querySelectorAll('button[data-chip]'));
   var count = box.querySelector('[data-count]');
+  var numRe = /^-?\d+(\.\d+)?$/;
   function apply() {
     var q = input ? input.value.trim().toLowerCase() : '';
     var on = chips.filter(function (c) { return c.classList.contains('on'); }).map(function (c) { return c.getAttribute('data-chip'); });
@@ -77,16 +80,27 @@ document.querySelectorAll('[data-table]').forEach(function (box) {
     if (count) count.textContent = shown + ' / ' + rows.length;
   }
   if (input) input.addEventListener('input', apply);
-  chips.forEach(function (c) { c.addEventListener('click', function () { c.classList.toggle('on'); apply(); }); });
-  Array.prototype.forEach.call(table.tHead.rows[0].cells, function (th, i) {
+  chips.forEach(function (c) {
+    c.addEventListener('click', function () {
+      c.classList.toggle('on');
+      c.setAttribute('aria-pressed', c.classList.contains('on') ? 'true' : 'false');
+      apply();
+    });
+  });
+  var headers = Array.prototype.slice.call(table.tHead.rows[0].cells);
+  headers.forEach(function (th, i) {
     var asc = true;
-    th.addEventListener('click', function () {
+    var trigger = th.querySelector('button.sort-btn') || th;
+    trigger.addEventListener('click', function () {
       rows.sort(function (a, b) {
-        var x = a.cells[i].getAttribute('data-sort') || a.cells[i].textContent, y = b.cells[i].getAttribute('data-sort') || b.cells[i].textContent;
-        var nx = parseFloat(x), ny = parseFloat(y);
-        var c = (!isNaN(nx) && !isNaN(ny)) ? nx - ny : x.localeCompare(y, 'zh');
+        var x = (a.cells[i].getAttribute('data-sort') || a.cells[i].textContent || '').trim();
+        var y = (b.cells[i].getAttribute('data-sort') || b.cells[i].textContent || '').trim();
+        var isNum = numRe.test(x) && numRe.test(y);
+        var c = isNum ? (parseFloat(x) - parseFloat(y)) : x.localeCompare(y, 'zh');
         return asc ? c : -c;
       });
+      headers.forEach(function (other) { other.setAttribute('aria-sort', 'none'); });
+      th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
       asc = !asc; rows.forEach(function (r) { table.tBodies[0].appendChild(r); });
     });
   });
@@ -108,11 +122,11 @@ document.querySelectorAll('[data-table]').forEach(function (box) {
 
     fun table(headers: List<String>, rows: List<Row>, chips: List<Pair<String, String>> = emptyList(), placeholder: String = "搜索"): String = buildString {
         append("<div data-table>")
-        append("<div class=\"tools\"><input type=\"search\" data-filter placeholder=\"").append(esc(placeholder)).append("\">")
-        chips.forEach { (k, label) -> append("<button class=\"chip\" data-chip=\"").append(esc(k)).append("\">").append(esc(label)).append("</button>") }
+        append("<div class=\"tools\"><input type=\"search\" data-filter aria-label=\"").append(esc(placeholder)).append("\" placeholder=\"").append(esc(placeholder)).append("\">")
+        chips.forEach { (k, label) -> append("<button type=\"button\" class=\"chip\" aria-pressed=\"false\" data-chip=\"").append(esc(k)).append("\">").append(esc(label)).append("</button>") }
         append("<span class=\"muted\" data-count></span></div>")
         append("<div class=\"scroll\"><table><thead><tr>")
-        headers.forEach { append("<th>").append(esc(it)).append("</th>") }
+        headers.forEach { append("<th aria-sort=\"none\"><button type=\"button\" class=\"sort-btn\">").append(esc(it)).append("</button></th>") }
         append("</tr></thead><tbody>")
         rows.forEach { r ->
             append("<tr data-kind=\"").append(esc(r.kinds.joinToString(" "))).append("\">")
@@ -125,7 +139,7 @@ document.querySelectorAll('[data-table]').forEach(function (box) {
     /** 普通单元格（内容会转义）；[raw] 为真时 [content] 已经是 HTML。 */
     fun td(content: String, cls: String? = null, title: String? = null, sort: String? = null, raw: Boolean = false): String = buildString {
         append("<td")
-        cls?.let { append(" class=\"").append(it).append("\"") }
+        cls?.let { append(" class=\"").append(esc(it)).append("\"") }
         title?.let { append(" title=\"").append(esc(it)).append("\"") }
         sort?.let { append(" data-sort=\"").append(esc(it)).append("\"") }
         append(">").append(if (raw) content else esc(content)).append("</td>")

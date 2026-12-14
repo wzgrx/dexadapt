@@ -67,4 +67,39 @@ class LibraryScannerTest {
         assertEquals(listOf("3.0.1", "3.1.1", "3.2.0", "4.0.3"), KnownLibraries.pick(e, published))
         assertEquals(listOf("1.2.40", "1.2.83"), KnownLibraries.pick(KnownLibraries.Entry("g", "f", "F"), listOf("1.2.40", "1.2.83")))
     }
+
+    @Test
+    fun `零命中同名类不得凭 NaN 抢走有效字符串投票的类映射`() {
+        // lib.a 的特征串不在 APK 中（present == 0），但 APK 恰好有名为 lib.a 的混淆类且载有 lib.Real 的全部特征字符串
+        val libClasses = listOf(
+            cls("lib.a", "ghost_only_str_1!", "ghost_only_str_2!"),
+            cls("lib.Real", "real_str_alpha_1!", "real_str_alpha_2!", "real_str_alpha_3!"),
+        )
+        val nanDb = LibraryDb(libraries = listOf(LibraryDb.build("g:nan", "NanTest", listOf("1.0" to libClasses))))
+        val app = DexIndex.of(
+            listOf(
+                cls("lib.a", "real_str_alpha_1!", "real_str_alpha_2!", "real_str_alpha_3!"),
+            ),
+        )
+        val found = LibraryScanner(nanDb, minHits = 3).scan(app)
+        assertEquals(1, found.size)
+        val matched = found.single().classes.single { it.apk == "lib.a" }
+        assertEquals("有真实证据的 lib.Real 必须胜出而非被 0/0 NaN 的 lib.a 抢占", "lib.Real", matched.library)
+        assertEquals(3, matched.votes)
+    }
+
+    @Test
+    fun `分数并列时低召回新版不会抹掉高召回旧版`() {
+        val shared = (1..8).map { "shared_lib_feature_marker_$it!" }.toTypedArray()
+        val extraV2 = (1..32).map { "v2_only_unmatched_marker_$it!" }.toTypedArray()
+        val oldVer = listOf(cls("lib.Core", *shared))
+        val newVer = listOf(cls("lib.Core", *(shared + extraV2)))
+        val tieDb = LibraryDb(libraries = listOf(LibraryDb.build("g:tie", "TieLib", listOf("1.0" to oldVer, "2.0" to newVer))))
+        val app = DexIndex.of(listOf(cls("z.a", *shared)))
+
+        val found = LibraryScanner(tieDb, minHits = 8).scan(app)
+        assertEquals("旧版召回 100% 应保留命中，不能被新版 20% 召回抹掉", 1, found.size)
+        assertEquals(listOf("1.0"), found.single().versions)
+        assertEquals(1.0, found.single().recall, 1e-6)
+    }
 }

@@ -1,4 +1,5 @@
 import java.security.MessageDigest
+import java.util.Locale
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
@@ -16,6 +17,7 @@ val generateEngineInfo = tasks.register("generateEngineInfo") {
     val engineVersion = project.version.toString()
     val defaultDexkitVersion = libs.versions.dexkit.get()
     val resolverFiles = listOf(
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/Catalog.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/Queries.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/JointGroup.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolSource.kt",
@@ -41,7 +43,7 @@ val generateEngineInfo = tasks.register("generateEngineInfo") {
             md.update(normalized.toByteArray(Charsets.UTF_8))
             md.update('\n'.code.toByte())
         }
-        val digest = md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(16)
+        val digest = md.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it.toInt() and 0xff) }.take(16)
         val outFile = outDir.get().file("io/github/wzgrx/dexadapt/DexAdaptBuildInfo.kt").asFile
         outFile.parentFile.mkdirs()
         outFile.writeText(

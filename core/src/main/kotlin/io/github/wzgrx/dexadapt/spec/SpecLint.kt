@@ -10,6 +10,7 @@ import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.resolve.SymbolSource
 
 /**
  * spec 检查器（设计 10.9）：不用 APK 就能发现的写法问题，加上（给了解析结果时）和真实 APK 对不上的地方。
@@ -44,7 +45,25 @@ object SpecLint {
      * [strictCollisions] 为 true（默认）时，无论同组还是跨组，凡未通过 [AliasSymbol]、`allowCollisionWith` 或
      * `mergedClassHint` 显式声明的碰撞均报 [Level.ERROR]。
      */
-    fun check(catalog: Catalog, table: SymbolTable, label: String = "这个版本", strictCollisions: Boolean = true): List<Issue> = buildList {
+    fun check(catalog: Catalog, table: SymbolTable, label: String = "这个版本", strictCollisions: Boolean = true): List<Issue> =
+        checkWithSource(catalog, table, source = null, label = label, strictCollisions = strictCollisions)
+
+    /** 附带 [SymbolSource] 校验契约的静态方法接收者等元数据（可准确检测静态方法误配 receiver 契约）。 */
+    fun check(
+        catalog: Catalog,
+        table: SymbolTable,
+        source: SymbolSource,
+        label: String = "这个版本",
+        strictCollisions: Boolean = true,
+    ): List<Issue> = checkWithSource(catalog, table, source = source, label = label, strictCollisions = strictCollisions)
+
+    private fun checkWithSource(
+        catalog: Catalog,
+        table: SymbolTable,
+        source: SymbolSource?,
+        label: String,
+        strictCollisions: Boolean,
+    ): List<Issue> = buildList {
         val byId = catalog.symbols.associateBy { it.id }
         val reported = HashSet<String>()
 
@@ -78,7 +97,14 @@ object SpecLint {
 
         for ((id, c) in catalog.contracts) {
             val r = table.entries[id] as? Resolved.Method ?: continue
-            c.problems(r).forEach { add(Issue(Level.ERROR, id, "$label 上契约对不上：$it")) }
+            val resolvedStatic = source?.classByName(r.owner)?.methods?.firstOrNull {
+                it.name == r.name && it.params == r.params && it.returns == r.returns
+            }?.isStatic
+            val declaredStatic = ((byId[id] as? MethodSymbol) ?: (byId[id] as? AliasSymbol)?.canonicalTarget() as? MethodSymbol)?.let { ms ->
+                if (ms.query.variants.isEmpty()) ms.query.shape.isStatic
+                else ms.query.shapesFor(null, "").map { it.second.isStatic }.distinct().singleOrNull()
+            }
+            c.problems(r, isStatic = resolvedStatic ?: declaredStatic).forEach { add(Issue(Level.ERROR, id, "$label 上契约对不上：$it")) }
         }
         for ((id, why) in table.missing) add(Issue(Level.ERROR, id, "$label 上解析不到：$why"))
     }
@@ -161,7 +187,9 @@ object SpecLint {
             }
             is FieldSymbol -> {
                 val q = s.query
-                if (q.name == null && q.type == null && q.accessedIn.isEmpty() && q.readIn.isEmpty() &&
+                if (q.name == null && q.type == null && q.isStatic == null &&
+                    q.requiredModifiers == 0 && q.forbiddenModifiers == 0 &&
+                    q.accessedIn.isEmpty() && q.readIn.isEmpty() &&
                     q.writeIn.isEmpty() && q.annotations.isEmpty() && q.constantValue == null
                 ) {
                     add(Issue(Level.ERROR, s.id, "字段查询只有所属类，类里有多个字段时不可能唯一"))

@@ -10,14 +10,13 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
+import java.nio.file.Files
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -27,14 +26,22 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * `dexadapt mcp`：把命令行的各个命令作为 MCP 工具（标准输入输出上的 JSON-RPC，一行一条消息），
- * 让 Claude 这类 Agent 直接调用：新版本来了 → inspect / diff 出报告 → repair 修查询 → resolve / matrix 验证。
+ * 让 Agent 直接调用：新版本来了 → inspect / diff 出报告 → repair 修查询 → resolve / matrix 验证。
  * 每个工具就是对应的命令行命令，参数一一对应；命令打印的内容作为结果返回，写了报告文件的再附上报告正文。
  */
 object Mcp {
     private const val PROTOCOL = "2025-06-18"
     private val json = Json { ignoreUnknownKeys = true }
 
-    private class Param(val name: String, val type: String, val description: String, val required: Boolean = false, val flag: String = name.replace('_', '-'))
+    private class InvalidParamsException(message: String) : IllegalArgumentException(message)
+
+    private class Param(
+        val name: String,
+        val type: String,
+        val description: String,
+        val required: Boolean = false,
+        val flag: String = name.replace('_', '-'),
+    )
 
     private class Tool(
         val name: String,
@@ -45,6 +52,8 @@ object Mcp {
         /** 跑完后附上的报告文件（相对 out 目录）。 */
         val report: String? = null,
         val defaultOut: String? = null,
+        /** `out` 参数是否为单个输出文件路径（而非目录）。 */
+        val outputIsFile: Boolean = false,
     )
 
     private val TOOLS = listOf(
@@ -61,6 +70,7 @@ object Mcp {
                 Param("engine", "string", "dexlib（默认）或 dexkit"),
                 Param("out", "string", "符号表输出路径"),
             ),
+            outputIsFile = true,
         ),
         Tool(
             "diagnose", "单符号过滤漏斗直查：输出指定符号（默认全部未命中/歧义符号）的逐谓词收敛轨迹、瓶颈谓词、近邻候选与歧义差分。",
@@ -90,6 +100,18 @@ object Mcp {
             positional = listOf("apk"),
         ),
         Tool(
+            "align_dex", "运行态内存 Dump DEX 4 字节尾对齐与头部 file_size / SHA-1 / Adler-32 修复工具。",
+            listOf(
+                Param("input", "string", "输入 .dex 文件路径", true),
+                Param("out", "string", "输出 .dex 文件路径（省略时原子覆盖原文件）"),
+                Param("no_checksum", "boolean", "跳过 SHA-1 与 Adler-32 重算"),
+                Param("trim_to_header", "boolean", "显式按 header.file_size 裁剪尾部（默认仅裁剪零填充或已验签脏尾）"),
+                Param("json", "boolean", "输出结构化 JSON"),
+            ),
+            positional = listOf("input"),
+            outputIsFile = true,
+        ),
+        Tool(
             "probe", "只解析，不写适配表、不算余量。对照旧 spec，列出目标变化、直接失败及下游依赖失败。",
             listOf(
                 Param("spec", "string", "spec 文件", true), Param("apk", "string", "安装包路径", true),
@@ -99,6 +121,7 @@ object Mcp {
                 Param("engine", "string", "dexlib 或 dexkit"), Param("json", "boolean", "输出 JSON"),
                 Param("out", "string", "报告文件路径"),
             ),
+            outputIsFile = true,
         ),
         Tool(
             "audit", "离线多版本回归预检：输出四态守恒、碰撞统计、命中率、缺失漏斗、单点脆弱度/漂移/双引擎门禁与 Markdown/JSON 报告；未达门禁返回 3。",
@@ -121,7 +144,7 @@ object Mcp {
             "matrix", "多个版本一起解析：符号表、余量（单点依赖的查询）、版本矩阵（漂移）；parity 时再用 DexKit 解析要求逐条一致。",
             listOf(
                 Param("spec", "string", "spec 文件", true), Param("apk", "array", "安装包路径（多个）", true),
-                Param("channel", "array", "安装包=渠道"), Param("parity", "boolean", "再用 DexKit 核对"), Param("parity_known_only", "boolean", "只对照已知构建"), Param("incremental","boolean","按符号和递归依赖复用余量，parity仍重新运行"), Param("out", "string", "输出目录"),
+                Param("channel", "array", "安装包=渠道"), Param("parity", "boolean", "再用 DexKit 核对"), Param("parity_known_only", "boolean", "只对照已知构建"), Param("incremental", "boolean", "按符号和递归依赖复用余量，parity仍重新运行"), Param("out", "string", "输出目录"),
             ),
             report = "matrix.md", defaultOut = "dexadapt-matrix",
         ),
@@ -129,7 +152,9 @@ object Mcp {
             "diff", "升级分析：包、签名、清单、原生库、开源库、代码、接口、字符串，旧类到新类的混淆映射；给了 spec 时列出模块每个符号的新位置、找不到的推测位置、方法体变化和 Hook 风险。比较慢（几分钟）。",
             listOf(
                 Param("old", "string", "旧安装包", true), Param("new", "string", "新安装包", true), Param("spec", "string", "模块的 spec"),
-                Param("old_build", "string", "旧版构建标识"), Param("new_build", "string", "新版构建标识"), Param("out", "string", "输出目录"),
+                Param("old_build", "string", "旧版构建标识"), Param("new_build", "string", "新版构建标识"),
+                Param("old_channel", "string", "旧版渠道标识"), Param("new_channel", "string", "新版渠道标识"),
+                Param("out", "string", "输出目录"),
             ),
             positional = listOf("old", "new"), report = "report.md", defaultOut = "dexadapt-diff",
         ),
@@ -145,18 +170,22 @@ object Mcp {
             listOf(
                 Param("spec", "string", "spec 文件", true), Param("old", "string", "旧安装包", true), Param("new", "string", "新安装包", true),
                 Param("old_build", "string", "旧版构建标识"), Param("new_build", "string", "新版构建标识"),
-                Param("id", "array", "只修这些符号"),Param("apk","array","额外回归安装包"),Param("channel","array","安装包=渠道"),
-                Param("json","boolean","输出结构化修复证据"),Param("out","string","候选补丁与报告目录"),
-            ),report="repair.md",defaultOut="dexadapt-repair",
+                Param("old_channel", "string", "旧版渠道标识"), Param("new_channel", "string", "新版渠道标识"),
+                Param("id", "array", "只修这些符号"), Param("apk", "array", "额外回归安装包"), Param("channel", "array", "安装包=渠道"),
+                Param("json", "boolean", "输出结构化修复证据"), Param("out", "string", "候选补丁与报告目录"),
+            ),
+            report = "repair.md", defaultOut = "dexadapt-repair",
         ),
         Tool(
             "upgrade", "新版本一条龙：diff → matrix（旧版、新版和 apk 给的别的样本）→ repair，返回 summary.md（可当更新 spec 的 PR 说明）；详细报告在 out 目录。很慢（十分钟级）。",
             listOf(
                 Param("spec", "string", "spec 文件", true), Param("old", "string", "旧安装包", true), Param("new", "string", "新安装包", true),
                 Param("apk", "array", "别的样本安装包"), Param("channel", "array", "安装包=渠道"),
-                Param("parity","boolean","矩阵逐项做DexKit复验"),Param("incremental","boolean","严格身份匹配后复用矩阵结果"),
-                Param("verify_repairs","boolean","对生成的候选spec重新跑全版本矩阵，保留原spec"),
-                Param("old_build", "string", "旧版构建标识"), Param("new_build", "string", "新版构建标识"), Param("out", "string", "输出目录"),
+                Param("parity", "boolean", "矩阵逐项做DexKit复验"), Param("incremental", "boolean", "严格身份匹配后复用矩阵结果"),
+                Param("verify_repairs", "boolean", "对生成的候选spec重新跑全版本矩阵，保留原spec"),
+                Param("old_build", "string", "旧版构建标识"), Param("new_build", "string", "新版构建标识"),
+                Param("old_channel", "string", "旧版渠道标识"), Param("new_channel", "string", "新版渠道标识"),
+                Param("out", "string", "输出目录"),
             ),
             report = "summary.md", defaultOut = "dexadapt-upgrade",
         ),
@@ -187,6 +216,7 @@ object Mcp {
         Tool(
             "export", "spec 转换格式（YAML ⇄ JSON）。",
             listOf(Param("spec", "string", "输入 spec", true), Param("out", "string", "输出文件（.yaml / .json）", true)),
+            outputIsFile = true,
         ),
     )
 
@@ -212,8 +242,14 @@ object Mcp {
                     value.destroy()
                     if (!value.waitFor(1, TimeUnit.SECONDS)) value.destroyForcibly()
                     children.filter { it.isAlive }.forEach { it.destroyForcibly() }
-                } catch (_: Throwable) {}
-            }, "dexadapt-cancel").apply { isDaemon = true; start() }
+                } catch (e: VirtualMachineError) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 清理子进程树时的非致命错误忽略
+                }
+            }, "da-cancel").apply { isDaemon = true; start() }
         }
     }
 
@@ -225,25 +261,44 @@ object Mcp {
 
     private fun serveSession(input: java.io.InputStream, output: PrintStream, drainOnEof: Boolean, runner: (List<String>, Cancellation, (Long) -> Unit) -> RunResult) {
         val jobs = ConcurrentHashMap<JsonElement, Cancellation>()
-        val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "dexadapt-mcp-job").apply { isDaemon = true } }
-        val shutdown = Thread({ jobs.values.forEach { it.cancel() } }, "dexadapt-mcp-shutdown")
+        val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "da-mcp-job").apply { isDaemon = true } }
+        val shutdown = Thread({ jobs.values.forEach { it.cancel() } }, "da-mcp-stop")
         Runtime.getRuntime().addShutdownHook(shutdown)
         try {
-            val reader = input.bufferedReader()
+            val reader = input.bufferedReader(Charsets.UTF_8)
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isBlank()) continue
-                val msg = try {
-                    json.parseToJsonElement(line).jsonObject
+                val parsed = try {
+                    json.parseToJsonElement(line)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: VirtualMachineError) {
+                    throw e
                 } catch (_: Exception) {
                     send(output, error(JsonNull, -32700, "无法解析的 JSON")); continue
                 }
-                val method = (msg["method"] as? JsonPrimitive)?.contentOrNull
-                val params = msg["params"] as? JsonObject ?: JsonObject(emptyMap())
+                val msg = parsed as? JsonObject ?: run {
+                    send(output, error(JsonNull, -32600, "无效请求：JSON-RPC 消息必须为对象")); continue
+                }
+                val method = (msg["method"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                val rawParams = msg["params"]
+                val params = when (rawParams) {
+                    null, is JsonNull -> JsonObject(emptyMap())
+                    is JsonObject -> rawParams
+                    else -> {
+                        val id = msg["id"]
+                        if (id != null) send(output, error(id, -32602, "params 必须为对象"))
+                        continue
+                    }
+                }
                 if (method == "notifications/cancelled") {
                     params["requestId"]?.let { jobs[it]?.cancel() }; continue
                 }
                 val id = msg["id"] ?: continue
+                if (method == null) {
+                    send(output, error(id, -32600, "缺少合法的 method 字段")); continue
+                }
                 if (method == "tools/call") {
                     if (jobs.size >= 8) { send(output, error(id, -32001, "适配任务队列已满")); continue }
                     val token = Cancellation()
@@ -254,9 +309,15 @@ object Mcp {
                             result(id, call(params, output, token, runner))
                         } catch (_: CancellationException) {
                             error(id, -32800, "任务已取消")
-                        } catch (e: Exception) {
+                        } catch (e: InvalidParamsException) {
+                            error(id, -32602, e.message ?: "无效参数")
+                        } catch (e: VirtualMachineError) {
+                            throw e
+                        } catch (e: Throwable) {
                             error(id, -32603, e.message ?: e.toString())
-                        } finally { jobs.remove(id, token) }
+                        } finally {
+                            jobs.remove(id, token)
+                        }
                         send(output, reply)
                     }
                 } else {
@@ -286,12 +347,23 @@ object Mcp {
                 worker.shutdownNow()
                 worker.awaitTermination(3, TimeUnit.SECONDS)
             }
-            try { Runtime.getRuntime().removeShutdownHook(shutdown) } catch (_: Throwable) {}
+            try {
+                Runtime.getRuntime().removeShutdownHook(shutdown)
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IllegalStateException) {
+                // JVM 正在关停，忽略移除失败
+            } catch (_: SecurityException) {
+                // 受限环境忽略
+            }
         }
     }
 
     private fun initialize(params: JsonObject): JsonObject = buildJsonObject {
-        put("protocolVersion", params["protocolVersion"]?.jsonPrimitive?.contentOrNull?.takeIf { it == PROTOCOL } ?: PROTOCOL)
+        val requested = (params["protocolVersion"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        put("protocolVersion", requested?.takeIf { it == PROTOCOL } ?: PROTOCOL)
         putJsonObject("capabilities") { putJsonObject("tools") {} }
         putJsonObject("serverInfo") {
             put("name", "dexadapt")
@@ -311,7 +383,19 @@ object Mcp {
                 putJsonObject("status") { put("type", "string") }
                 putJsonObject("output") { put("type", "string") }
                 putJsonObject("outputTruncated") { put("type", "boolean") }
-                putJsonObject("outputDirectory") { put("type", "string") }
+                if (t.outputIsFile) {
+                    putJsonObject("outputFile") {
+                        put("type", "string")
+                        put("description", "输出文件绝对路径")
+                    }
+                    putJsonObject("outputDirectory") {
+                        put("type", "string")
+                        put("deprecated", true)
+                        put("description", "已弃用（兼容 v0.17.0）：与 outputFile 相同，文件输出型工具请改用 outputFile")
+                    }
+                } else {
+                    putJsonObject("outputDirectory") { put("type", "string") }
+                }
                 putJsonObject("reportPath") { put("type", "string") }
                 put("data", JsonObject(emptyMap()))
             }
@@ -330,24 +414,58 @@ object Mcp {
         }
     }
 
+    private fun requireStringValue(paramName: String, element: JsonElement): String {
+        val prim = element as? JsonPrimitive
+            ?: throw InvalidParamsException("参数 $paramName 必须为字符串")
+        if (!prim.isString) throw InvalidParamsException("参数 $paramName 必须为字符串")
+        val value = prim.content
+        if (value.isBlank()) throw InvalidParamsException("参数 $paramName 不能为空")
+        return value
+    }
+
     /** 跑一个工具：拼成命令行参数，捕获它打印的内容（标准输出是 MCP 的通道，不能让命令直接写）。 */
     private fun call(params: JsonObject, channel: PrintStream, cancellation: Cancellation, runner: (List<String>, Cancellation, (Long) -> Unit) -> RunResult): JsonObject {
-        val name = params["name"]?.jsonPrimitive?.contentOrNull ?: error("缺少工具名")
-        val tool = TOOLS.firstOrNull { it.name == name } ?: error("没有工具 $name")
-        val args = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
+        val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            ?: throw InvalidParamsException("缺少工具名")
+        val tool = TOOLS.firstOrNull { it.name == name } ?: throw InvalidParamsException("没有工具 $name")
+        val rawArgs = params["arguments"]
+        val args = when (rawArgs) {
+            null, is JsonNull -> JsonObject(emptyMap())
+            is JsonObject -> rawArgs
+            else -> throw InvalidParamsException("arguments 必须为对象")
+        }
         val argv = ArrayList<String>()
         argv += tool.name.replace('_', '-')
-        for (p in tool.positional) argv += args[p]?.jsonPrimitive?.contentOrNull ?: error("缺少参数 $p")
+        for (p in tool.positional) {
+            val v = args[p] ?: throw InvalidParamsException("缺少参数 $p")
+            argv += requireStringValue(p, v)
+        }
         var out: String? = null
         for (p in tool.params) {
             if (p.name in tool.positional) continue
-            val v = args[p.name] ?: continue
+            val v = args[p.name]
+            if (v == null || v is JsonNull) {
+                if (p.required) throw InvalidParamsException("缺少参数 ${p.name}")
+                continue
+            }
             when (p.type) {
-                "boolean" -> if ((v as? JsonPrimitive)?.booleanOrNull == true) argv += "--${p.flag}"
-                "array" -> (v as? JsonArray ?: buildJsonArray { add(v) }).forEach { argv += "--${p.flag}"; argv += it.jsonPrimitive.content }
+                "boolean" -> {
+                    val boolVal = (v as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+                        ?: throw InvalidParamsException("参数 ${p.name} 必须为布尔值")
+                    if (boolVal) argv += "--${p.flag}"
+                }
+                "array" -> {
+                    val arr = v as? JsonArray ?: throw InvalidParamsException("参数 ${p.name} 必须为字符串数组")
+                    if (p.required && arr.isEmpty()) throw InvalidParamsException("参数 ${p.name} 不能为空数组")
+                    arr.forEach { elem ->
+                        argv += "--${p.flag}"
+                        argv += requireStringValue(p.name, elem)
+                    }
+                }
                 else -> {
-                    argv += "--${p.flag}"; argv += v.jsonPrimitive.content
-                    if (p.name == "out") out = v.jsonPrimitive.content
+                    val strVal = requireStringValue(p.name, v)
+                    argv += "--${p.flag}"; argv += strVal
+                    if (p.name == "out") out = strVal
                 }
             }
         }
@@ -356,7 +474,6 @@ object Mcp {
             out = defaultPath
             argv += "--out"; argv += defaultPath
         }
-        for (p in tool.params) if (p.required && p.name !in args) error("缺少参数 ${p.name}")
 
         val progressToken = (params["_meta"] as? JsonObject)?.get("progressToken")
         val run = runner(argv, cancellation) { seconds ->
@@ -384,7 +501,7 @@ object Mcp {
         val text = buildString {
             append(printed)
             if (report != null) {
-                val body = report.bufferedReader().use { reader ->
+                val body = report.bufferedReader(Charsets.UTF_8).use { reader ->
                     val buffer = CharArray(REPORT_LIMIT + 1)
                     var count = 0
                     while (count < buffer.size) { val n = reader.read(buffer, count, buffer.size - count); if (n < 0) break; count += n }
@@ -397,10 +514,19 @@ object Mcp {
         val structured = buildJsonObject {
             put("tool", tool.name); put("exitCode", code); put("status", if (code == 0) "completed" else "failed")
             put("output", printed); put("outputTruncated", run.truncated || captured.length > CAPTURE_LIMIT)
-            out?.let { put("outputDirectory", File(it).absolutePath) }
+            out?.let {
+                val abs = File(it).absolutePath
+                if (tool.outputIsFile) {
+                    put("outputFile", abs)
+                    // 过渡版本兼容 v0.17.0 线协议客户端：同步保留旧字段 outputDirectory（已在 schema 标记弃用）
+                    put("outputDirectory", abs)
+                } else {
+                    put("outputDirectory", abs)
+                }
+            }
             report?.let { put("reportPath", it.absolutePath) }
             val parsedData = try {
-                json.parseToJsonElement(printed.trim())
+                if (printed.isNotBlank()) json.parseToJsonElement(printed.trim()) else null
             } catch (_: Exception) {
                 null
             }
@@ -416,51 +542,111 @@ object Mcp {
     private const val REPORT_LIMIT = 60_000
     private const val CAPTURE_LIMIT = 1_048_576
 
+    /** 构造 Java `@argfile` 转义参数文本，彻底规避 Windows `CreateProcess` 32KB 命令行长度上限。 */
+    internal fun formatClasspathArgfile(classpath: String): String {
+        val escaped = buildString(classpath.length + 16) {
+            append('"')
+            for (ch in classpath) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\r' -> append("\\r")
+                    '\n' -> append("\\n")
+                    else -> append(ch)
+                }
+            }
+            append('"')
+        }
+        return "-cp\n$escaped\n"
+    }
+
     /**
      * 在子进程里跑命令行（同一个 JVM 程序、同样的类路径和内存上限），拿回它打印的内容和退出码。
-     * 为什么不在本进程里跑：标准输出是 MCP 的通道，DexKit 这类原生库会直接往标准输出写日志（绕过 System.out），
-     * 混进通道里客户端就解析不了；子进程也让一次调用内存爆掉、崩溃时不连累整个服务。索引有磁盘记录，子进程启动只多一两秒。
-     * 子进程的标准错误转到本进程的标准错误（客户端一般记进日志）。[tick] 每 10 秒调用一次（参数是已运行秒数）。
+     * 通过临时 `@argfile` 传递 `-cp` 避免 Windows 下超长类路径触发 32KB 命令行溢出；
+     * 进程自 `start()` 成功起即纳入 `try/finally` 完整生命周期保护并回传输出读取线程异常。
      */
     private fun runIsolated(argv: List<String>, cancellation: Cancellation, tick: (Long) -> Unit): RunResult {
         val javaBin = ProcessHandle.current().info().command().orElse("java")
         val classpath = System.getProperty("dexadapt.test.cliClasspath") ?: System.getProperty("java.class.path")
-        val cmd = listOf(
-            javaBin, "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m",
-            "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
-            "--enable-native-access=ALL-UNNAMED",
-            "-cp", classpath, "io.github.wzgrx.dexadapt.cli.MainKt",
-        ) + argv
-        val p = ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.INHERIT).start()
-        cancellation.attach(p)
-        p.outputStream.close()
-        val out = ByteArrayOutputStream()
-        var truncated = false
-        val reader = Thread({
-            p.inputStream.use { input ->
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val n = input.read(buffer); if (n < 0) break
-                    val remaining = CAPTURE_LIMIT - out.size()
-                    if (remaining > 0) out.write(buffer, 0, n.coerceAtMost(remaining))
-                    if (n > remaining) truncated = true
-                }
-            }
-        }, "dexadapt-mcp-out").apply { isDaemon = true; start() }
+        val argFile = Files.createTempFile("da-cp-", ".argfile")
+        var p: Process? = null
+        var reader: Thread? = null
         try {
+            Files.writeString(argFile, formatClasspathArgfile(classpath), Charsets.UTF_8)
+            val cmd = listOf(
+                javaBin, "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m",
+                "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
+                "--enable-native-access=ALL-UNNAMED",
+                "@${argFile.toAbsolutePath()}",
+                "io.github.wzgrx.dexadapt.cli.MainKt",
+            ) + argv
+            val proc = ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            p = proc
+            cancellation.attach(proc)
+            proc.outputStream.close()
+            val out = ByteArrayOutputStream()
+            val truncated = AtomicBoolean(false)
+            val readerError = AtomicReference<Throwable?>(null)
+            reader = Thread({
+                try {
+                    proc.inputStream.use { input ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buffer); if (n < 0) break
+                            val remaining = CAPTURE_LIMIT - out.size()
+                            if (remaining > 0) out.write(buffer, 0, n.coerceAtMost(remaining))
+                            if (n > remaining) truncated.set(true)
+                        }
+                    }
+                } catch (e: VirtualMachineError) {
+                    readerError.compareAndSet(null, e)
+                    throw e
+                } catch (t: Throwable) {
+                    if (!cancellation.isCancelled) {
+                        readerError.compareAndSet(null, t)
+                    }
+                }
+            }, "da-mcp-out").apply { isDaemon = true; start() }
+
             val started = System.nanoTime()
-            while (!p.waitFor(1, TimeUnit.SECONDS)) {
+            var nextTickSeconds = 10L
+            while (!proc.waitFor(1, TimeUnit.SECONDS)) {
                 cancellation.check()
                 val seconds = (System.nanoTime() - started) / 1_000_000_000
-                if (seconds > 0 && seconds % 10 == 0L) tick(seconds)
+                while (seconds >= nextTickSeconds) {
+                    tick(seconds)
+                    nextTickSeconds += 10L
+                }
             }
             reader.join()
             cancellation.check()
+            readerError.get()?.let { err ->
+                if (err is VirtualMachineError) throw err
+                throw java.io.IOException("读取 MCP 子进程输出失败：${err.message}", err)
+            }
             val text = out.toString(Charsets.UTF_8).lines().filterNot { NATIVE_LOG.matches(it) }.joinToString("\n")
-            return RunResult(p.exitValue(), text, truncated)
+            return RunResult(proc.exitValue(), text, truncated.get())
         } finally {
-            if (p.isAlive) cancellation.cancel()
-            cancellation.detach(p)
+            p?.let { proc ->
+                if (proc.isAlive) cancellation.cancel()
+                cancellation.detach(proc)
+            }
+            reader?.let { r ->
+                if (r.isAlive) {
+                    try {
+                        r.join(1_000)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                }
+            }
+            try {
+                Files.deleteIfExists(argFile)
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (_: Exception) {
+                // 临时 argfile 清理失败不影响主结果
+            }
         }
     }
 

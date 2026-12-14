@@ -250,7 +250,13 @@ class AndroidHostAdapterCoordinator @JvmOverloads constructor(
         var stagedRemoteWritten = false
         var stagedStagePublished = false
         if (mode != Mode.SELF_CHECK && spec.prioritySymbols.isNotEmpty() && (remoteChannel != null || stagePublisher != null)) {
-            val priorityList = spec.catalog.symbols.filter { it.id in spec.prioritySymbols }
+            val knownPriority = spec.prioritySymbols.filterTo(LinkedHashSet()) { id ->
+                spec.catalog.symbols.any { it.id == id } || spec.catalog.multiSymbols.any { it.id == id }
+            }
+            val plannedStages = if (knownPriority.isEmpty()) emptyList() else {
+                io.github.wzgrx.dexadapt.runtime.StagedAdaptation.plan(spec.catalog, knownPriority)
+            }
+            val priorityList = if (plannedStages.size >= 2) plannedStages.first() else emptyList()
             if (priorityList.isNotEmpty() && priorityList.size < spec.catalog.symbols.size) {
                 try {
                     val stagedEmitter = ThrottledProgress(spec, "priority")
@@ -605,7 +611,7 @@ class AndroidHostAdapterCoordinator @JvmOverloads constructor(
                 digest = identity.dexSha256,
                 catalog = spec.catalogFingerprint,
                 partial = partial,
-                at = clockMs(),
+                at = clockNanos(),
             )
             true
         } catch (e: CancellationException) {

@@ -15,6 +15,7 @@ import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.CancellationException
+import java.util.stream.Collectors
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -28,6 +29,7 @@ class ApkSet private constructor(val source: File, val files: List<File>) {
 
     companion object {
         private const val EDGE_SAMPLE_BYTES = 64 * 1024
+        private const val MAX_EXTRACT_MEMBER_BYTES = 1024L * 1024L * 1024L
         private const val CACHE_MANIFEST_NAME = ".dexadapt-cache.v3"
         private val INVALID_PATH_CHARS = setOf(34, 42, 58, 60, 62, 63, 92, 124)
 
@@ -70,7 +72,7 @@ class ApkSet private constructor(val source: File, val files: List<File>) {
             fun walk(dir: Path, depth: Int) {
                 if (depth > 4 || !Files.isDirectory(dir, NOFOLLOW_LINKS)) return
                 Files.list(dir).use { stream ->
-                    val children = stream.sorted().toList()
+                    val children = stream.sorted().collect(Collectors.toList())
                     for (child in children) {
                         if (Files.isSymbolicLink(child)) continue
                         if (Files.isRegularFile(child, NOFOLLOW_LINKS)) {
@@ -316,10 +318,11 @@ class ApkSet private constructor(val source: File, val files: List<File>) {
             while (true) {
                 val size = input.read(buffer)
                 if (size < 0) break
+                total += size
+                require(total <= MAX_EXTRACT_MEMBER_BYTES) { "拆包成员解压体积超出上限（>$MAX_EXTRACT_MEMBER_BYTES 字节）" }
                 sha.update(buffer, 0, size)
                 crc.update(buffer, 0, size)
                 output?.write(buffer, 0, size)
-                total += size
             }
             return ExtractStats(total, crc.value, Hex.of(sha.digest()))
         }

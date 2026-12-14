@@ -138,16 +138,21 @@ object MappingWriter {
     fun proguard(result: ClassMatcher.Result, names: Map<String, String> = emptyMap()): String = buildString {
         val methodsByClass = result.methods.groupBy { it.old.substringBefore('#') }
         for (p in result.classes.sortedBy { it.old }) {
-            if (p.old == p.new && p.old !in names) continue
-            appendLine("${names[p.old] ?: p.old} -> ${p.new}:")
-            for (m in methodsByClass[p.old].orEmpty()) {
+            // 先计算改名方法列表：类名保持不变但内部方法发生改名时仍需保留映射输出
+            val renamedMethods = methodsByClass[p.old].orEmpty().mapNotNull { m ->
                 val oldName = m.old.substringAfter('#').substringBefore('(')
                 val newName = m.new.substringAfter('#').substringBefore('(')
-                if (oldName == newName) continue
-                val params = m.old.substringAfter('(').substringBefore(')')
-                val ret = m.old.substringAfterLast(')')
-                appendLine("    $ret $oldName($params) -> $newName")
+                if (oldName == newName) {
+                    null
+                } else {
+                    val params = m.old.substringAfter('(').substringBefore(')')
+                    val ret = m.old.substringAfterLast(')')
+                    "    $ret $oldName($params) -> $newName"
+                }
             }
+            if (p.old == p.new && p.old !in names && renamedMethods.isEmpty()) continue
+            appendLine("${names[p.old] ?: p.old} -> ${p.new}:")
+            renamedMethods.forEach(::appendLine)
         }
     }
 }
@@ -199,14 +204,28 @@ object HookRisk {
     fun isR8MergedClass(ownerClass: ClassView?): Boolean =
         ownerClass != null && R8MergeDetector.isHorizontallyMerged(ownerClass)
 
-    /** 判断方法在 ART 15–17 下是否存在较高内联风险。 */
-    fun isInlineRisk(m: MethodView, callers: Int): Boolean {
-        if ((m.flags and (AccessFlag.ABSTRACT or AccessFlag.NATIVE)) != 0) return false
-        if (m.name == "<init>" || m.name == "<clinit>") return false
-        if (m.opcodes.size <= SMALL) return true
-        val isNonVirtual = (m.flags and (AccessFlag.PRIVATE or AccessFlag.FINAL)) != 0
-        return isNonVirtual && m.opcodes.size <= NON_VIRTUAL_SINGLE_CALLER_SMALL && callers <= 1
+    private enum class InlineRiskLevel {
+        NONE,
+        SMALL_BODY,
+        NON_VIRTUAL_LOW_CALLERS,
     }
+
+    /** 统一计算内联风险等级，确保告警文本与 `riskKinds` 判定完全一致（统一排除 `<init>`/`<clinit>` 及统一调用者计数）。 */
+    private fun inlineRiskLevel(m: MethodView, callers: Int): InlineRiskLevel {
+        if ((m.flags and (AccessFlag.ABSTRACT or AccessFlag.NATIVE)) != 0) return InlineRiskLevel.NONE
+        if (m.name == "<init>" || m.name == "<clinit>") return InlineRiskLevel.NONE
+        if (m.opcodes.size <= SMALL) return InlineRiskLevel.SMALL_BODY
+        val isNonVirtual = (m.flags and (AccessFlag.PRIVATE or AccessFlag.FINAL)) != 0
+        return if (isNonVirtual && m.opcodes.size <= NON_VIRTUAL_SINGLE_CALLER_SMALL && callers <= 1) {
+            InlineRiskLevel.NON_VIRTUAL_LOW_CALLERS
+        } else {
+            InlineRiskLevel.NONE
+        }
+    }
+
+    /** 判断方法在 ART 15–17 下是否存在较高内联风险。 */
+    fun isInlineRisk(m: MethodView, callers: Int): Boolean =
+        inlineRiskLevel(m, callers) != InlineRiskLevel.NONE
 
     /** 返回目标方法/所属类的结构化风险分类列表。 */
     fun kindsOf(m: MethodView?, callers: Int, ownerClass: ClassView? = null): List<Kind> = buildList {
@@ -247,14 +266,18 @@ object HookRisk {
             isFinal -> "final 非虚方法"
             else -> null
         }
-        if (m.name != "<init>") {
-            if (m.opcodes.size <= SMALL) {
+        when (inlineRiskLevel(m, callers)) {
+            InlineRiskLevel.SMALL_BODY -> {
                 val callerNote = if (callers == 1) "、只有 1 个调用者" else ""
                 val modNote = if (nonVirtualTag != null) "、且为 $nonVirtualTag（内联概率更高）" else ""
                 risks += "方法体只有 ${m.opcodes.size} 条指令$callerNote$modNote，可能被 ART 内联导致 Hook 不触发"
-            } else if (nonVirtualTag != null && m.opcodes.size <= NON_VIRTUAL_SINGLE_CALLER_SMALL && callers == 1) {
-                risks += "$nonVirtualTag 且方法体较短（${m.opcodes.size} 条指令、仅 1 个调用者），可能被 ART 单调用点内联导致 Hook 不触发"
             }
+            InlineRiskLevel.NON_VIRTUAL_LOW_CALLERS -> {
+                val tag = nonVirtualTag ?: "非虚方法"
+                val callerText = if (callers == 1) "仅 1 个调用者），可能被 ART 单调用点内联导致 Hook 不触发" else "索引中未见调用者），可能被 ART 内联导致 Hook 不触发"
+                risks += "$tag 且方法体较短（${m.opcodes.size} 条指令、$callerText"
+            }
+            InlineRiskLevel.NONE -> Unit
         }
         if (isR8MergedClass(ownerClass)) {
             risks += "所属类为 R8 水平合并类（含 $R8_CLASS_ID_FIELD），Hook 时需按 $R8_CLASS_ID_FIELD 区分具体分支避免误伤同合并类"

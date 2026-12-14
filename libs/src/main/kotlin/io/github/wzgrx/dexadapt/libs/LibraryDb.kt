@@ -3,9 +3,11 @@
 package io.github.wzgrx.dexadapt.libs
 
 import io.github.wzgrx.dexadapt.dexlib.ClassInfo
+import io.github.wzgrx.dexadapt.io.AtomicFiles
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.util.BitSet
@@ -16,7 +18,7 @@ import java.util.zip.GZIPOutputStream
  * 开源库指纹库：每个库若干版本，记下各版本用到的“有特征的字符串”（错误消息、头字段、配置键……）和用到它的类。
  *
  * 为什么用字符串：R8 会内联、合并类、删参数，方法体整段的指纹在 App 里只剩两三成对得上；字符串常量即使被内联到
- * 调用者里也还在。实测（小红书 9.50.0）：OkHttp 3.14.9 的字符串 99% 都在，相邻版本之间靠“只有某些版本才有的字符串”区分。
+ * 调用者里也还在。实测大型宿主 APK：OkHttp 3.14.9 的字符串 99% 都在，相邻版本之间靠“只有某些版本才有的字符串”区分。
  *
  * v0.17.0（FORMAT = 3）：
  * - 破除 64 版本硬上限，内部版本集合升级为变长 [BitSet] / `List<Long>` 位图，支持 64+ / 500+ 任意数量版本；
@@ -179,11 +181,15 @@ data class LibraryDb(
     fun toJson(): String = json.encodeToString(serializer(), this)
 
     fun write(file: File) {
-        if (file.name.endsWith(".gz")) {
-            GZIPOutputStream(file.outputStream()).bufferedWriter().use { it.write(toJson()) }
+        val jsonBytes = toJson().toByteArray(Charsets.UTF_8)
+        val payload = if (file.name.endsWith(".gz", ignoreCase = true)) {
+            ByteArrayOutputStream().apply {
+                GZIPOutputStream(this).use { it.write(jsonBytes) }
+            }.toByteArray()
         } else {
-            file.writeText(toJson())
+            jsonBytes
         }
+        AtomicFiles.writeBytes(file, payload)
     }
 
     fun library(id: String): Library? = libraries.firstOrNull { it.id == id }
@@ -205,10 +211,10 @@ data class LibraryDb(
             require(it.format in SUPPORTED_FORMATS) { "指纹库格式 ${it.format}，这个版本只认 ${SUPPORTED_FORMATS.sorted()}" }
         }
 
-        fun read(file: File): LibraryDb = file.inputStream().use { read(it, file.name.endsWith(".gz")) }
+        fun read(file: File): LibraryDb = file.inputStream().use { read(it, file.name.endsWith(".gz", ignoreCase = true)) }
 
         fun read(input: InputStream, gzip: Boolean): LibraryDb =
-            fromJson((if (gzip) GZIPInputStream(input) else input).bufferedReader().readText())
+            fromJson((if (gzip) GZIPInputStream(input) else input).bufferedReader(Charsets.UTF_8).readText())
 
         /** 随 DexAdapt 发布的指纹库（常用的 Android 开源库，`scripts/build-libdb.sh` 生成）。 */
         fun bundled(): LibraryDb? = LibraryDb::class.java.getResourceAsStream("/dexadapt/libs.json.gz")?.use { read(it, true) }

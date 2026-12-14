@@ -39,14 +39,18 @@ import io.github.wzgrx.dexadapt.resolve.MethodInstruction
 import io.github.wzgrx.dexadapt.resolve.MethodView
 import io.github.wzgrx.dexadapt.resolve.SymbolSource
 import io.github.wzgrx.dexadapt.resolve.packageOf
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Arrays
+import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -500,7 +504,7 @@ class DexIndex private constructor(
             }
         }
 
-        private fun computeDigestOrNull(apk: File): String? = if (apk.extension.lowercase() != "dex") {
+        private fun computeDigestOrNull(apk: File): String? = if (apk.extension.lowercase(Locale.ROOT) != "dex") {
             try {
                 DexDigest.of(apk)
             } catch (e: CancellationException) {
@@ -515,7 +519,7 @@ class DexIndex private constructor(
         }
 
         private fun parse(apk: File, knownDigest: String?, metadataOnly: Boolean = false): DexIndex {
-            val isZip = apk.extension.lowercase() != "dex" && isZipFile(apk)
+            val isZip = apk.extension.lowercase(Locale.ROOT) != "dex" && isZipFile(apk)
             val shards: List<List<ClassInfo>>
             val digest: String
             if (isZip) {
@@ -534,7 +538,16 @@ class DexIndex private constructor(
                     val entry = container.getEntry(entryName) ?: throw IOException("找不到 DEX 条目 $entryName")
                     parseDexFile(entry.dexFile, metadataOnly)
                 }
-                digest = knownDigest ?: Hex.of(MessageDigest.getInstance("SHA-256").digest(apk.readBytes()))
+                digest = knownDigest ?: apk.inputStream().use { input ->
+                    val md = MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                    }
+                    Hex.of(md.digest())
+                }
             }
 
             val totalClasses = shards.sumOf { it.size }
@@ -561,20 +574,51 @@ class DexIndex private constructor(
             false
         }
 
+        internal const val MAX_DEX_ENTRY_BYTES = 128 * 1024 * 1024
+
+        /** 有界读取 DEX 字节，防止恶意或损坏压缩条目触发 OOM。 */
+        internal fun readBoundedBytes(input: InputStream, maxBytes: Int, label: String, declaredSize: Long = -1L): ByteArray {
+            if (declaredSize > maxBytes.toLong()) {
+                throw IOException("DEX 条目 $label 声明大小（$declaredSize 字节）超出上限（$maxBytes 字节）")
+            }
+            val initialCapacity = if (declaredSize in 1L..maxBytes.toLong()) {
+                minOf(declaredSize.toInt(), 1 shl 20)
+            } else {
+                1 shl 16
+            }
+            val out = ByteArrayOutputStream(initialCapacity)
+            val buf = ByteArray(1 shl 15)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes.toLong()) {
+                    throw IOException("DEX 条目 $label 展开体积超出上限（$maxBytes 字节）")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+
         private fun parseZipEntriesParallel(zip: ZipFile, entries: List<ZipEntry>, metadataOnly: Boolean): List<List<ClassInfo>> {
             fun parseEntry(entry: ZipEntry): List<ClassInfo> {
                 val input = zip.getInputStream(entry) ?: throw IOException("找不到 DEX 条目 ${entry.name}")
-                val bytes = input.use { it.readBytes() }
+                val bytes = input.use { readBoundedBytes(it, MAX_DEX_ENTRY_BYTES, entry.name, entry.size) }
                 return parseDexFile(DexBackedDexFile(Opcodes.getDefault(), bytes), metadataOnly)
             }
             if (entries.size <= 1) return entries.map(::parseEntry)
             val threads = minOf(entries.size, Runtime.getRuntime().availableProcessors().coerceIn(2, 8))
+            val threadIndex = AtomicInteger(1)
             val pool = Executors.newFixedThreadPool(threads) { task ->
-                Thread(task, "dexadapt-dex-parse").apply { isDaemon = true }
+                Thread(task, "dex-parse-${threadIndex.getAndIncrement()}").apply { isDaemon = true }
             }
             return try {
                 val tasks = entries.map { entry -> Callable { parseEntry(entry) } }
                 pool.invokeAll(tasks).map { it.get() }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (e: ExecutionException) {
                 // 和单条目解析保持相同的异常类型及原始堆栈。
                 throw e.cause ?: e

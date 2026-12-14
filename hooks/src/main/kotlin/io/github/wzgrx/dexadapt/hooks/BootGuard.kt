@@ -51,6 +51,7 @@ class BootGuard @JvmOverloads constructor(
 
     private val lock = Any()
     private val armed = AtomicBoolean(false)
+    private var healthyMarked = false
     @Volatile
     private var selectedMode: BootMode? = null
 
@@ -73,7 +74,7 @@ class BootGuard @JvmOverloads constructor(
             return@synchronized BootMode.SAFE_MODE
         }
         val prev = selectedMode
-        if (prev != null && armed.get()) {
+        if (prev != null && (armed.get() || healthyMarked)) {
             return@synchronized prev
         }
         val state = readStateLocked()
@@ -116,6 +117,7 @@ class BootGuard @JvmOverloads constructor(
         )
         if (ok) {
             armed.set(false)
+            healthyMarked = true
         }
         ok
     }
@@ -123,6 +125,7 @@ class BootGuard @JvmOverloads constructor(
     /** 显式复位当前代际的冷启熔断与故障计数（供用户手动解除熔断或管理端显式重置）。 */
     fun reset(): Boolean = synchronized(lock) {
         armed.set(false)
+        healthyMarked = false
         selectedMode = null
         writeStateLocked(
             StateSnapshot(

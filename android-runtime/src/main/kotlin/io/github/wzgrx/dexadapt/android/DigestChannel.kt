@@ -66,7 +66,7 @@ object DigestChannel {
     internal fun isValidTicketName(name: String): Boolean = name.matches(TICKET_NAME_REGEX)
 
     internal fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { String.format(java.util.Locale.ROOT, "%02x", it.toInt() and 255) }
 
     internal fun matchesCertificate(signatures: Collection<ByteArray>, expectedCertificate: String): Boolean =
         signatures.any { sha256Hex(it) == expectedCertificate }

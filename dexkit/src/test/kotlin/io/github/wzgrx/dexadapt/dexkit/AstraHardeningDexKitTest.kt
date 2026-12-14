@@ -536,4 +536,57 @@ class AstraHardeningDexKitTest {
             val _ = exec.shutdownNow()
         }
     }
+
+    @Test
+    fun `P1-06 RecyclableScan BridgeLeasePool releases acquired activeCount when destroying stale bridges throws CancellationException`() {
+        class FakeBridge(val name: String, val failDestroyWithCancel: Boolean = false) {
+            var destroyedCount = 0
+        }
+
+        val created = ArrayList<FakeBridge>()
+        val apk1 = temp.newFile("app1.apk").apply { writeText("v1") }
+        val apk2 = temp.newFile("app2.apk").apply { writeText("v1") }
+        val pool = RecyclableScan.BridgeLeasePool<FakeBridge>(
+            create = { _, path ->
+                val idx = created.size + 1
+                // 前两个旧桥在被淘汰销毁时抛出 CancellationException
+                FakeBridge("b$idx:$path", failDestroyWithCancel = idx == 1).also(created::add)
+            },
+            isRetired = { false },
+            destroy = { bridge ->
+                bridge.destroyedCount++
+                if (bridge.failDestroyWithCancel) {
+                    throw CancellationException("stale bridge destroy cancelled")
+                }
+            },
+        )
+        val digestOld = "1".repeat(64)
+        val digestNew = "2".repeat(64)
+
+        // 1. 先以旧摘要获取并释放两个 APK 的桥（此时 activeCount == 0）
+        val firstLeased = pool.acquire("t", listOf(apk1, apk2), digestOld)
+        assertEquals(1, pool.activeCountFor(apk1, digestOld))
+        assertEquals(1, pool.activeCountFor(apk2, digestOld))
+        pool.release(firstLeased)
+        assertEquals(0, pool.activeCountFor(apk1, digestOld))
+        assertEquals(0, pool.activeCountFor(apk2, digestOld))
+
+        // 2. 以新摘要获取桥：旧桥 b1/b2 进入 staleToDestroy，b1.destroy() 抛 CancellationException
+        val thrown = try {
+            val _ = pool.acquire("t", listOf(apk1, apk2), digestNew)
+            null
+        } catch (e: CancellationException) {
+            e
+        }
+        assertNotNull("清理旧桥抛出的 CancellationException 必须向外传播", thrown)
+        assertEquals("即使首个旧桥销毁抛出取消异常，其余过期旧桥 b2 仍必须被销毁", 1, created[1].destroyedCount)
+        assertEquals("旧桥 b1 仅销毁一次，绝不可在 catch 中重复销毁", 1, created[0].destroyedCount)
+        assertEquals("未交付给调用方的新桥 apk1 租约必须回滚至 0，绝不泄漏", 0, pool.activeCountFor(apk1, digestNew))
+        assertEquals("未交付给调用方的新桥 apk2 租约必须回滚至 0，绝不泄漏", 0, pool.activeCountFor(apk2, digestNew))
+
+        // 3. 随后调用 releaseAll()，因为新桥 activeCount 已归零，必须能立即安全销毁，不发生永久泄漏
+        pool.releaseAll()
+        assertEquals("退役后新桥 b3 必须被立即销毁", 1, created[2].destroyedCount)
+        assertEquals("退役后新桥 b4 必须被立即销毁", 1, created[3].destroyedCount)
+    }
 }

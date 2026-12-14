@@ -57,12 +57,14 @@ internal object JointSolver {
         domainsProvider: (Symbol) -> List<Candidate>,
         isSubclass: (String, String) -> Boolean,
         invokes: (MethodView, MethodView) -> Boolean,
+        checkCancelled: () -> Unit = {},
     ): Outcome {
         val memberIds = group.members.map { it.id }
         val domains = LinkedHashMap<String, MutableList<Candidate>>(group.members.size)
 
         // 1. 收集各成员候选域并执行有界门禁
         for (member in group.members) {
+            checkCancelled()
             val cands = domainsProvider(member)
             if (cands.isEmpty()) {
                 return Outcome.Failed(
@@ -101,6 +103,7 @@ internal object JointSolver {
             }
         }
         while (queue.isNotEmpty()) {
+            checkCancelled()
             val (xi, edge) = queue.removeFirst()
             val xj = edge.rightId
             val domI = domains.getValue(xi)
@@ -149,6 +152,7 @@ internal object JointSolver {
         }
 
         fun backtrack() {
+            checkCancelled()
             if (solutions.size >= 2) return
             if (current.size == memberIds.size) {
                 solutions += LinkedHashMap(current)

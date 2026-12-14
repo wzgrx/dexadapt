@@ -4,7 +4,16 @@
 # 用法：scripts/build-libdb.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-./gradlew -q :cli:installDist
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    ./gradlew.bat -q :cli:installDist
+    bin=cli/build/install/dexadapt/bin/dexadapt.bat
+    ;;
+  *)
+    ./gradlew -q :cli:installDist
+    bin=cli/build/install/dexadapt/bin/dexadapt
+    ;;
+esac
 out=libs/src/main/resources/dexadapt/libs.json.gz
 mkdir -p "$(dirname "$out")"
-cli/build/install/dexadapt/bin/dexadapt libs-db --out "$out"
+"$bin" libs-db --out "$out"

@@ -9,7 +9,7 @@
 #
 # 装 LSPosed：google_apis 镜像能 adb root，但 LSPosed 要 Magisk + Zygisk。用 rootAVD
 # （https://gitlab.com/newbit/rootAVD）给这个 AVD 的 ramdisk 打 Magisk 补丁，冷启动后在 Magisk 里刷 LSPosed（Zygisk 版），
-# 再在 LSPosed 管理器里给模块勾上宿主。之后每个宿主版本：adb install 宿主 APK → 模块的冒烟脚本（红薯助手是 scripts/smoke.sh）。
+# 再在 LSPosed 管理器里给模块勾上宿主。之后每个宿主版本：adb install 宿主 APK → 执行下游宿主示例的冒烟脚本（如 scripts/smoke.sh）。
 # 宿主只有 arm64 库时靠镜像自带的 ARM 翻译运行，比真机慢。
 set -euo pipefail
 api=36
@@ -18,13 +18,13 @@ start=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --start) start=true; shift ;;
-    --api) api="$2"; shift 2 ;;
-    --name) name="$2"; shift 2 ;;
+    --api) [ $# -ge 2 ] || { echo "--api 缺少取值" >&2; exit 2; }; api="$2"; shift 2 ;;
+    --name) [ $# -ge 2 ] || { echo "--name 缺少取值" >&2; exit 2; }; name="$2"; shift 2 ;;
     *) echo "不认识的参数 $1" >&2; exit 2 ;;
   esac
 done
 name="${name:-dexadapt-api$api}"
-sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 image="system-images;android-$api;google_apis;x86_64"
 image_dir="$sdk/system-images/android-$api/google_apis/x86_64"
 avdmanager=$(ls "$sdk"/cmdline-tools/*/bin/avdmanager 2>/dev/null | head -1 || true)
@@ -51,14 +51,20 @@ $ok || { echo "环境不全，不启动" >&2; exit 1; }
 if [ -z "$existing" ]; then
   echo no | "$avdmanager" create avd -n "$name" -k "$image" -d pixel_6 >/dev/null
   cfg="$HOME/.android/avd/$name.avd/config.ini"
-  sed -i 's/^hw.ramSize=.*/hw.ramSize=6144/; s/^hw.cpu.ncore=.*/hw.cpu.ncore=4/' "$cfg"
-  grep -q '^hw.ramSize' "$cfg" || echo "hw.ramSize=6144" >> "$cfg"
+  tmp_cfg="${cfg}.tmp.$$"
+  sed 's/^hw.ramSize=.*/hw.ramSize=6144/; s/^hw.cpu.ncore=.*/hw.cpu.ncore=4/' "$cfg" > "$tmp_cfg"
+  mv "$tmp_cfg" "$cfg"
+  grep -q '^hw.ramSize=' "$cfg" || echo "hw.ramSize=6144" >> "$cfg"
+  grep -q '^hw.cpu.ncore=' "$cfg" || echo "hw.cpu.ncore=4" >> "$cfg"
 fi
-before=$(adb devices | grep -c "^emulator-" || true)
+
+# 记录启动前已存在的模拟器序列号，只对本次新拉起的模拟器执行 adb root
+before_serials=$(adb devices | awk '/^emulator-/{print $1}' | sort || true)
 nohup "$sdk/emulator/emulator" -avd "$name" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"/tmp/$name.log" 2>&1 &
 echo "启动中（日志 /tmp/$name.log）…"
 for _ in $(seq 1 120); do
-  serial=$(adb devices | awk '/^emulator-/{print $1}' | tail -1)
+  now_serials=$(adb devices | awk '/^emulator-/{print $1}' | sort || true)
+  serial=$(comm -13 <(printf '%s\n' "$before_serials" | sed '/^$/d') <(printf '%s\n' "$now_serials" | sed '/^$/d') | head -1 || true)
   if [ -n "$serial" ] && [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
     adb -s "$serial" root >/dev/null
     echo "开机完成：$serial（已 adb root）。关掉：adb -s $serial emu kill"

@@ -31,6 +31,16 @@ class DesktopDexKitTest {
             mac,
         )
 
+        // 回归 DA-1 P1-24："Darwin" 含 "win" 绝不得误判为 Windows
+        val darwin = DesktopDexKit.candidateLibraries(base, "2.3.1", "Darwin", "arm64")
+        assertEquals(
+            listOf(
+                File(base, "2.3.1/libdexkit.dylib"),
+                File(base, "2.3.1/macos-arm64/libdexkit.dylib"),
+            ),
+            darwin,
+        )
+
         val linux = DesktopDexKit.candidateLibraries(base, "2.3.1", "Linux", "x86_64")
         assertEquals(
             listOf(

@@ -116,9 +116,9 @@ object ApkLiteInspector {
             packageName = root.attrs["package"].orEmpty(),
             versionCode = combineVersionCode(root.attrs["versionCodeMajor"], root.attrs["versionCode"]),
             versionName = root.attrs["versionName"].orEmpty(),
-            minSdk = parseIntAttr(sdk?.attrs?.get("minSdkVersion")),
-            targetSdk = parseIntAttr(sdk?.attrs?.get("targetSdkVersion")),
-            compileSdk = parseIntAttr(root.attrs["compileSdkVersion"]),
+            minSdk = parseSdkAttr(sdk?.attrs?.get("minSdkVersion")),
+            targetSdk = parseSdkAttr(sdk?.attrs?.get("targetSdkVersion")),
+            compileSdk = parseSdkAttr(root.attrs["compileSdkVersion"]),
         )
     }
 
@@ -134,18 +134,31 @@ object ApkLiteInspector {
     }
 
     internal fun combineVersionCode(majorRaw: String?, minorRaw: String?): Long {
-        val major = parseIntAttr(majorRaw) ?: 0
-        val minor = parseIntAttr(minorRaw) ?: 0
-        return ((major.toLong() and 0xffffffffL) shl 32) or (minor.toLong() and 0xffffffffL)
+        val major = parseUint32Attr(majorRaw) ?: 0L
+        val minor = parseUint32Attr(minorRaw) ?: 0L
+        return ((major and 0xffffffffL) shl 32) or (minor and 0xffffffffL)
     }
 
-    private fun parseIntAttr(raw: String?): Int? {
+    /** 解析 32 位版本码段（支持有符号 32 位与无符号 32 位十六进制/十进制，超出 32 位范围拒绝截断）。 */
+    private fun parseUint32Attr(raw: String?): Long? {
         val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return if (text.startsWith("0x", ignoreCase = true)) {
-            text.substring(2).toLongOrNull(16)?.toInt()
+        val value = if (text.startsWith("0x", ignoreCase = true)) {
+            text.substring(2).toLongOrNull(16)
         } else {
-            text.toIntOrNull() ?: text.toLongOrNull()?.toInt()
-        }
+            text.toLongOrNull()
+        } ?: return null
+        return if (value in Int.MIN_VALUE.toLong()..0xffffffffL) value else null
+    }
+
+    /** 解析非负 SDK 版本属性（必须在 `0..Int.MAX_VALUE` 内，防止超界 Long 截断成错误版本）。 */
+    private fun parseSdkAttr(raw: String?): Int? {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val value = if (text.startsWith("0x", ignoreCase = true)) {
+            text.substring(2).toLongOrNull(16)
+        } else {
+            text.toLongOrNull()
+        } ?: return null
+        return if (value in 0L..Int.MAX_VALUE.toLong()) value.toInt() else null
     }
 
     private fun canonicalPathOf(file: File): String = try {

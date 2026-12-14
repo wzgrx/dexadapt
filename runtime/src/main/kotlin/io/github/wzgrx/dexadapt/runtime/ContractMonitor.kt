@@ -8,13 +8,15 @@ import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.ValueRule
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 观察模式（[Contract]）：本机适配出的新表，带契约的 Hook 点先只记录调用、不改行为；被调用够次数且都满足契约才放开，
  * 有一次不满足就判“未适配”。判定结果按表保存（[Store]），同一张表下次启动不用再观察。
  *
- * 线程安全；[record] 在 Hook 里调用，不抛异常（规则本身出错算不满足）。
+ * 线程安全；[record] 在 Hook 里调用，普通异常视为规则不满足，绝不吞噬取消异常与严重 VM 错误；
+ * 持久化通过独立 [persistLock] 串行化快照构造与落盘，杜绝并发旧快照覆写新判定。
  */
 class ContractMonitor(
     private val contracts: Map<String, Contract>,
@@ -36,17 +38,23 @@ class ContractMonitor(
 
     private class Progress {
         @Volatile var calls = 0
-        @Volatile var verdict = Verdict.OBSERVING
         @Volatile var reason: String? = null
+        @Volatile var verdict = Verdict.OBSERVING
     }
 
     // 老的未绑定规则的判定不能迁移；只重新观察，不需要重新解析DEX。
     val tableKey: String = "$tableKey-rules2-${rulesFingerprint(contracts)}"
     private val progress = ConcurrentHashMap<String, Progress>()
+    private val persistLock = Any()
+    private val regexCache = ConcurrentHashMap<String, Regex>()
 
     init {
         val saved = try {
             store?.load(this.tableKey).orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
         } catch (_: Exception) {
             emptyMap()
         }
@@ -55,7 +63,11 @@ class ContractMonitor(
             val p = Progress()
             when {
                 v == "passed" -> p.verdict = Verdict.PASSED
-                v.startsWith("violated") -> { p.verdict = Verdict.VIOLATED; p.reason = v.substringAfter(':', "") }
+                v.startsWith("violated") -> {
+                    // 先发布原因再发布终态，避免并发读看到 VIOLATED 但 reason 为空
+                    p.reason = v.substringAfter(':', "")
+                    p.verdict = Verdict.VIOLATED
+                }
             }
             progress[id] = p
         }
@@ -80,32 +92,68 @@ class ContractMonitor(
         if (p.verdict != Verdict.OBSERVING) return p.verdict
         val problem = try {
             check(c, receiver, args, result, onMainThread)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
         } catch (e: Exception) {
             "检查出错：${e.message}"
         } catch (e: LinkageError) {
             "检查出错：${e.message}"
         }
-        synchronized(p) {
+        var logLine: String? = null
+        val decided = synchronized(p) {
             if (p.verdict != Verdict.OBSERVING) return p.verdict
             if (problem != null) {
-                p.verdict = Verdict.VIOLATED
                 p.reason = problem
-                log("contract $id violated: $problem")
+                p.verdict = Verdict.VIOLATED
+                logLine = "contract $id violated: $problem"
+                Verdict.VIOLATED
             } else if (++p.calls >= c.minCalls) {
                 p.verdict = Verdict.PASSED
-                log("contract $id passed after ${p.calls} calls")
+                logLine = "contract $id passed after ${p.calls} calls"
+                Verdict.PASSED
             } else {
                 return p.verdict
             }
         }
+        logLine?.let(::safeLog)
         persist()
-        return p.verdict
+        return decided
+    }
+
+    private fun safeLog(message: String) {
+        try {
+            log(message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Exception) {
+            // 日志回调失败不得阻断后续持久化
+        }
     }
 
     private fun persist() {
-        val snapshot = progress.filterValues { it.verdict != Verdict.OBSERVING }
-            .mapValues { (_, p) -> if (p.verdict == Verdict.PASSED) "passed" else "violated:${p.reason.orEmpty()}" }
-        try { store?.save(tableKey, snapshot) } catch (t: Throwable) { log("contract verdicts not saved: ${t.message}") }
+        val targetStore = store ?: return
+        synchronized(persistLock) {
+            val snapshot = LinkedHashMap<String, String>()
+            for ((id, p) in progress) {
+                val v = p.verdict
+                if (v != Verdict.OBSERVING) {
+                    snapshot[id] = if (v == Verdict.PASSED) "passed" else "violated:${p.reason.orEmpty()}"
+                }
+            }
+            try {
+                targetStore.save(tableKey, snapshot)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: Exception) {
+                safeLog("contract verdicts not saved: ${e.message}")
+            }
+        }
     }
 
     /** 不满足的原因；满足时为 null。 */
@@ -125,25 +173,35 @@ class ContractMonitor(
     private fun fails(rule: ValueRule, v: Any?): String? = when (rule) {
         ValueRule.NotNull -> if (v == null) "是 null" else null
         is ValueRule.InstanceOf -> {
-            val cls = classCache.getOrPut(rule.of) {
-                try {
+            val cached = classCache[rule.of]
+            val res = cached ?: run {
+                val resolved = try {
                     Result.success(classOf(rule.of) ?: error("找不到类 ${rule.of}"))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: VirtualMachineError) {
+                    throw e
                 } catch (e: Exception) {
                     Result.failure(e)
                 } catch (e: LinkageError) {
                     Result.failure(e)
                 }
-            }.getOrThrow()
+                classCache.putIfAbsent(rule.of, resolved) ?: resolved
+            }
+            val cls = res.getOrThrow()
             when {
                 v == null -> "是 null，应该是 ${rule.of}"
                 !cls.isInstance(v) -> "是 ${v.javaClass.name}，应该是 ${rule.of}"
                 else -> null
             }
         }
-        is ValueRule.Matches -> when {
-            v == null -> "是 null，应该匹配 /${rule.regex}/"
-            !Regex(rule.regex).matches(v.toString()) -> "“${v.toString().take(40)}”不匹配 /${rule.regex}/"
-            else -> null
+        is ValueRule.Matches -> {
+            val regex = regexCache.computeIfAbsent(rule.regex) { Regex(it) }
+            when {
+                v == null -> "是 null，应该匹配 /${rule.regex}/"
+                !regex.matches(v.toString()) -> "“${v.toString().take(40)}”不匹配 /${rule.regex}/"
+                else -> null
+            }
         }
         is ValueRule.Range -> {
             val n = when (v) {

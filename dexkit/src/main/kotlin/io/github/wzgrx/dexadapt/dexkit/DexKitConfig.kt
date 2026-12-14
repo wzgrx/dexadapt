@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.dexkit
 
 import org.luckypray.dexkit.DexKitBridge
+import java.util.concurrent.CancellationException
 
 /**
  * DexKit 2.3.1 原生引擎调优配置。
@@ -31,6 +32,8 @@ data class DexKitConfig(
             if (initFullCache) {
                 bridge.initFullCache()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // 部分精简实现或受限环境不支持调优参数时安全回退默认配置
         }

@@ -79,7 +79,8 @@ internal object IndexCache {
      */
     fun read(key: String, expectedDigest: String? = null, metadataOnly: Boolean = false): DexIndex? {
         val f = File(dir ?: return null, "$key.dxi")
-        if (!f.isFile) return null
+        // 拒绝符号链接，防止经缓存路径读取或删改目标外文件
+        if (Files.isSymbolicLink(f.toPath()) || !f.isFile) return null
         val result = try {
             readHookForTest?.invoke(f)
             FileInputStream(f).use { raw ->
@@ -324,7 +325,8 @@ internal object IndexCache {
         out.varint(bodyOnlyStrings.size)
         for (s in bodyOnlyStrings) out.str(s)
 
-        val opNames = OpcodeNames.snapshot()
+        val usesUnknownOp = plan.classList.any { c -> c.methods.any { m -> OpcodeNames.UNKNOWN_ID in m.opcodeIds } }
+        val opNames = OpcodeNames.snapshot(includeUnknownSlot = usesUnknownOp)
         out.varint(opNames.size)
         opNames.forEach(out::writeUTF)
 
@@ -485,7 +487,7 @@ internal object IndexCache {
             else -> HashSet<String>(minOf(n, 1024) * 2).apply { repeat(n) { add(anyStringAt()) } }
         }
 
-        val opRemap = ByteArray(input.count(minBytes = 2, max = 255)) { OpcodeNames.id(input.boundedUTF { metered.remaining }) }
+        val opRemap = ByteArray(input.count(minBytes = 2, max = 256)) { OpcodeNames.id(input.boundedUTF { metered.remaining }) }
         for (c in classes) {
             for (mi in c.methods.indices) {
                 val meta = c.methods[mi]

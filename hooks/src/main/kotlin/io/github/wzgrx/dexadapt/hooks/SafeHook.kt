@@ -51,8 +51,8 @@ object SafeHook {
         override fun fillInStackTrace(): Throwable = this
     }
 
-    /** 无 Lambda 宿主调用桥接接口：供各 Hook 框架适配层在不引入额外 Lambda 栈帧的前提下穿透 [ChainCall] 边界。 */
-    internal fun interface HostCallBridge {
+    /** 无 Lambda 宿主调用桥接接口：供各 Hook 框架适配层及外部自定义桥接在不引入额外 Lambda 栈帧的前提下穿透 [ChainCall] 边界。 */
+    fun interface HostCallBridge {
         fun invokeHost(target: Any?, arg1: Any?, arg2: Any?): Any?
     }
 
@@ -161,6 +161,23 @@ object SafeHook {
              */
             @JvmStatic
             internal fun invokeHostThrough(bridge: HostCallBridge, target: Any?, arg1: Any?, arg2: Any?): Any? =
+                bridge.invokeHost(target, arg1, arg2)
+
+            /**
+             * 公开无 Lambda 桥接工厂：供自定义 Hook 框架适配层构造穿越 [HOST_CALL_BOUNDARY] 的 [ChainCall]，
+             * 避免外层 Lambda 栈帧落在宿主调用边界之上导致 `CrashGuard` 误归因。
+             */
+            @JvmStatic
+            fun ofBridge(
+                thisObject: Any?,
+                args: List<Any?>,
+                bridge: HostCallBridge,
+                bridgeTarget: Any?,
+            ): ChainCall = ChainCall(thisObject, args, bridge, bridgeTarget)
+
+            /** 公开无 Lambda 宿主调用直通入口（供外部框架适配层在观察/旁路路径复用统一边界）。 */
+            @JvmStatic
+            fun invokeHost(bridge: HostCallBridge, target: Any?, arg1: Any?, arg2: Any?): Any? =
                 bridge.invokeHost(target, arg1, arg2)
         }
     }

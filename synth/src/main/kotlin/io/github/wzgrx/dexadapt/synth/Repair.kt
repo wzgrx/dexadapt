@@ -6,7 +6,6 @@ import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.FieldQuery
 import io.github.wzgrx.dexadapt.FieldSymbol
 import io.github.wzgrx.dexadapt.MethodQuery
-import io.github.wzgrx.dexadapt.MethodShape
 import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.MethodVariant
 import io.github.wzgrx.dexadapt.Resolved
@@ -149,14 +148,22 @@ class Repair(
             repairMethodParamDrift(symbol, before, guess, funnel, failure)?.let { return it }
         }
 
-        // 4. 按推测的新位置重新生成
+        // 4. 按推测的新位置重新生成（将新目标精确命中与旧目标/回归样本校验接入 Suggester，候选被拒后继续搜索）
         if (guess != null) {
-            val s = Suggester(newSource, others = listOf(oldSource)).suggest(guess, symbol.id)
-            if (s.query != null && before != null) {
-                val replacement = metadata(symbol, s.query)
-                if (SymbolResolver.forBuild(newSource, newVersionCode, newBuild).resolve(rebound(replacement, s.extra)).getOrNull() == guess &&
-                    preserves(symbol, replacement, s.extra)
-                ) {
+            if (before != null) {
+                val s = Suggester(
+                    source = newSource,
+                    others = listOf(oldSource),
+                    validator = { cand, extra ->
+                        val replacement = metadata(symbol, cand)
+                        SymbolResolver.forBuild(newSource, newVersionCode, newBuild)
+                            .resolve(rebound(replacement, extra))
+                            .getOrNull() == guess &&
+                            preserves(symbol, replacement, extra)
+                    },
+                ).suggest(guess, symbol.id)
+                if (s.query != null) {
+                    val replacement = metadata(symbol, s.query)
                     return Fix(
                         symbol.id,
                         "新版解析失败（$failure），按混淆映射找到了对应位置",
@@ -282,30 +289,20 @@ class Repair(
         targetStrings: Set<String>,
         siblings: List<io.github.wzgrx.dexadapt.resolve.CandidateDiff>,
     ): Pair<ClassQuery, String>? {
+        val existingExStrings = cur.excludeStrings.toSet()
         val strCounts = LinkedHashMap<String, Int>()
+        // 直接从每个兄弟类的实际字符串集合取候选（每兄弟每串计 1 票），不按逗号拆分摘要
         for (diff in siblings) {
-            for (feat in diff.distinguishingFeatures) {
-                if (feat.startsWith("uniqueStrings=")) {
-                    for (s in feat.removePrefix("uniqueStrings=").split(',')) {
-                        if (s.length >= 3 && s !in targetStrings && s !in cur.excludeStrings) {
-                            val _ = strCounts.merge(s, 1, Int::plus)
-                        }
-                    }
-                }
-            }
-            val sib = newSource.classByName(diff.candidate)
-            if (sib != null) {
-                for (m in sib.methods) {
-                    for (s in m.strings) {
-                        if (s.length in 4..64 && s !in targetStrings && s !in cur.excludeStrings) {
-                            val _ = strCounts.merge(s, 1, Int::plus)
-                        }
-                    }
+            val sib = newSource.classByName(diff.candidate) ?: continue
+            val sibStrings = sib.methods.flatMapTo(HashSet()) { it.strings }
+            for (s in sibStrings) {
+                if (s.length in 3..64 && s !in targetStrings && s !in existingExStrings) {
+                    val _ = strCounts.merge(s, 1, Int::plus)
                 }
             }
         }
         val bestStr = strCounts.entries
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length.coerceAtMost(40) })
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length.coerceAtMost(40) }.thenBy { it.key })
             .firstOrNull()?.key
         if (bestStr != null) {
             return cur.copy(excludeStrings = cur.excludeStrings + bestStr) to "excludeStrings[\"$bestStr\"]"
@@ -314,8 +311,8 @@ class Repair(
         val existingSupers = cur.excludeSuperclasses.filterIsInstance<TypeRef.Exact>().mapTo(HashSet()) { it.name }
         val superCounts = LinkedHashMap<String, Int>()
         for (diff in siblings) {
-            val sup = diff.distinguishingFeatures.firstOrNull { it.startsWith("super=") }?.removePrefix("super=")
-                ?: newSource.classByName(diff.candidate)?.superName
+            val sup = newSource.classByName(diff.candidate)?.superName
+                ?: diff.distinguishingFeatures.firstOrNull { it.startsWith("super=") }?.removePrefix("super=")
             if (sup != null &&
                 sup != targetClass.superName &&
                 sup != "java.lang.Object" &&
@@ -326,7 +323,9 @@ class Repair(
                 val _ = superCounts.merge(sup, 1, Int::plus)
             }
         }
-        val bestSuper = superCounts.entries.maxByOrNull { it.value }?.key
+        val bestSuper = superCounts.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .firstOrNull()?.key
         if (bestSuper != null) {
             return cur.copy(excludeSuperclasses = cur.excludeSuperclasses + type(bestSuper)) to "excludeSuperclasses[$bestSuper]"
         }
@@ -384,43 +383,23 @@ class Repair(
         val strCounts = LinkedHashMap<String, Int>()
         val callCounts = LinkedHashMap<String, Int>()
 
+        // 直接从兄弟方法的实际字符串与调用集合取候选（每兄弟最多计 1 票），避免按逗号切分破坏含逗号字符串
         for (diff in siblings) {
-            for (feat in diff.distinguishingFeatures) {
-                when {
-                    feat.startsWith("uniqueStrings=") -> {
-                        for (s in feat.removePrefix("uniqueStrings=").split(',')) {
-                            if (s.length >= 3 && s !in targetMethod.strings && s !in existingExStrings) {
-                                val _ = strCounts.merge(s, 1, Int::plus)
-                            }
-                        }
-                    }
-                    feat.startsWith("uniqueCalls=") -> {
-                        for (rawCall in splitTopLevelCommas(feat.removePrefix("uniqueCalls="))) {
-                            val stable = stableCallPrefix(rawCall)
-                            if (stable != null && stable !in targetCalls && stable !in existingExCalls) {
-                                val _ = callCounts.merge(stable, 1, Int::plus)
-                            }
-                        }
-                    }
+            val sibView = findMethodBySignature(newSource, diff.candidate) ?: continue
+            for (s in sibView.strings) {
+                if (s.length in 3..64 && s !in targetMethod.strings && s !in existingExStrings) {
+                    val _ = strCounts.merge(s, 1, Int::plus)
                 }
             }
-            val sibView = findMethodBySignature(newSource, diff.candidate)
-            if (sibView != null) {
-                for (s in sibView.strings) {
-                    if (s.length in 4..64 && s !in targetMethod.strings && s !in existingExStrings) {
-                        val _ = strCounts.merge(s, 1, Int::plus)
-                    }
-                }
-                for (c in stableCallsOf(sibView)) {
-                    if (c !in targetCalls && c !in existingExCalls) {
-                        val _ = callCounts.merge(c, 1, Int::plus)
-                    }
+            for (c in stableCallsOf(sibView)) {
+                if (c !in targetCalls && c !in existingExCalls) {
+                    val _ = callCounts.merge(c, 1, Int::plus)
                 }
             }
         }
 
         val bestStr = strCounts.entries
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length.coerceAtMost(40) })
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length.coerceAtMost(40) }.thenBy { it.key })
             .firstOrNull()?.key
         if (bestStr != null) {
             val nextShape = cur.shape.copy(excludeStrings = cur.shape.excludeStrings + bestStr)
@@ -605,31 +584,12 @@ class Repair(
         return prefix
     }
 
-    /** 按括号外顶层逗号切分调用签名列表，避免误切方法参数列表里的逗号。 */
-    private fun splitTopLevelCommas(text: String): List<String> {
-        if (text.isEmpty()) return emptyList()
-        val out = ArrayList<String>()
-        var depth = 0
-        var start = 0
-        for (i in text.indices) {
-            when (text[i]) {
-                '(' -> depth++
-                ')' -> if (depth > 0) depth--
-                ',' -> if (depth == 0) {
-                    out += text.substring(start, i)
-                    start = i + 1
-                }
-            }
-        }
-        if (start <= text.length) out += text.substring(start)
-        return out
-    }
-
     private fun stableCallsOf(m: MethodView): Set<String> =
         m.calls.mapNotNull(::stableCallPrefix).toSet()
 
     private fun isStableType(t: String): Boolean {
-        val base = t.removeSuffix("[]").removeSuffix("[]")
+        var base = t
+        while (base.endsWith("[]")) base = base.dropLast(2)
         return base in PRIMITIVES || !Obfuscation.looksObfuscated(base)
     }
 

@@ -37,7 +37,13 @@ data class AuditPolicy(
     val criticalPrefixes: List<String> = emptyList(),
     /** 是否要求声明的 `nativeSymbols` 100% 校验通过（默认 true；失败时裁决为 `HOLD_UPGRADE`）。 */
     val requireNativeOk: Boolean = true,
-)
+) {
+    init {
+        require(minCoveragePct in 0..100) { "minCoveragePct 必须在 0..100 之间: $minCoveragePct" }
+        require(holdBelowCoveragePct in 0..minCoveragePct) { "holdBelowCoveragePct 必须在 0..$minCoveragePct 之间: $holdBelowCoveragePct" }
+        require(maxAmbiguous >= 0) { "maxAmbiguous 不能为负数: $maxAmbiguous" }
+    }
+}
 
 /** 单个构建/APK 的离线审计结果（含四态守恒统计、碰撞明细与缺失漏斗）。 */
 @Serializable
@@ -103,8 +109,25 @@ data class AuditReport(
  * 通用离线多版本回归审计引擎（纯 JVM，桌面 `dexadapt audit` CLI、CI 回归与手机端 Pre-Flight 均可复用）。
  */
 object AuditEngine {
-    private val json = Json { prettyPrint = true; prettyPrintIndent = "  "; encodeDefaults = true }
-    private val AMBIGUOUS_PREFIX = Regex("^\\d+ matches\\b")
+    private val json = Json { prettyPrint = true; prettyPrintIndent = "  "; encodeDefaults = true; classDiscriminator = "kind" }
+    private val reader = Json { ignoreUnknownKeys = true; classDiscriminator = "kind" }
+    private val legacyReader = Json { ignoreUnknownKeys = true }
+    private val AMBIGUOUS_PREFIX = Regex("^(\\d+) matches\\b")
+
+    /** 读取审计报告 JSON（优先使用 `kind` 多态判别字段，兼容旧版默认 `type` 判别字段的基线报告）。 */
+    fun fromJson(text: String): AuditReport = try {
+        reader.decodeFromString(AuditReport.serializer(), text)
+    } catch (e: java.util.concurrent.CancellationException) {
+        throw e
+    } catch (primary: Exception) {
+        try {
+            legacyReader.decodeFromString(AuditReport.serializer(), text)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw primary
+        }
+    }
 
     fun evaluateBuild(
         catalog: Catalog,
@@ -145,7 +168,8 @@ object AuditEngine {
             val diag = table.diagnostics[id]
             val kind = when {
                 isCollisionReason(diag, reason) -> "collision"
-                diag?.status == "ambiguous" || AMBIGUOUS_PREFIX.containsMatchIn(reason) -> "ambiguous"
+                diag != null && diag.status in KNOWN_DIAG_STATUSES -> if (diag.status == "ambiguous") "ambiguous" else "no_match"
+                isAmbiguousReasonText(reason) -> "ambiguous"
                 else -> "no_match"
             }
             when (kind) {
@@ -161,12 +185,34 @@ object AuditEngine {
             )
         }
 
+        val expectedSingleIds = publicSymbols.mapTo(HashSet(publicSymbols.size)) { it.id }
+        val expectedMultiIds = catalog.multiSymbols.mapTo(HashSet(catalog.multiSymbols.size)) { it.id }
+        val expectedAllIds = HashSet<String>(expectedSingleIds.size + expectedMultiIds.size).apply {
+            addAll(expectedSingleIds)
+            addAll(expectedMultiIds)
+        }
+
         val resolvedCount = table.entries.size + table.multiEntries.size
         val absentSet = LinkedHashSet<String>(table.absent.size + table.notApplicable.size)
         absentSet.addAll(table.absent)
         absentSet.addAll(table.notApplicable)
         val absentCount = absentSet.size
-        val conserved = resolvedCount + missingCount + ambiguousCount + collidedCount + absentCount == total
+
+        // 严格集合级四态守恒：校验单/多目标归属、四集合两两互斥且并集恰好覆盖目录声明集合
+        val singleValid = table.entries.keys.all { it in expectedSingleIds }
+        val multiValid = table.multiEntries.keys.all { it in expectedMultiIds }
+        val missingValid = table.missing.keys.all { it in expectedAllIds }
+        val absentValid = absentSet.all { it in expectedAllIds }
+        val union = HashSet<String>(expectedAllIds.size)
+        var disjoint = true
+        for (id in table.entries.keys) if (!union.add(id)) disjoint = false
+        for (id in table.multiEntries.keys) if (!union.add(id)) disjoint = false
+        for (id in table.missing.keys) if (!union.add(id)) disjoint = false
+        for (id in absentSet) if (!union.add(id)) disjoint = false
+        val conserved = singleValid && multiValid && missingValid && absentValid && disjoint &&
+            union.size == expectedAllIds.size &&
+            resolvedCount + missingCount + ambiguousCount + collidedCount + absentCount == total
+
         val applicable = (total - absentCount).coerceAtLeast(0)
         val coverage = if (applicable == 0) 100.0 else (resolvedCount * 10000.0 / applicable).toLong() / 100.0
 
@@ -218,11 +264,17 @@ object AuditEngine {
             coverage >= policy.minCoveragePct -> AuditVerdict.SAFE_UPGRADE
             else -> AuditVerdict.PARTIAL_DEGRADE
         }
+        val ambiguousSummary = if (ambiguousCount == 0) "0 歧义" else "$ambiguousCount 歧义（策略允许 <=${policy.maxAmbiguous}）"
+        val collisionSummary = if (collisions.isEmpty() && collidedCount == 0) {
+            "0 未声明碰撞"
+        } else {
+            "未声明碰撞 ${collisions.size} 组/受阻 $collidedCount 个（策略允许）"
+        }
         val verdictReason = when (verdict) {
             AuditVerdict.SAFE_UPGRADE ->
-                "通过：命中 $resolvedCount/$applicable（${formatPct(coverage)}%），0 歧义，0 未声明碰撞"
+                "通过：命中 $resolvedCount/$applicable（${formatPct(coverage)}%），$ambiguousSummary，$collisionSummary"
             AuditVerdict.PARTIAL_DEGRADE ->
-                "部分降级：关键域通过且 0 歧义/0 碰撞，但覆盖率 ${formatPct(coverage)}% < ${policy.minCoveragePct}%"
+                "部分降级：关键域通过（$ambiguousSummary，$collisionSummary），但覆盖率 ${formatPct(coverage)}% < ${policy.minCoveragePct}%"
             AuditVerdict.HOLD_UPGRADE ->
                 "阻断：" + (reasons.ifEmpty { listOf("覆盖率 ${formatPct(coverage)}% < ${policy.holdBelowCoveragePct}%") }).joinToString("；")
         }
@@ -257,6 +309,14 @@ object AuditEngine {
             nativeMissing = nativeMissing,
             nativeOffsets = nativeOffsets,
         )
+    }
+
+    private val KNOWN_DIAG_STATUSES = setOf("ambiguous", "no_match", "blocked", "coupled_incomplete", "error", "resolved")
+
+    private fun isAmbiguousReasonText(reason: String): Boolean {
+        val m = AMBIGUOUS_PREFIX.find(reason) ?: return false
+        val count = m.groupValues[1].toIntOrNull() ?: return false
+        return count > 1
     }
 
     /** 统一识别直接碰撞与依赖传递级联碰撞（修复别名/下游方法级联碰撞被误归为普通 missing 的问题）。 */

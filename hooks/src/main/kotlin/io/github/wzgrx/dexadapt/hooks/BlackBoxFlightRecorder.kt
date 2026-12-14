@@ -142,7 +142,7 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
 
         val line = buildJsonObject {
             put("ts", now)
-            put("proc", processName.take(96))
+            put("proc", DiagnosticRedact.redact(processName).take(96))
             put("scope", scopeTag.take(32))
             put("level", level.name)
             put("category", safeCat)
@@ -200,7 +200,7 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
         val payload = buildJsonObject {
             put("timestampMs", record.timestampMs)
             put("pid", pid)
-            put("processName", processName.take(96))
+            put("processName", DiagnosticRedact.redact(processName).take(96))
             put("scope", scopeTag.take(32))
             put("hostVersion", DiagnosticRedact.redact(hostVersion).take(128))
             put("threadName", DiagnosticRedact.redact(record.threadName).take(96))

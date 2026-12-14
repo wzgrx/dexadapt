@@ -1011,6 +1011,24 @@ public final class io/github/wzgrx/dexadapt/Resolved$Method$Companion {
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
+public final class io/github/wzgrx/dexadapt/ScanContext {
+	public static final field Companion Lio/github/wzgrx/dexadapt/ScanContext$Companion;
+	public fun <init> ()V
+	public fun <init> (Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Ljava/lang/Long;Ljava/util/Map;)V
+	public synthetic fun <init> (Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Ljava/lang/Long;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun checkCancelled ()V
+	public final fun getDeadlineNanos ()Ljava/lang/Long;
+	public final fun getRunId ()Ljava/lang/String;
+	public final fun getTags ()Ljava/util/Map;
+	public final fun getTiming ()Lio/github/wzgrx/dexadapt/ScanTiming;
+	public final fun isCancelled ()Lkotlin/jvm/functions/Function0;
+	public final fun withTiming (Lio/github/wzgrx/dexadapt/ScanTiming;)Lio/github/wzgrx/dexadapt/ScanContext;
+}
+
+public final class io/github/wzgrx/dexadapt/ScanContext$Companion {
+	public final fun getNONE ()Lio/github/wzgrx/dexadapt/ScanContext;
+}
+
 public final class io/github/wzgrx/dexadapt/ScanTiming {
 	public static final field Companion Lio/github/wzgrx/dexadapt/ScanTiming$Companion;
 	public fun <init> ()V
@@ -1490,6 +1508,7 @@ public final class io/github/wzgrx/dexadapt/audit/AuditEngine {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/audit/AuditEngine;
 	public final fun evaluateBuild (Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;ZLjava/util/List;Ljava/lang/String;JLio/github/wzgrx/dexadapt/NativeVerificationResult;)Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;
 	public static synthetic fun evaluateBuild$default (Lio/github/wzgrx/dexadapt/audit/AuditEngine;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;ZLjava/util/List;Ljava/lang/String;JLio/github/wzgrx/dexadapt/NativeVerificationResult;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/audit/BuildAuditReport;
+	public final fun fromJson (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/audit/AuditReport;
 	public final fun summarize (Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;)Lio/github/wzgrx/dexadapt/audit/AuditReport;
 	public static synthetic fun summarize$default (Lio/github/wzgrx/dexadapt/audit/AuditEngine;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/List;Lio/github/wzgrx/dexadapt/audit/AuditPolicy;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/audit/AuditReport;
 	public final fun toJson (Lio/github/wzgrx/dexadapt/audit/AuditReport;)Ljava/lang/String;
@@ -2296,9 +2315,12 @@ public final class io/github/wzgrx/dexadapt/resolve/SymbolResolver {
 	public static synthetic fun table$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun tableInStages (Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public static synthetic fun tableInStages$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun tableWithVerifiedEntries (Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Map;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun tableWithVerifiedEntries (Ljava/util/List;Ljava/util/Map;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public static synthetic fun tableWithVerifiedEntries$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Map;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public static synthetic fun tableWithVerifiedEntries$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Ljava/util/Map;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun withConfidenceScores (Z)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
+	public final fun withContext (Lio/github/wzgrx/dexadapt/ScanContext;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
 	public final fun withCoupledGroups (Ljava/util/List;)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
 	public final fun withEngineEpoch (Z)Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;
 	public final fun withGuesses (Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/util/List;Lkotlin/jvm/functions/Function1;)Lio/github/wzgrx/dexadapt/SymbolTable;
@@ -2471,7 +2493,9 @@ public final class io/github/wzgrx/dexadapt/spec/Spec$Companion {
 public final class io/github/wzgrx/dexadapt/spec/SpecLint {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/spec/SpecLint;
 	public final fun check (Lio/github/wzgrx/dexadapt/Catalog;)Ljava/util/List;
+	public final fun check (Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;Z)Ljava/util/List;
 	public final fun check (Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;Z)Ljava/util/List;
+	public static synthetic fun check$default (Lio/github/wzgrx/dexadapt/spec/SpecLint;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/lang/String;ZILjava/lang/Object;)Ljava/util/List;
 	public static synthetic fun check$default (Lio/github/wzgrx/dexadapt/spec/SpecLint;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/lang/String;ZILjava/lang/Object;)Ljava/util/List;
 }
 

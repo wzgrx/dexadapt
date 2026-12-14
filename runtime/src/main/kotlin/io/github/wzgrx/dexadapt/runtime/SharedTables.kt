@@ -2,8 +2,10 @@ package io.github.wzgrx.dexadapt.runtime
 
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.TableSignature
+import io.github.wzgrx.dexadapt.isStagedPartial
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.util.concurrent.CancellationException
 
 /**
  * 共享适配表（设计 10.6）：同一个宿主版本，所有手机解析出来都一样。开发者（CI）对新版本在电脑上生成表、
@@ -84,10 +86,13 @@ object SharedTables {
         val text = String(body, Charsets.UTF_8)
         val table = try {
             SymbolTable.fromJson(text)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return Result.Rejected("表格式不对：${e.message}")
         }
         return when {
+            table.isStagedPartial -> Result.Rejected("共享表不能是分阶段未完成部分表")
             table.versionCode != versionCode -> Result.Rejected("版本号对不上（表是 ${table.versionCode}）")
             !table.dexSha256.equals(dexSha256, ignoreCase = true) -> Result.Rejected("安装包代码对不上（表是 ${table.dexSha256.take(16)}）")
             table.catalog != catalog -> Result.Rejected("表是给另一版模块的查询生成的")

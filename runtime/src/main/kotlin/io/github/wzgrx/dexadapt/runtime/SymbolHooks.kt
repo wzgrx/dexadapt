@@ -189,6 +189,10 @@ class SymbolHooks @JvmOverloads constructor(
                     myLooper = looper.getMethod("myLooper"),
                     getMainLooper = looper.getMethod("getMainLooper"),
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VirtualMachineError) {
+                throw e
             } catch (_: Throwable) {
                 null
             }
@@ -219,6 +223,12 @@ class SymbolHooks @JvmOverloads constructor(
             return try {
                 val main = methods.getMainLooper.invoke(null)
                 main != null && methods.myLooper.invoke(null) === main
+            } catch (e: java.lang.reflect.InvocationTargetException) {
+                when (val cause = e.targetException) {
+                    is CancellationException -> throw cause
+                    is VirtualMachineError -> throw cause
+                    else -> false
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VirtualMachineError) {

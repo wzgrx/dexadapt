@@ -1,6 +1,10 @@
 package io.github.wzgrx.dexadapt.cli
 
+import io.github.wzgrx.dexadapt.Catalog
+import io.github.wzgrx.dexadapt.MultiSymbol
 import io.github.wzgrx.dexadapt.Symbol
+import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.io.AtomicFiles
 import io.github.wzgrx.dexadapt.resolve.SymbolGraph
 import io.github.wzgrx.dexadapt.resolve.SymbolResolver
 import io.github.wzgrx.dexadapt.resolve.forBuild
@@ -9,6 +13,7 @@ import io.github.wzgrx.dexadapt.synth.Repair
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.Locale
 
 private val probeJson = Json { prettyPrint = true; encodeDefaults = true }
 
@@ -89,16 +94,110 @@ internal fun probeRows(
     return selected.sorted().map { id ->
         val now = state(currentById[id], currentResolver)
         val before = baseline?.let { state(baselineById[id], baselineResolver) }
-        val change = when {
-            before == null -> null
-            before.status == "resolved" && now.status != "resolved" -> "regressed"
-            before.status == "resolved" && before.target != now.target -> "targetChanged"
-            now.status == "resolved" && before.status != "resolved" -> "resolved"
-            before.status != now.status -> "statusChanged"
-            else -> null
-        }
+        val change = classifyChange(before, now)
         ProbeRow(id, now, before, change)
     }
+}
+
+/** 面向完整 [Catalog] 的探查（完整覆盖 `MultiSymbol`、耦合/联合组与 `ChannelScope` 不适用状态）。 */
+internal fun probeCatalogRows(
+    current: Catalog,
+    baseline: Catalog?,
+    ids: List<String>,
+    currentResolver: SymbolResolver,
+    baselineResolver: SymbolResolver,
+): List<ProbeRow> {
+    val currentSingle = current.symbols.associateBy { it.id }
+    val baselineSingle = baseline?.symbols.orEmpty().associateBy { it.id }
+    val currentMulti = current.multiSymbols.associateBy { it.id }
+    val baselineMulti = baseline?.multiSymbols.orEmpty().associateBy { it.id }
+    val known = currentSingle.keys + baselineSingle.keys + currentMulti.keys + baselineMulti.keys
+    require(known.containsAll(ids)) { "未知符号：${ids.filterNot(known::contains).joinToString()}" }
+
+    val selected = if (ids.isEmpty()) {
+        current.publicSymbols.mapTo(LinkedHashSet()) { it.id } +
+            baseline?.publicSymbols.orEmpty().map { it.id } +
+            currentMulti.keys + baselineMulti.keys
+    } else {
+        val reverse = HashMap<String, MutableSet<String>>()
+        for (symbol in current.symbols + baseline?.symbols.orEmpty()) {
+            for ((_, dep) in SymbolGraph.dependencies(symbol)) {
+                if (dep != null) {
+                    reverse.getOrPut(dep.id, ::linkedSetOf) += symbol.id
+                }
+            }
+        }
+        val seen = ids.toMutableSet()
+        val queue = ArrayDeque(ids)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for (child in reverse[cur].orEmpty()) {
+                if (seen.add(child)) queue.addLast(child)
+            }
+        }
+        seen
+    }
+
+    val currentTable = currentResolver.table(current)
+    val baselineTable = baseline?.let { baselineResolver.table(it) }
+
+    fun stateFromTable(
+        id: String,
+        singleSym: Symbol?,
+        multiSym: MultiSymbol?,
+        table: SymbolTable,
+        resolver: SymbolResolver,
+    ): ProbeState {
+        if (singleSym == null && multiSym == null) return ProbeState("undeclared")
+        if (id in table.notApplicable) return ProbeState("notApplicable", reason = "not applicable in this channel/version")
+        if (id in table.absent) return ProbeState("absent", reason = SymbolResolver.ABSENT)
+        table.entries[id]?.let { return ProbeState("resolved", target = Repair.text(it)) }
+        table.multiEntries[id]?.let { list ->
+            return ProbeState("resolved", target = list.joinToString(", ", transform = Repair::text))
+        }
+        // 对于 internal 符号（被表裁剪），直接查 resolver
+        if (singleSym != null && singleSym.internal) {
+            return resolver.resolve(singleSym).fold(
+                { ProbeState("resolved", target = Repair.text(it)) },
+                { failure ->
+                    val path = generateSequence(failure) { it.cause }
+                        .mapNotNull { (it as? SymbolResolver.Unresolved)?.dependencyId }.toList()
+                    val status = when {
+                        failure.message == SymbolResolver.ABSENT -> "absent"
+                        path.isNotEmpty() -> "blocked"
+                        else -> "missing"
+                    }
+                    ProbeState(status, reason = failure.message, dependencyPath = path)
+                },
+            )
+        }
+        val reason = table.missing[id]
+        val depPath = if (singleSym != null) {
+            resolver.resolve(singleSym).exceptionOrNull()?.let { failure ->
+                generateSequence(failure) { it.cause }
+                    .mapNotNull { (it as? SymbolResolver.Unresolved)?.dependencyId }.toList()
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
+        val status = if (depPath.isNotEmpty()) "blocked" else "missing"
+        return ProbeState(status, reason = reason, dependencyPath = depPath)
+    }
+
+    return selected.sorted().map { id ->
+        val now = stateFromTable(id, currentSingle[id], currentMulti[id], currentTable, currentResolver)
+        val before = baselineTable?.let { stateFromTable(id, baselineSingle[id], baselineMulti[id], it, baselineResolver) }
+        ProbeRow(id, now, before, classifyChange(before, now))
+    }
+}
+
+private fun classifyChange(before: ProbeState?, now: ProbeState): String? = when {
+    before == null -> null
+    before.status == "resolved" && now.status != "resolved" -> "regressed"
+    before.status == "resolved" && before.target != now.target -> "targetChanged"
+    now.status == "resolved" && before.status != "resolved" -> "resolved"
+    before.status != now.status -> "statusChanged"
+    else -> null
 }
 
 internal fun probe(opts: Opts): Int {
@@ -120,19 +219,19 @@ internal fun probe(opts: Opts): Int {
                 "spec 的包名 ${allowedApps.joinToString("/")} 与安装包 ${o.info.packageName} 不同"
             }
         }
-        val rows = probeRows(
-            spec.catalog.symbols,
-            baseline?.catalog?.symbols,
-            opts.all("id"),
-            SymbolResolver.forBuild(o.source, o.info.versionCode, build, channel),
-            SymbolResolver.forBuild(o.source, o.info.versionCode, build, channel),
+        val rows = probeCatalogRows(
+            current = spec.catalog,
+            baseline = baseline?.catalog,
+            ids = opts.all("id"),
+            currentResolver = SymbolResolver.forBuild(o.source, o.info.versionCode, build, channel),
+            baselineResolver = SymbolResolver.forBuild(o.source, o.info.versionCode, build, channel),
         )
         val report = ProbeReport(
             packageName = o.info.packageName,
             versionCode = o.info.versionCode,
             build = build,
             dexSha256 = o.codeIdentity,
-            engine = engine.name.lowercase(),
+            engine = engine.name.lowercase(Locale.ROOT),
             openMs = (opened - started) / 1_000_000,
             resolveMs = (System.nanoTime() - opened) / 1_000_000,
             symbols = rows,
@@ -151,7 +250,7 @@ internal fun probe(opts: Opts): Int {
                 appendLine("  ${row.id} [${row.change ?: row.current.status}]：${old?.let { "$it → " }.orEmpty()}$current")
             }
         }.trimEnd()
-        opts.get("out")?.let { File(it).apply { parentFile?.mkdirs() }.writeText(output + "\n") } ?: println(output)
+        opts.get("out")?.let { AtomicFiles.writeText(File(it), output + "\n") } ?: println(output)
         return if (report.failed) 3 else 0
     }
 }

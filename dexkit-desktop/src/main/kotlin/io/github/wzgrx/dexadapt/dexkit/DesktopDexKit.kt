@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.dexkit
 
 import java.io.File
+import java.util.Locale
 
 /**
  * 电脑上加载 DexKit 原生库。
@@ -57,39 +58,45 @@ object DesktopDexKit {
         loaded = true
     }
 
+    /** 统一操作系统分类：优先匹配 Darwin/macOS，避免 `"darwin"` 含 `"win"` 子串被误判为 Windows。 */
+    internal fun classifyOs(osName: String): String? {
+        val lower = osName.trim().lowercase(Locale.ROOT)
+        return when {
+            "darwin" in lower || "mac" in lower -> "macos"
+            lower.startsWith("windows") || lower == "win32" || lower == "win64" -> "windows"
+            "linux" in lower || "nix" in lower || "nux" in lower -> "linux"
+            else -> null
+        }
+    }
+
     internal fun libraryFileNames(osName: String): List<String> {
-        val lower = osName.lowercase()
-        val mapped = when {
-            "win" in lower -> "dexkit.dll"
-            "mac" in lower || "darwin" in lower -> "libdexkit.dylib"
-            "linux" in lower || "nix" in lower || "nux" in lower -> "libdexkit.so"
+        val os = classifyOs(osName)
+        val mapped = when (os) {
+            "macos" -> "libdexkit.dylib"
+            "windows" -> "dexkit.dll"
+            "linux" -> "libdexkit.so"
             else -> System.mapLibraryName("dexkit")
         }
         val currentMapped = System.mapLibraryName("dexkit")
         val list = LinkedHashSet<String>()
         // 当前真实运行 OS 与传入 osName 一致时以 System.mapLibraryName 为第一优先
-        val currentOs = System.getProperty("os.name").orEmpty().lowercase()
-        if (lower == currentOs) {
+        val currentOs = classifyOs(System.getProperty("os.name").orEmpty())
+        if (os != null && os == currentOs) {
             list += currentMapped
         }
         list += mapped
-        if ("win" in lower) {
+        if (os == "windows") {
             list += "libdexkit.dll"
         }
         return list.toList()
     }
 
     private fun platformTag(osName: String, osArch: String): String? {
-        val os = when {
-            "win" in osName.lowercase() -> "windows"
-            "mac" in osName.lowercase() || "darwin" in osName.lowercase() -> "macos"
-            "linux" in osName.lowercase() -> "linux"
-            else -> return null
-        }
-        val arch = when (osArch.lowercase()) {
+        val os = classifyOs(osName) ?: return null
+        val arch = when (osArch.trim().lowercase(Locale.ROOT)) {
             "amd64", "x86_64" -> "x86_64"
             "aarch64", "arm64" -> "arm64"
-            else -> osArch.lowercase().ifBlank { return null }
+            else -> osArch.trim().lowercase(Locale.ROOT).ifBlank { return null }
         }
         return "$os-$arch"
     }

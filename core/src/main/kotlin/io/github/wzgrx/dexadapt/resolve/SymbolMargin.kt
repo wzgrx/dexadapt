@@ -36,23 +36,23 @@ data class SymbolMargin(val id: String, val drops: List<Drop>) {
     val singlePoint: Boolean get() = critical.isNotEmpty()
 
     /**
-     * 唯一性靠的是一个纯形状条件（类型、参数、返回值、静态、父类、包……），不是字符串、调用关系这类“锚”：
+     * 唯一性全部靠纯形状条件（类型、参数、返回值、静态、父类、包……），没有任何字符串、调用关系、操作码等“锚”支撑：
      * 这种最容易在下个版本被一个新加的同形状成员打破。
      */
-    val shapeOnly: Boolean get() = critical.any { !isAnchor(it.constraint) }
+    val shapeOnly: Boolean get() = critical.isNotEmpty() && critical.none { isAnchor(it.constraint) }
 
     companion object {
         const val UNBOUNDED = Int.MAX_VALUE
         const val UNKNOWN = -1
 
-        /** 算作“锚”的条件（字符串、负向排斥、调用 / 被调用、创建、字段读写、Gson 字段名、所属关系、指令步骤、资源名）。 */
+        /** 算作“锚”的条件（字符串、负向排斥、调用 / 被调用、创建、字段读写、Gson 字段名、所属关系、操作码/指令步骤、资源名）。 */
         private val ANCHORS = listOf(
             "strings[", "anyStrings", "stringPrefixes[", "stringContains[", "stringEndsWith[",
             "excludeStrings[", "excludeStringContains[", "excludeMethods[", "excludeCalls[", "excludeCallsExact[", "excludeSuperclasses[",
             "calls[", "callsExact[", "calledBy[", "instantiatedIn[", "declares[", "accessedIn[", "readIn[", "writeIn[",
             "usesFields[", "readsFields[", "writesFields[",
             "fieldNames[", "fieldOf", "samePackageAs", "excludes[", "sourceFile", "annotations[", "numbers[",
-            "instructionSteps", "usesResources[", "constantValue",
+            "opcodes", "instructionSteps", "usesResources[", "constantValue",
         )
 
         /** 类查询里第 i 个方法条件的子条件前缀，例如 `methods[0].strings["x"]`。 */
@@ -240,9 +240,30 @@ data class MarginReport(
     /** 任一内置版本里单点依赖的查询。 */
     val singlePoint: Set<String> get() = builds.values.flatMapTo(sortedSetOf()) { it.keys }
 
-    /** 查找指定 [Build] 的单点依赖条目（优先精确按构建键匹配，回退到 versionCode 兼容旧报告）。 */
-    fun forBuild(build: Build): Map<String, List<String>> =
-        builds[buildKey(build)] ?: builds[build.versionCode.toString()].orEmpty()
+    /** 查找指定 [Build] 的单点依赖条目（优先通过 buildMeta 完整身份反查，再按构建键匹配，最后回退到 versionCode 兼容旧报告）。 */
+    fun forBuild(build: Build): Map<String, List<String>> {
+        if (buildMeta.isNotEmpty()) {
+            val exactMeta = buildMeta.entries.firstOrNull { (_, meta) ->
+                meta.id == build.id &&
+                    meta.channel == build.channel &&
+                    meta.versionCode == build.versionCode &&
+                    meta.packageName == build.packageName &&
+                    meta.codeIdentity == build.codeIdentity
+            }?.key
+            if (exactMeta != null) return builds[exactMeta].orEmpty()
+
+            if (build.codeIdentity.isEmpty()) {
+                val byIdentity = buildMeta.entries.firstOrNull { (_, meta) ->
+                    meta.id == build.id &&
+                        meta.channel == build.channel &&
+                        meta.versionCode == build.versionCode &&
+                        (build.packageName.isEmpty() || meta.packageName == build.packageName)
+                }?.key
+                if (byIdentity != null) return builds[byIdentity].orEmpty()
+            }
+        }
+        return builds[buildKey(build)] ?: builds[build.versionCode.toString()].orEmpty()
+    }
 
     fun toJson(): String = json.encodeToString(serializer(), this)
 
@@ -270,13 +291,17 @@ data class MarginReport(
             val sorted = margins.entries.sortedWith(
                 compareBy<Map.Entry<Build, List<SymbolMargin>>>({ it.key.channel }, { it.key.versionCode }, { it.key.packageName }, { it.key.id }, { it.key.codeIdentity }),
             )
-            val usedKeys = HashMap<String, Int>()
+            val usedKeys = HashSet<String>()
             val buildMap = LinkedHashMap<String, Map<String, List<String>>>()
             val metaMap = LinkedHashMap<String, BuildSummary>()
             for ((b, list) in sorted) {
                 val baseKey = buildKey(b)
-                val count = usedKeys.merge(baseKey, 1, Int::plus) ?: 1
-                val uniqueKey = if (count == 1) baseKey else "$baseKey#$count"
+                var uniqueKey = baseKey
+                var suffix = 2
+                while (!usedKeys.add(uniqueKey)) {
+                    uniqueKey = "$baseKey#$suffix"
+                    suffix++
+                }
                 buildMap[uniqueKey] = list.filter { it.singlePoint }.sortedBy { it.id }.associate { m -> m.id to m.critical.map { it.toString() } }
                 metaMap[uniqueKey] = BuildSummary(
                     id = b.id,

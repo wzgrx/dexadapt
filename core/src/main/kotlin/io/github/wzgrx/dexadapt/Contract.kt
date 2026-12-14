@@ -67,10 +67,14 @@ sealed interface ValueRule {
         override fun describe() = "是 $of"
     }
 
-    /** `toString()` 整个匹配正则 [regex]。null 不算满足。 */
+    /** `toString()` 整个匹配正则 [regex]。null 不算满足。构造期立即校验正则语法。 */
     @Serializable
     @SerialName("matches")
     data class Matches(val regex: String) : ValueRule {
+        init {
+            val _ = Regex(regex)
+        }
+
         override fun describe() = "匹配 /$regex/"
     }
 

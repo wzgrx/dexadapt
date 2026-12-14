@@ -30,85 +30,89 @@ object NativeDiff {
         val flutterSnapshotHash: String? = null,
     )
 
-    /** [old]、[new] 是两个版本的安装包文件（base 和拆分包）；结果的 changed 每行一个库。 */
+    /** [old]、[new] 是两个版本的安装包文件（base 和拆分包）；遍历所有共同 ABI 下的同名库，结果的 changed 每行标明 `abi/库名`。 */
     fun of(old: List<File>, new: List<File>, limit: Int = 12): Delta {
         val a = libs(old)
         val b = libs(new)
-        val abi = PREFERRED.firstOrNull { it in a.keys && it in b.keys } ?: (a.keys intersect b.keys).firstOrNull() ?: return Delta()
-        val la = a.getValue(abi)
-        val lb = b.getValue(abi)
+        val commonAbis = PREFERRED.filter { it in a.keys && it in b.keys } +
+            ((a.keys intersect b.keys) - PREFERRED.toSet()).sorted()
+        if (commonAbis.isEmpty()) return Delta()
         val changed = ArrayList<String>()
-        for (name in (la.keys intersect lb.keys).sorted()) {
-            val parsedA = parseLib(la.getValue(name), name, abi) ?: continue
-            val parsedB = parseLib(lb.getValue(name), name, abi) ?: continue
-            val x = parsedA.elf
-            val y = parsedB.elf
+        for (abi in commonAbis) {
+            val la = a.getValue(abi)
+            val lb = b.getValue(abi)
+            for (name in (la.keys intersect lb.keys).sorted()) {
+                val parsedA = parseLib(la.getValue(name), name, abi) ?: continue
+                val parsedB = parseLib(lb.getValue(name), name, abi) ?: continue
+                val x = parsedA.elf
+                val y = parsedB.elf
 
-            val xExportsByName = x.exportedSymbols.associateBy { it.name }
-            val yExportsByName = y.exportedSymbols.associateBy { it.name }
-            val ex = xExportsByName.keys
-            val ey = yExportsByName.keys
+                val xExportsByName = x.exportedSymbols.associateBy { it.name }
+                val yExportsByName = y.exportedSymbols.associateBy { it.name }
+                val ex = xExportsByName.keys
+                val ey = yExportsByName.keys
 
-            // JNI 函数（Java_…）排前面：原生 Hook 和 Java 层的 native 方法都靠它们
-            val jniFirst = compareBy<String>({ !it.startsWith("Java_") }, { it })
-            val added = (ey - ex).sortedWith(jniFirst)
-            val removed = (ex - ey).sortedWith(jniFirst)
-            val neededAdded = y.needed - x.needed.toSet()
-            val neededRemoved = x.needed - y.needed.toSet()
+                // JNI 函数（Java_…）排前面：原生 Hook 和 Java 层的 native 方法都靠它们
+                val jniFirst = compareBy<String>({ !it.startsWith("Java_") }, { it })
+                val added = (ey - ex).sortedWith(jniFirst)
+                val removed = (ex - ey).sortedWith(jniFirst)
+                val neededAdded = y.needed - x.needed.toSet()
+                val neededRemoved = x.needed - y.needed.toSet()
 
-            // Build-ID 变化检测
-            val buildIdNote = if (x.buildId != null && y.buildId != null && x.buildId != y.buildId) {
-                "Build-ID 变化（${x.buildId?.take(12)} → ${y.buildId?.take(12)}）"
-            } else {
-                null
-            }
-
-            // 同名导出符号 st_size 显著漂移检测
-            val sizeDrifts = ArrayList<Triple<String, Long, Long>>()
-            for (symName in ex intersect ey) {
-                val oldSize = xExportsByName.getValue(symName).size
-                val newSize = yExportsByName.getValue(symName).size
-                if (isSignificantSizeDrift(oldSize, newSize)) {
-                    sizeDrifts += Triple(symName, oldSize, newSize)
+                // Build-ID 变化检测
+                val buildIdNote = if (x.buildId != null && y.buildId != null && x.buildId != y.buildId) {
+                    "Build-ID 变化（${x.buildId?.take(12)} → ${y.buildId?.take(12)}）"
+                } else {
+                    null
                 }
-            }
-            sizeDrifts.sortWith(
-                compareBy<Triple<String, Long, Long>>({ !it.first.startsWith("Java_") })
-                    .thenByDescending { abs(it.third - it.second) }
-                    .thenBy { it.first },
-            )
 
-            // Flutter AOT 快照哈希漂移（已复用同通道单次解析结果）
-            val hashA = parsedA.flutterSnapshotHash
-            val hashB = parsedB.flutterSnapshotHash
-            val flutterNote = if (hashA != null && hashB != null && hashA != hashB) {
-                "Flutter AOT snapshot_hash 变化（${hashA.take(12)} → ${hashB.take(12)}）"
-            } else {
-                null
-            }
-
-            if (added.isEmpty() && removed.isEmpty() && neededAdded.isEmpty() && neededRemoved.isEmpty() &&
-                buildIdNote == null && sizeDrifts.isEmpty() && flutterNote == null
-            ) {
-                continue
-            }
-
-            changed += buildString {
-                append(name).append("：")
-                val parts = ArrayList<String>()
-                if (removed.isNotEmpty()) parts += "去掉导出 ${removed.size}（${sample(removed, limit)}）"
-                if (added.isNotEmpty()) parts += "新增导出 ${added.size}（${sample(added, limit)}）"
-                val jniGone = removed.count { it.startsWith("Java_") }
-                if (jniGone > 0) parts += "其中 JNI 函数去掉 $jniGone 个"
-                if (sizeDrifts.isNotEmpty()) {
-                    val driftText = sizeDrifts.map { (n, o, nw) -> "$n($o→$nw)" }
-                    parts += "导出尺寸漂移 ${sizeDrifts.size}（${sample(driftText, limit)}）"
+                // 同名导出符号 st_size 显著漂移检测
+                val sizeDrifts = ArrayList<Triple<String, Long, Long>>()
+                for (symName in ex intersect ey) {
+                    val oldSize = xExportsByName.getValue(symName).size
+                    val newSize = yExportsByName.getValue(symName).size
+                    if (isSignificantSizeDrift(oldSize, newSize)) {
+                        sizeDrifts += Triple(symName, oldSize, newSize)
+                    }
                 }
-                if (neededAdded.isNotEmpty()) parts += "新依赖 ${neededAdded.joinToString()}"
-                if (neededRemoved.isNotEmpty()) parts += "不再依赖 ${neededRemoved.joinToString()}"
-                if (buildIdNote != null) parts += buildIdNote
-                if (flutterNote != null) parts += flutterNote
-                append(parts.joinToString("；"))
+                sizeDrifts.sortWith(
+                    compareBy<Triple<String, Long, Long>>({ !it.first.startsWith("Java_") })
+                        .thenByDescending { abs(it.third - it.second) }
+                        .thenBy { it.first },
+                )
+
+                // Flutter AOT 快照哈希漂移（已复用同通道单次解析结果）
+                val hashA = parsedA.flutterSnapshotHash
+                val hashB = parsedB.flutterSnapshotHash
+                val flutterNote = if (hashA != null && hashB != null && hashA != hashB) {
+                    "Flutter AOT snapshot_hash 变化（${hashA.take(12)} → ${hashB.take(12)}）"
+                } else {
+                    null
+                }
+
+                if (added.isEmpty() && removed.isEmpty() && neededAdded.isEmpty() && neededRemoved.isEmpty() &&
+                    buildIdNote == null && sizeDrifts.isEmpty() && flutterNote == null
+                ) {
+                    continue
+                }
+
+                changed += buildString {
+                    append(abi).append('/').append(name).append("：")
+                    val parts = ArrayList<String>()
+                    if (removed.isNotEmpty()) parts += "去掉导出 ${removed.size}（${sample(removed, limit)}）"
+                    if (added.isNotEmpty()) parts += "新增导出 ${added.size}（${sample(added, limit)}）"
+                    val jniGone = removed.count { it.startsWith("Java_") }
+                    if (jniGone > 0) parts += "其中 JNI 函数去掉 $jniGone 个"
+                    if (sizeDrifts.isNotEmpty()) {
+                        val driftText = sizeDrifts.map { (n, o, nw) -> "$n($o→$nw)" }
+                        parts += "导出尺寸漂移 ${sizeDrifts.size}（${sample(driftText, limit)}）"
+                    }
+                    if (neededAdded.isNotEmpty()) parts += "新依赖 ${neededAdded.joinToString()}"
+                    if (neededRemoved.isNotEmpty()) parts += "不再依赖 ${neededRemoved.joinToString()}"
+                    if (buildIdNote != null) parts += buildIdNote
+                    if (flutterNote != null) parts += flutterNote
+                    append(parts.joinToString("；"))
+                }
             }
         }
         return Delta(changed = changed)
@@ -141,12 +145,14 @@ object NativeDiff {
         null
     }
 
-    /** 判断同名导出符号的 `st_size` 是否发生显著漂移（绝对变化 >= 64B，或变化 >= 8B 且比例 >= 25%）。 */
+    /** 判断同名导出符号的 `st_size` 是否发生显著漂移（绝对变化 >= 64B 对称生效；双侧正尺寸时变化 >= 8B 且比例 >= 25%）。 */
     internal fun isSignificantSizeDrift(oldSize: Long, newSize: Long): Boolean {
-        if (oldSize <= 0L || newSize == oldSize) return false
+        if (oldSize < 0L || newSize < 0L || newSize == oldSize) return false
         val delta = abs(newSize - oldSize)
-        return delta >= MIN_SIZE_DRIFT_BYTES ||
-            (delta >= MIN_SIZE_DRIFT_RATIO_BYTES && delta.toDouble() / oldSize.toDouble() >= MIN_SIZE_DRIFT_RATIO)
+        if (delta >= MIN_SIZE_DRIFT_BYTES) return true
+        return oldSize > 0L && newSize > 0L &&
+            delta >= MIN_SIZE_DRIFT_RATIO_BYTES &&
+            delta.toDouble() / oldSize.toDouble() >= MIN_SIZE_DRIFT_RATIO
     }
 
     private fun sample(list: List<String>, n: Int) = list.take(n).joinToString(", ") + if (list.size > n) " …" else ""

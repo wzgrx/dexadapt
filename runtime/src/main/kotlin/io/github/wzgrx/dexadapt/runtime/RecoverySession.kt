@@ -13,11 +13,12 @@ class RecoverySession(private val clock: () -> Long = System::nanoTime) {
 
     @Synchronized fun publish(identity: HostCodeIdentity, catalog: String, partial: Boolean,
                               trace: RecoveryTrace = RecoveryTrace(clock)): RecoveryReceipt.Delivery {
+        val delivery = receipt.publish(identity, catalog, partial)
         val key = identity to catalog
         if (scope != key) failures = 0
         scope = key
         this.trace = trace
-        return receipt.publish(identity, catalog, partial)
+        return delivery
     }
 
     @Synchronized fun delivery(): RecoveryReceipt.Delivery? = receipt.status()?.delivery
@@ -54,7 +55,7 @@ class RecoverySession(private val clock: () -> Long = System::nanoTime) {
     }
 }
 
-/** 宿主内存待发箱。保留原始效果时间；即使功能只触发一次，连接恢复后也能补发。 */
+/** 宿主内存待发箱。保留原始效果时间；即使功能只触发一次，连接恢复后也能补发。使用差值比较免疫负值单调时钟与回绕。 */
 class RecoveryOutbox(private val clock: () -> Long = System::nanoTime) {
     enum class Reply { ACCEPTED, TEMPORARY, RENEW, REJECTED }
     data class Message(val token: String, val state: RecoveryReceipt.State, val observed: Long)
@@ -66,7 +67,7 @@ class RecoveryOutbox(private val clock: () -> Long = System::nanoTime) {
         var done: Boolean = false,
         var failures: Int = 0,
         var inFlight: Message? = null,
-        var epoch: Long = 0,
+        var nextAttemptAt: Long? = null,
         var readyDuringFlight: Boolean = false,
         val deadline: Long,
     )
@@ -80,9 +81,12 @@ class RecoveryOutbox(private val clock: () -> Long = System::nanoTime) {
     @Synchronized fun needsEffect(token: String): Boolean =
         target?.let { it.token != token || !it.done && it.effectAt == null } ?: true
 
+    /** 仅在尚未建立任何目标时自动绑定；已有目标时忽略来自旧交付或无关令牌的迟到效果事件，绝不覆写当前交付。 */
     @Synchronized fun effect(token: String, observed: Long = clock()) {
-        if (target?.token != token) bind(token)
-        target?.let { if (!it.done && it.effectAt == null) it.effectAt = observed }
+        require(token.isNotBlank())
+        if (target == null) bind(token, observed)
+        val current = target?.takeIf { it.token == token } ?: return
+        if (!current.done && current.effectAt == null) current.effectAt = observed
     }
 
     /** 仅当使用方确认新令牌对应原来已经绑定的同一张表时调用。 */
@@ -99,19 +103,27 @@ class RecoveryOutbox(private val clock: () -> Long = System::nanoTime) {
     @Synchronized fun transfer(previous: String, next: String): Boolean {
         require(next.isNotBlank())
         val old = target?.takeIf { it.token == previous && previous != next } ?: return false
-        if (clock() >= old.deadline) return false
+        if (clock() - old.deadline >= 0L) return false
         target = Target(next, old.boundAt, old.effectAt, deadline = old.deadline)
         return true
     }
 
     /** 已确认通道恢复时取消旧退避；不复制在途消息，不重置原始时间及截止时间。 */
-    @Synchronized fun ready() { target?.let { if (!it.done) { it.epoch = 0; if (it.inFlight != null) it.readyDuringFlight = true } } }
+    @Synchronized fun ready() {
+        target?.let {
+            if (!it.done) {
+                it.nextAttemptAt = null
+                if (it.inFlight != null) it.readyDuringFlight = true
+            }
+        }
+    }
 
     @Synchronized fun next(): Message? {
         val t = target ?: return null
         val now = clock()
-        if (now >= t.deadline) t.done = true
-        if (t.done || t.inFlight != null || now < t.epoch) return null
+        if (now - t.deadline >= 0L) t.done = true
+        val blockedByBackoff = t.nextAttemptAt?.let { now - it < 0L } == true
+        if (t.done || t.inFlight != null || blockedByBackoff) return null
         val event = if (!t.bound) Message(t.token, RecoveryReceipt.State.HOST_BOUND, t.boundAt)
             else Message(t.token, RecoveryReceipt.State.FIRST_EFFECT, t.effectAt ?: return null)
         t.readyDuringFlight = false
@@ -125,13 +137,13 @@ class RecoveryOutbox(private val clock: () -> Long = System::nanoTime) {
         when (reply) {
             Reply.ACCEPTED -> {
                 t.failures = 0
-                t.epoch = 0
+                t.nextAttemptAt = null
                 if (message.state == RecoveryReceipt.State.HOST_BOUND) t.bound = true else t.done = true
             }
             Reply.TEMPORARY, Reply.RENEW -> {
                 val delay = if (t.readyDuringFlight) 0L else 250L shl t.failures.coerceAtMost(5)
                 t.failures = (t.failures + 1).coerceAtMost(5)
-                t.epoch = clock() + TimeUnit.MILLISECONDS.toNanos(delay)
+                t.nextAttemptAt = if (delay == 0L) null else clock() + TimeUnit.MILLISECONDS.toNanos(delay)
                 return delay
             }
             Reply.REJECTED -> t.done = true
@@ -140,10 +152,10 @@ class RecoveryOutbox(private val clock: () -> Long = System::nanoTime) {
     }
 }
 
-/** 续发只认同一内容，安装路径、生成时间和旧令牌不参与。目录由模块另行核对。 */
+/** 续发只认同一规范化内容（统一 UTF-8、剥离易变诊断与交付元数据、对齐 isStagedPartial）。目录由模块另行核对。 */
 fun recoveryTableFingerprint(table: io.github.wzgrx.dexadapt.SymbolTable): String {
-    val stable = table.copy(entries = table.entries.toSortedMap(), missing = table.missing.toSortedMap(),
-        absent = table.absent.sorted(), guesses = table.guesses.toSortedMap(),
-        catalog = "", generatedAt = 0, module = "", apk = "", seconds = 0, reason = "", recoveryToken = "")
-    return io.github.wzgrx.dexadapt.Hex.of(java.security.MessageDigest.getInstance("SHA-256").digest(stable.toJson().toByteArray()))
+    val stable = AdaptPolicy.canonicalDelivery(table).copy(catalog = "")
+    return io.github.wzgrx.dexadapt.Hex.of(
+        java.security.MessageDigest.getInstance("SHA-256").digest(stable.toJson().toByteArray(Charsets.UTF_8)),
+    )
 }

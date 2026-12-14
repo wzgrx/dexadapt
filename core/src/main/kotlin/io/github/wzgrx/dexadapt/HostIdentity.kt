@@ -9,7 +9,7 @@ object HostIdentity {
         require(packageName.isNotBlank()) { "宿主包名为空" }
         val text = buildString {
             append("installed-set-v2\n").append(packageName).append('\n').append(lastUpdateTime).append('\n')
-            (listOf(base) + splits).forEach { f ->
+            (listOf(base) + splits.sortedBy { it.absolutePath }).forEach { f ->
                 val path = f.absolutePath
                 append(path.length).append(':').append(path).append(':').append(f.length()).append(':').append(f.lastModified()).append('\n')
             }

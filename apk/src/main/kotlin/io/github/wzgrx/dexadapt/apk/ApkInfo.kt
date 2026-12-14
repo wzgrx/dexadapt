@@ -3,7 +3,9 @@ package io.github.wzgrx.dexadapt.apk
 import com.android.apksig.ApkVerifier
 import io.github.wzgrx.dexadapt.Hex
 import kotlinx.serialization.Serializable
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.zip.ZipFile
@@ -108,6 +110,7 @@ data class Manifest(
                             buildString {
                                 d.attrs["scheme"]?.let { append(it).append("://") }
                                 d.attrs["host"]?.let(::append)
+                                d.attrs["port"]?.takeIf { it.isNotEmpty() }?.let { append(':').append(it) }
                                 (d.attrs["path"] ?: d.attrs["pathPrefix"] ?: d.attrs["pathPattern"])?.let(::append)
                                 d.attrs["mimeType"]?.let { if (isNotEmpty()) append(' '); append(it) }
                             }
@@ -129,6 +132,21 @@ data class Manifest(
 
 object ApkInspector {
     private val CLASSES_DEX = Regex("classes\\d*\\.dex")
+    private const val MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+
+    private fun readBounded(input: InputStream, maxBytes: Int, label: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            require(total <= maxBytes) { "$label 超过体积上限（>$maxBytes 字节）" }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
 
     /** 检查指定 APK/ZIP 是否包含根目录 `classes*.dex` 文件（委托 [ApkLiteInspector.hasDex]）。 */
     fun hasDex(file: File): Boolean = ApkLiteInspector.hasDex(file)
@@ -146,7 +164,11 @@ object ApkInspector {
     /** 检查一组安装包文件（[ApkSet.files]，base 在前）。 */
     fun inspect(set: ApkSet): ApkInfo {
         val base = set.files.first()
-        val manifestXml = ZipFile(base).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml") ?: error("$base has no AndroidManifest.xml")).readBytes() }
+        val manifestXml = ZipFile(base).use { z ->
+            val entry = z.getEntry("AndroidManifest.xml") ?: error("$base has no AndroidManifest.xml")
+            require(entry.size <= MAX_MANIFEST_BYTES.toLong()) { "$base AndroidManifest.xml 超过体积上限（>$MAX_MANIFEST_BYTES 字节）" }
+            z.getInputStream(entry).use { readBounded(it, MAX_MANIFEST_BYTES, "$base!AndroidManifest.xml") }
+        }
         val root = BinaryXml.parse(manifestXml)
         val summary = ApkLiteInspector.parseManifestSummary(root)
         val dex = ArrayList<ApkInfo.FileEntry>()

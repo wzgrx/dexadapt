@@ -71,7 +71,8 @@ class SymbolLinker(
     )
 
     private class State(
-        val table: SymbolTable?,
+        @Volatile var table: SymbolTable?,
+        val loaders: List<LoaderEntry>,
         val cache: ConcurrentHashMap<String, Result<Any>> = ConcurrentHashMap(),
         val ids: ConcurrentHashMap<Any, String> = ConcurrentHashMap(),
     ) {
@@ -80,7 +81,6 @@ class SymbolLinker(
 
     private val loaderSeq = AtomicLong(1L)
     private val primaryEntry = LoaderEntry(0L, loader, "primary", 0)
-    @Volatile
     private var loaderChain: List<LoaderEntry> = listOf(primaryEntry)
     private val extraLoaders = ArrayList<LoaderEntry>()
 
@@ -88,7 +88,7 @@ class SymbolLinker(
     private val overlays = LinkedHashMap<String, SymbolTable>()
 
     @Volatile
-    private var state = State(table)
+    private var state = State(table, loaderChain)
     private val pinned = ThreadLocal<State?>()
     private val reads = ThreadLocal<MutableSet<String>?>()
     private val missRecorder = ThreadLocal<MissRecorder?>()
@@ -146,7 +146,7 @@ class SymbolLinker(
     /** 获取当前线程激活的 [MissRecorder]（未开启时返回 null）。 */
     fun currentMissRecorder(): MissRecorder? = missRecorder.get()
 
-    val table: SymbolTable? get() = state.table
+    val table: SymbolTable? get() = (pinned.get() ?: state).table
     val supported: Boolean get() = table != null
 
     /**
@@ -159,8 +159,8 @@ class SymbolLinker(
         synchronized(this) {
             val _ = extraLoaders.add(entry)
             rebuildLoaderChainLocked()
-            // 挂载新 ClassLoader 后刷新缓存，确保原先 ClassNotFound 的符号能立刻命中新 loader
-            state = State(state.table)
+            // 挂载新 ClassLoader 后连同不可变加载器链一起发布新快照，确保同一次反射解析不混用不同加载器世代
+            state = State(state.table, loaderChain)
         }
         val closed = AtomicBoolean(false)
         return AutoCloseable {
@@ -168,7 +168,7 @@ class SymbolLinker(
                 synchronized(this) {
                     val _ = extraLoaders.removeIf { it.id == entry.id }
                     rebuildLoaderChainLocked()
-                    state = State(state.table)
+                    state = State(state.table, loaderChain)
                 }
             }
         }
@@ -183,7 +183,7 @@ class SymbolLinker(
         combined.add(primaryEntry)
         combined.addAll(extraLoaders)
         combined.sortWith(compareByDescending<LoaderEntry> { it.priority }.thenBy { it.id })
-        loaderChain = combined
+        loaderChain = combined.toList()
     }
 
     /** 换成新表（热适配）：连同按旧表查过的结果一起换掉。 */
@@ -198,9 +198,9 @@ class SymbolLinker(
         baseTable = newTable
         if (!preserveOverlays) {
             overlays.clear()
-            state = State(newTable)
+            state = State(newTable, loaderChain)
         } else {
-            state = State(composeEffectiveTableLocked())
+            state = State(composeEffectiveTableLocked(), loaderChain)
         }
     }
 
@@ -213,7 +213,7 @@ class SymbolLinker(
         require(tag.isNotBlank()) { "overlay tag 不能为空" }
         overlays[tag] = overlay
         val merged = requireNotNull(composeEffectiveTableLocked()) { "合并 Overlay 后符号表为空" }
-        state = State(merged)
+        state = State(merged, loaderChain)
         return merged
     }
 
@@ -222,7 +222,7 @@ class SymbolLinker(
     fun removeOverlay(tag: String): SymbolTable? {
         if (overlays.remove(tag) == null) return state.table
         val effective = composeEffectiveTableLocked()
-        state = State(effective)
+        state = State(effective, loaderChain)
         return effective
     }
 
@@ -262,14 +262,14 @@ class SymbolLinker(
                 synchronized(this) {
                     if (targetTable === candidate) {
                         overlays[tag] = overlay
-                        state = State(candidate)
+                        state = State(candidate, loaderChain)
                     } else {
                         if (previousOverlay == null) {
                             val _ = overlays.remove(tag)
                         } else {
                             overlays[tag] = previousOverlay
                         }
-                        state = State(targetTable)
+                        state = State(targetTable, loaderChain)
                     }
                 }
             },
@@ -284,10 +284,12 @@ class SymbolLinker(
         val entries = LinkedHashMap<String, Resolved>(anchor.entries)
         val missing = LinkedHashMap<String, String>(anchor.missing)
         val absent = LinkedHashSet<String>(anchor.absent)
+        val notApplicable = LinkedHashSet<String>(anchor.notApplicable)
         val guesses = LinkedHashMap<String, SymbolTable.Guessed>(anchor.guesses)
         val multiEntries = LinkedHashMap<String, List<Resolved>>(anchor.multiEntries)
         val dexProofs = LinkedHashMap<String, io.github.wzgrx.dexadapt.DexProof>(anchor.dexProofs)
         val scores = LinkedHashMap<String, Double>(anchor.confidenceScores)
+        val deoptCallers = LinkedHashMap<String, List<String>>(anchor.deoptimizeCallers)
 
         val iter = if (base == null) overlays.values.drop(1) else overlays.values
         for (layer in iter) {
@@ -295,6 +297,7 @@ class SymbolLinker(
                 entries[id] = resolved
                 val _ = missing.remove(id)
                 val _ = absent.remove(id)
+                val _ = notApplicable.remove(id)
             }
             for ((id, reason) in layer.missing) {
                 if (id !in entries) missing[id] = reason
@@ -304,23 +307,36 @@ class SymbolLinker(
                     absent += id
                 }
             }
+            for (id in layer.notApplicable) {
+                if (id !in entries && id !in multiEntries) {
+                    notApplicable += id
+                }
+            }
             guesses.putAll(layer.guesses)
-            multiEntries.putAll(layer.multiEntries)
+            for ((id, list) in layer.multiEntries) {
+                multiEntries[id] = list
+                val _ = missing.remove(id)
+                val _ = absent.remove(id)
+                val _ = notApplicable.remove(id)
+            }
             dexProofs.putAll(layer.dexProofs)
             scores.putAll(layer.confidenceScores)
+            deoptCallers.putAll(layer.deoptimizeCallers)
         }
         return anchor.copy(
             entries = entries,
             missing = missing,
             absent = absent.toList(),
+            notApplicable = notApplicable.toSet(),
             guesses = guesses,
             multiEntries = multiEntries,
             dexProofs = dexProofs,
             confidenceScores = scores,
+            deoptimizeCallers = deoptCallers,
         )
     }
 
-    /** 只允许同一内容的交付元数据更新；身份、目录和目标变化必须走正常替换。 */
+    /** 只允许同一内容的交付元数据更新；身份、目录和目标变化必须走正常替换；Overlay 生效期间同步更新锚点避免重组回退。 */
     @Synchronized
     fun updateDelivery(expected: SymbolTable, delivered: SymbolTable): Boolean {
         val old = state
@@ -331,23 +347,44 @@ class SymbolLinker(
             expected.missing != delivered.missing || expected.absent != delivered.absent || expected.guesses != delivered.guesses ||
             expected.catalog.isNotEmpty() && expected.catalog != delivered.catalog
         ) return false
-        if (baseTable === expected) baseTable = delivered
-        state = State(delivered, old.cache, old.ids)
+        syncAnchorMetadataLocked { anchor ->
+            anchor.copy(
+                catalog = delivered.catalog,
+                generator = delivered.generator,
+                generatedAt = delivered.generatedAt,
+                module = delivered.module,
+                apk = delivered.apk,
+                seconds = delivered.seconds,
+                reason = delivered.reason,
+                recoveryToken = delivered.recoveryToken,
+            )
+        }
+        old.table = delivered
         return true
     }
 
-    /** 只改当前表的交付令牌；解析对象和进行中的读取快照保持有效。 */
+    /** 只改当前表的交付令牌；解析对象和进行中的读取快照保持有效，Overlay 重组时保留最新令牌。 */
     @Synchronized
     fun updateRecoveryToken(expected: SymbolTable, token: String): Boolean {
         val old = state
         if (old.table !== expected) return false
         val updated = expected.copy(recoveryToken = token)
-        if (baseTable === expected) baseTable = updated
-        state = State(updated, old.cache, old.ids)
+        syncAnchorMetadataLocked { anchor -> anchor.copy(recoveryToken = token) }
+        old.table = updated
         return true
     }
 
-    fun clazz(symbol: ClassSymbol): Class<*> = lookup(symbol) { r: Resolved.Class -> load(r.name) } as Class<*>
+    private fun syncAnchorMetadataLocked(transform: (SymbolTable) -> SymbolTable) {
+        val base = baseTable
+        if (base != null) {
+            baseTable = transform(base)
+        } else if (overlays.isNotEmpty()) {
+            val firstKey = overlays.keys.first()
+            overlays[firstKey]?.let { overlays[firstKey] = transform(it) }
+        }
+    }
+
+    fun clazz(symbol: ClassSymbol): Class<*> = lookup(symbol) { r: Resolved.Class, chain -> load(r.name, chain) } as Class<*>
 
     /** 支持指向类符号的 [AliasSymbol]。 */
     fun clazz(symbol: AliasSymbol): Class<*> {
@@ -357,10 +394,10 @@ class SymbolLinker(
             missRecorder.get()?.record(symbol.id)
             throw SymbolUnavailable(symbol.id, "alias target ${target.id} is not a class")
         }
-        return lookupAlias(symbol, target) { r: Resolved.Class -> load(r.name) } as Class<*>
+        return lookupAlias(symbol, target) { r: Resolved.Class, chain -> load(r.name, chain) } as Class<*>
     }
 
-    fun method(symbol: MethodSymbol): Executable = lookup(symbol) { r: Resolved.Method -> buildExecutable(r) } as Executable
+    fun method(symbol: MethodSymbol): Executable = lookup(symbol) { r: Resolved.Method, chain -> buildExecutable(r, chain) } as Executable
 
     /** 支持指向方法符号的 [AliasSymbol]。 */
     fun method(symbol: AliasSymbol): Executable {
@@ -370,10 +407,10 @@ class SymbolLinker(
             missRecorder.get()?.record(symbol.id)
             throw SymbolUnavailable(symbol.id, "alias target ${target.id} is not a method")
         }
-        return lookupAlias(symbol, target) { r: Resolved.Method -> buildExecutable(r) } as Executable
+        return lookupAlias(symbol, target) { r: Resolved.Method, chain -> buildExecutable(r, chain) } as Executable
     }
 
-    fun field(symbol: FieldSymbol): Field = lookup(symbol) { r: Resolved.Field -> buildField(r) } as Field
+    fun field(symbol: FieldSymbol): Field = lookup(symbol) { r: Resolved.Field, chain -> buildField(r, chain) } as Field
 
     /** 支持指向字段符号的 [AliasSymbol]。 */
     fun field(symbol: AliasSymbol): Field {
@@ -383,24 +420,24 @@ class SymbolLinker(
             missRecorder.get()?.record(symbol.id)
             throw SymbolUnavailable(symbol.id, "alias target ${target.id} is not a field")
         }
-        return lookupAlias(symbol, target) { r: Resolved.Field -> buildField(r) } as Field
+        return lookupAlias(symbol, target) { r: Resolved.Field, chain -> buildField(r, chain) } as Field
     }
 
-    private fun buildExecutable(r: Resolved.Method): Executable {
-        val owner = load(r.owner)
-        val params = r.params.map(::load).toTypedArray()
+    private fun buildExecutable(r: Resolved.Method, chain: List<LoaderEntry>): Executable {
+        val owner = load(r.owner, chain)
+        val params = r.params.map { load(it, chain) }.toTypedArray()
         return if (r.isConstructor) {
             owner.getDeclaredConstructor(*params)
         } else {
             owner.getDeclaredMethod(r.name, *params).also { m ->
-                check(m.returnType == load(r.returns)) { "return type changed: ${m.returnType.name}" }
+                check(m.returnType == load(r.returns, chain)) { "return type changed: ${m.returnType.name}" }
             }
         }.apply { isAccessible = true }
     }
 
-    private fun buildField(r: Resolved.Field): Field =
-        load(r.owner).getDeclaredField(r.name).apply { isAccessible = true }.also { f ->
-            check(f.type == load(r.type)) { "field type changed: ${f.type.name}" }
+    private fun buildField(r: Resolved.Field, chain: List<LoaderEntry>): Field =
+        load(r.owner, chain).getDeclaredField(r.name).apply { isAccessible = true }.also { f ->
+            check(f.type == load(r.type, chain)) { "field type changed: ${f.type.name}" }
         }
 
     /**
@@ -445,8 +482,16 @@ class SymbolLinker(
         }
     }
 
-    /** [symbol] 是这个版本本来就没有的（[SymbolTable.absent]），不是没适配上。 */
-    fun absent(symbol: Symbol): Boolean = symbol.id in (pinned.get() ?: state).absent
+    /** [symbol] 是这个版本本来就没有的（[SymbolTable.absent]），不是没适配上；别名自动穿透核对目标符号。 */
+    fun absent(symbol: Symbol): Boolean {
+        val s = pinned.get() ?: state
+        if (symbol.id in s.absent) return true
+        if (symbol is AliasSymbol) {
+            val targetId = symbol.canonicalTarget()?.id ?: return false
+            if (symbol.id !in s.table?.entries.orEmpty() && targetId in s.absent) return true
+        }
+        return false
+    }
 
     fun clazzOrNull(symbol: ClassSymbol): Class<*>? = safeOrNull { clazz(symbol) }
     fun clazzOrNull(symbol: AliasSymbol): Class<*>? = safeOrNull { clazz(symbol) }
@@ -479,7 +524,8 @@ class SymbolLinker(
             }
             return cur
         }
-        return safeOrNull { load(spec) }
+        val s = pinned.get() ?: state
+        return safeOrNull { load(spec, s.loaders) }
     }
 
     /** 按符号 ID 直接从当前快照表中解析类对象（支持 `Resolved.Class`）；找不到返回 null。 */
@@ -490,7 +536,7 @@ class SymbolLinker(
         val entry = t.entries[symbolId] as? Resolved.Class
             ?: (t.guesses[symbolId]?.takeIf { useGuess(symbolId) }?.at as? Resolved.Class)
             ?: return null
-        return safeOrNull { load(entry.name) }
+        return safeOrNull { load(entry.name, s.loaders) }
     }
 
     /** [member]（[clazz]、[method]、[field] 查出来的对象）是哪个符号；不是按表查出来的返回 null。 */
@@ -533,9 +579,9 @@ class SymbolLinker(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun <R : Resolved> lookup(symbol: Symbol, build: (R) -> Any): Any {
+    private fun <R : Resolved> lookup(symbol: Symbol, build: (R, List<LoaderEntry>) -> Any): Any {
         reads.get()?.add(symbol.id)
-        val s = pinned.get() ?: state // 整个查找只用这一份表和缓存
+        val s = pinned.get() ?: state // 整个查找只用这一份表、加载器链与缓存
         val result = s.cache.getOrPut(symbol.id) {
             resolveAndCache(symbol.id, fallbackId = null, s = s, build = build)
         }
@@ -546,8 +592,11 @@ class SymbolLinker(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun <R : Resolved> lookupAlias(alias: AliasSymbol, target: Symbol, build: (R) -> Any): Any {
-        reads.get()?.add(alias.id)
+    private fun <R : Resolved> lookupAlias(alias: AliasSymbol, target: Symbol, build: (R, List<LoaderEntry>) -> Any): Any {
+        reads.get()?.let {
+            it.add(alias.id)
+            it.add(target.id)
+        }
         val s = pinned.get() ?: state
         val result = s.cache.getOrPut(alias.id) {
             resolveAndCache(alias.id, fallbackId = target.id, s = s, build = build)
@@ -563,7 +612,7 @@ class SymbolLinker(
         symbolId: String,
         fallbackId: String?,
         s: State,
-        build: (R) -> Any,
+        build: (R, List<LoaderEntry>) -> Any,
     ): Result<Any> = try {
         val t = s.table ?: throw SymbolUnavailable(symbolId, unsupported)
         if (symbolId in s.absent || (fallbackId != null && symbolId !in t.entries && fallbackId in s.absent)) {
@@ -583,7 +632,7 @@ class SymbolLinker(
                 symbolId,
                 (t.missing[symbolId] ?: fallbackId?.let { t.missing[it] })?.let { "未找到（$it）" } ?: "符号表中没有",
             )
-        val built = build(entry as R)
+        val built = build(entry as R, s.loaders)
         s.ids[built] = symbolId
         Result.success(built)
     } catch (e: CancellationException) {
@@ -599,7 +648,7 @@ class SymbolLinker(
     }
 
     /**
-     * 按方法签名（`owner#name(p1,p2)ret`）沿多 `ClassLoader` 优先级链解析对应的 `Method` 或 `Constructor`；
+     * 按方法签名（`owner#name(p1,p2)ret`）沿当前快照多 `ClassLoader` 优先级链解析对应的 `Method` 或 `Constructor`；
      * 解析失败返回 null（供 ART 15–17 `deoptimizeCallers` 等运行时辅助能力复用）。
      */
     fun resolveExecutableOrNull(signature: String): Executable? {
@@ -613,14 +662,15 @@ class SymbolLinker(
         val paramsPart = signature.substring(open + 1, close)
         val paramNames = if (paramsPart.isEmpty()) emptyList() else paramsPart.split(',')
         val retName = signature.substring(close + 1)
+        val chain = (pinned.get() ?: state).loaders
         return try {
-            val owner = load(ownerName)
-            val paramClasses = paramNames.map(::load).toTypedArray()
+            val owner = load(ownerName, chain)
+            val paramClasses = paramNames.map { load(it, chain) }.toTypedArray()
             if (methodName == "<init>") {
                 owner.getDeclaredConstructor(*paramClasses)
             } else {
                 val m = owner.getDeclaredMethod(methodName, *paramClasses)
-                if (retName.isNotEmpty() && m.returnType != load(retName)) return null
+                if (retName.isNotEmpty() && m.returnType != load(retName, chain)) return null
                 m
             }
         } catch (e: CancellationException) {
@@ -632,10 +682,9 @@ class SymbolLinker(
         }
     }
 
-    private fun load(name: String): Class<*> {
+    private fun load(name: String, chain: List<LoaderEntry>): Class<*> {
         PRIMITIVES[name]?.let { return it }
-        if (name.endsWith("[]")) return java.lang.reflect.Array.newInstance(load(name.removeSuffix("[]")), 0).javaClass
-        val chain = loaderChain
+        if (name.endsWith("[]")) return java.lang.reflect.Array.newInstance(load(name.removeSuffix("[]"), chain), 0).javaClass
         var lastError: Throwable? = null
         for (entry in chain) {
             try {

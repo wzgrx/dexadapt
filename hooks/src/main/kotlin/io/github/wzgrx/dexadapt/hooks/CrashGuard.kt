@@ -15,6 +15,7 @@ import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.nio.file.Files
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.CancellationException
@@ -152,7 +153,7 @@ class FeatureQuarantineStore(
     }
 
     private fun loadState(): StoreState {
-        if (!file.isFile || file.length() !in 1..MAX_STORE_BYTES) return StoreState()
+        if (Files.isSymbolicLink(file.toPath()) || !file.isFile || file.length() !in 1..MAX_STORE_BYTES) return StoreState()
         return try {
             val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
             val tokens = (root["appliedResetTokens"] as? JsonArray)
@@ -203,6 +204,7 @@ class FeatureQuarantineStore(
                     },
                 )
             }
+            if (Files.isSymbolicLink(file.toPath())) return
             AtomicFiles.writeText(file, obj.toString(), fsync = true)
         } catch (e: CancellationException) {
             throw e

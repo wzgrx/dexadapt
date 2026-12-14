@@ -20,7 +20,139 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @OptIn(org.luckypray.dexkit.annotations.DexKitExperimentalApi::class)
 object RecyclableScan {
-    private val bridges = ConcurrentHashMap<String, DexKitCacheBridge.RecyclableBridge>()
+    /** 纯 JVM 可测的桥租约池：统一管理活跃租约计数、退役延迟释放与获取异常时的租约回滚。 */
+    internal class BridgeLeasePool<B : Any>(
+        private val create: (tag: String, path: String) -> B,
+        private val isRetired: (B) -> Boolean,
+        private val destroy: (B) -> Unit,
+    ) {
+        internal class ManagedBridge<B : Any>(val bridge: B) {
+            var activeCount: Int = 0
+            var retired: Boolean = false
+        }
+
+        private val bridgeLock = Any()
+        private val bridges = HashMap<String, ManagedBridge<B>>()
+
+        fun acquire(tag: String, apks: List<File>, digest: String): List<ManagedBridge<B>> {
+            val acquired = ArrayList<ManagedBridge<B>>(apks.size)
+            val staleToDestroy = ArrayList<B>()
+            var handedOff = false
+            try {
+                synchronized(bridgeLock) {
+                    for (apk in apks) {
+                        val managed = getOrCreateLocked(tag, apk, digest, staleToDestroy)
+                        managed.activeCount++
+                        acquired += managed
+                    }
+                }
+                // 在向调用方交付租约之前清理过期旧桥：若此处抛出 CancellationException 等异常，
+                // 必经 catch 路径释放本次已获取的 activeCount 租约，绝不泄漏。
+                val pendingStale = staleToDestroy.toList()
+                staleToDestroy.clear()
+                destroyQuietly(pendingStale)
+                handedOff = true
+                return acquired
+            } catch (t: Throwable) {
+                if (!handedOff) {
+                    try {
+                        release(acquired)
+                    } catch (releaseErr: Throwable) {
+                        t.addSuppressed(releaseErr)
+                    }
+                }
+                if (staleToDestroy.isNotEmpty()) {
+                    try {
+                        destroyQuietly(staleToDestroy)
+                    } catch (destroyErr: Throwable) {
+                        t.addSuppressed(destroyErr)
+                    }
+                }
+                throw t
+            }
+        }
+
+        fun release(leased: List<ManagedBridge<B>>) {
+            if (leased.isEmpty()) return
+            val toDestroy = ArrayList<B>()
+            synchronized(bridgeLock) {
+                for (managed in leased) {
+                    managed.activeCount = (managed.activeCount - 1).coerceAtLeast(0)
+                    if (managed.retired && managed.activeCount == 0) {
+                        toDestroy += managed.bridge
+                    }
+                }
+            }
+            destroyQuietly(toDestroy)
+        }
+
+        fun releaseAll() {
+            val toDestroy = ArrayList<B>()
+            synchronized(bridgeLock) {
+                for (managed in bridges.values) {
+                    managed.retired = true
+                    if (managed.activeCount == 0) {
+                        toDestroy += managed.bridge
+                    }
+                }
+                bridges.clear()
+            }
+            destroyQuietly(toDestroy)
+        }
+
+        internal fun activeCountFor(apk: File, digest: String): Int =
+            synchronized(bridgeLock) { bridges[cacheKeyFor(apk, digest)]?.activeCount ?: 0 }
+
+        private fun getOrCreateLocked(
+            tag: String,
+            apk: File,
+            digest: String,
+            staleToDestroy: MutableList<B>,
+        ): ManagedBridge<B> {
+            val key = cacheKeyFor(apk, digest)
+            val existing = bridges[key]
+            if (existing != null && !existing.retired && !isRetired(existing.bridge)) {
+                return existing
+            }
+            if (existing != null) {
+                val _ = bridges.remove(key)
+                existing.retired = true
+                if (existing.activeCount == 0) staleToDestroy += existing.bridge
+            }
+            // 同一路径换了文件（宿主升级）：旧的标记退役并在无活跃租约时销毁
+            val prefix = apk.path + ":"
+            val staleKeys = bridges.keys.filter { it.startsWith(prefix) && it != key }
+            for (k in staleKeys) {
+                val removed = bridges.remove(k) ?: continue
+                removed.retired = true
+                if (removed.activeCount == 0) staleToDestroy += removed.bridge
+            }
+            val created = ManagedBridge(create(tag, apk.path))
+            bridges[key] = created
+            return created
+        }
+
+        private fun destroyQuietly(list: List<B>) {
+            var deferredCancel: CancellationException? = null
+            for (bridge in list) {
+                try {
+                    destroy(bridge)
+                } catch (e: VirtualMachineError) {
+                    throw e
+                } catch (e: CancellationException) {
+                    if (deferredCancel == null) deferredCancel = e else deferredCancel.addSuppressed(e)
+                } catch (_: Exception) {
+                }
+            }
+            if (deferredCancel != null) throw deferredCancel
+        }
+    }
+
+    private val leasePool = BridgeLeasePool(
+        create = { tag, path -> DexKitCacheBridge.create(tag, path) },
+        isRetired = { it.isRetired() },
+        destroy = { it.destroy() },
+    )
 
     @Volatile
     private var ready: Boolean? = null
@@ -34,6 +166,8 @@ object RecyclableScan {
             field = value
             try {
                 DexKitCacheBridge.idleTimeoutMillis = value
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -79,9 +213,9 @@ object RecyclableScan {
     ): T {
         val codeApks = DexKitScan.filterCodeApks(apks)
         val completeDigest = DexKitScan.resolveDigest(codeApks, dexSha256, preverifiedDigest)
-        val recyclable = if (init(warn)) {
+        val leased = if (init(warn)) {
             try {
-                codeApks.map { bridgeFor(tag, it, completeDigest) }
+                acquireBridges(tag, codeApks, completeDigest)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VirtualMachineError) {
@@ -93,48 +227,44 @@ object RecyclableScan {
         } else {
             null
         }
-        if (recyclable == null) {
+        if (leased == null) {
             return DexKitScan(codeApks, completeDigest, config, preverifiedDigest = true, warn = warn).use { block(it.source) }
         }
-        // 嵌套 withBridge：每个带代码 APK 的桥在 block 期间都不会被回收
-        val opened = ArrayList<DexKitBridge>()
-        var hasValue = false
-        var value: T? = null
-        var failure: Throwable? = null
-        fun open(i: Int) {
-            if (i == recyclable.size) {
-                val sources = opened.mapIndexed { k, b -> DexKitSource(b, if (k == 0) completeDigest else "", warn, config) }
-                try {
-                    value = block(if (sources.size == 1) sources[0] else MultiSource(sources, explicitDexSha256 = completeDigest))
-                    hasValue = true
-                } catch (e: Throwable) {
-                    failure = e
+        try {
+            // 嵌套 withBridge：每个带代码 APK 的桥在 block 期间都不会被回收
+            val opened = ArrayList<DexKitBridge>()
+            var hasValue = false
+            var value: T? = null
+            var failure: Throwable? = null
+            fun open(i: Int) {
+                if (i == leased.size) {
+                    val sources = opened.mapIndexed { k, b -> DexKitSource(b, if (k == 0) completeDigest else "", warn, config) }
+                    try {
+                        value = block(if (sources.size == 1) sources[0] else MultiSource(sources, explicitDexSha256 = completeDigest))
+                        hasValue = true
+                    } catch (e: Throwable) {
+                        failure = e
+                    }
+                    return
                 }
-                return
+                leased[i].bridge.withBridge { b: DexKitBridge ->
+                    config.applyTo(b)
+                    opened += b
+                    open(i + 1)
+                }
             }
-            recyclable[i].withBridge { b: DexKitBridge ->
-                config.applyTo(b)
-                opened += b
-                open(i + 1)
-            }
+            open(0)
+            failure?.let { throw it }
+            check(hasValue) { "DexKitCacheBridge did not run the scan" }
+            @Suppress("UNCHECKED_CAST")
+            return value as T
+        } finally {
+            releaseLeases(leased)
         }
-        open(0)
-        failure?.let { throw it }
-        check(hasValue) { "DexKitCacheBridge did not run the scan" }
-        @Suppress("UNCHECKED_CAST")
-        return value as T
     }
 
-    /** 释放全部桥（例如宿主升级后旧安装包的桥用不上了）。 */
-    fun releaseAll() {
-        bridges.values.forEach {
-            try {
-                it.destroy()
-            } catch (_: Exception) {
-            }
-        }
-        bridges.clear()
-    }
+    /** 释放全部桥（例如宿主升级后旧安装包的桥用不上了）；对仍在执行中的桥延迟至租约退出时安全销毁。 */
+    fun releaseAll() = leasePool.releaseAll()
 
     internal fun cacheKeyFor(apk: File, digest: String): String {
         val digestPart = if (DynamicDexIdentity.isValidSha256(digest)) digest.take(16) else ""
@@ -142,20 +272,11 @@ object RecyclableScan {
         else "${apk.path}:${apk.length()}:${apk.lastModified()}:$digestPart"
     }
 
-    private fun bridgeFor(tag: String, apk: File, digest: String): DexKitCacheBridge.RecyclableBridge {
-        val key = cacheKeyFor(apk, digest)
-        bridges[key]?.takeIf { !it.isRetired() }?.let { return it }
-        // 同一路径换了文件（宿主升级）：旧的不用了
-        bridges.keys.filter { it.startsWith(apk.path + ":") && it != key }.forEach { k ->
-            bridges.remove(k)?.let {
-                try {
-                    it.destroy()
-                } catch (_: Exception) {
-                }
-            }
-        }
-        return DexKitCacheBridge.create(tag, apk.path).also { bridges[key] = it }
-    }
+    private fun acquireBridges(tag: String, apks: List<File>, digest: String): List<BridgeLeasePool.ManagedBridge<DexKitCacheBridge.RecyclableBridge>> =
+        leasePool.acquire(tag, apks, digest)
+
+    private fun releaseLeases(leased: List<BridgeLeasePool.ManagedBridge<DexKitCacheBridge.RecyclableBridge>>) =
+        leasePool.release(leased)
 
     @Synchronized
     private fun init(warn: (String, Throwable) -> Unit): Boolean {
@@ -164,6 +285,8 @@ object RecyclableScan {
             DexKitCacheBridge.init(customCache ?: MemoryCache())
             DexKitCacheBridge.idleTimeoutMillis = idleMillis
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IllegalStateException) {
             // 同一进程里的其他代码已经初始化过也能正常复用
             if (e.message?.contains("only be called once") == true) {

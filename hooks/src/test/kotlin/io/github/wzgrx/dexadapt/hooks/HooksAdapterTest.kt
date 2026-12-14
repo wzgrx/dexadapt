@@ -156,6 +156,7 @@ class HooksAdapterTest {
         assertNotNull(ez.before)
         assertNotNull(ez.after)
 
-        assertEquals("io.github.wzgrx.dexadapt.open", OPEN_EXTRA)
+        assertEquals("__da_g", OPEN_EXTRA)
+        assertFalse(OPEN_EXTRA.contains("dexadapt"))
     }
 }

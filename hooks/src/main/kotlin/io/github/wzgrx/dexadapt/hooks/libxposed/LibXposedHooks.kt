@@ -150,13 +150,6 @@ private fun buildHooker(
         }
     }
     val breaker = hooks.circuitBreaker
-    if (breaker == null && activeStack == null) {
-        return@Hooker if (autoSnapshot) {
-            hooks.linker.withSnapshot { body(chain) }
-        } else {
-            body(chain)
-        }
-    }
     val permit = breaker?.acquirePermit(gate.breakerKey, gate.symbolId, gate.featureId, hooks.linker.table)
     if (permit != null && !permit.allowed) {
         return@Hooker XposedHostBoundary.proceed(chain)
@@ -285,25 +278,159 @@ fun XposedInterface.hookSafe(
     onError: ((Throwable) -> Unit)? = null,
     configure: (XposedInterface.HookBuilder) -> Unit = {},
     body: (SafeHook.ChainCall) -> Any?,
+): XposedInterface.HookHandle? = installHookSafe(
+    hooks = hooks,
+    symbol = symbol,
+    featureId = featureId,
+    autoSnapshot = autoSnapshot,
+    deoptimizeOnInstall = false,
+    circuit = circuit,
+    activeStack = activeStack,
+    onEvidence = onEvidence,
+    onError = onError,
+    configure = configure,
+    body = body,
+)
+
+/** 支持安装时自动反优化目标及调用方的 [MethodSymbol] 安全挂钩重载（100% 向后兼容）。 */
+fun XposedInterface.hookSafe(
+    hooks: SymbolHooks,
+    symbol: MethodSymbol,
+    featureId: String = symbol.id,
+    autoSnapshot: Boolean = true,
+    deoptimizeOnInstall: Boolean,
+    circuit: SafeHook.Circuit? = null,
+    activeStack: ActiveHookStack? = null,
+    onEvidence: ((SafeHook.HookEvidence) -> Unit)? = null,
+    onError: ((Throwable) -> Unit)? = null,
+    configure: (XposedInterface.HookBuilder) -> Unit = {},
+    body: (SafeHook.ChainCall) -> Any?,
+): XposedInterface.HookHandle? = installHookSafe(
+    hooks = hooks,
+    symbol = symbol,
+    featureId = featureId,
+    autoSnapshot = autoSnapshot,
+    deoptimizeOnInstall = deoptimizeOnInstall,
+    circuit = circuit,
+    activeStack = activeStack,
+    onEvidence = onEvidence,
+    onError = onError,
+    configure = configure,
+    body = body,
+)
+
+/** 支持指向方法符号的 [AliasSymbol] 安全挂钩（与 [MethodSymbol] `hookSafe` 语义及自动反优化完全对齐）。 */
+fun XposedInterface.hookSafe(
+    hooks: SymbolHooks,
+    symbol: AliasSymbol,
+    featureId: String = symbol.id,
+    autoSnapshot: Boolean = true,
+    deoptimizeOnInstall: Boolean = false,
+    circuit: SafeHook.Circuit? = null,
+    activeStack: ActiveHookStack? = null,
+    onEvidence: ((SafeHook.HookEvidence) -> Unit)? = null,
+    onError: ((Throwable) -> Unit)? = null,
+    configure: (XposedInterface.HookBuilder) -> Unit = {},
+    body: (SafeHook.ChainCall) -> Any?,
 ): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
+    if (deoptimizeOnInstall) {
+        deoptimizeQuietly(member)
+        val _ = deoptimizeCallers(hooks, symbol)
+    }
+    buildSafeHandle(
+        hooks = hooks,
+        symbolId = symbol.id,
+        featureId = featureId,
+        member = member,
+        gate = gate,
+        autoSnapshot = autoSnapshot,
+        circuit = circuit,
+        activeStack = activeStack,
+        onEvidence = onEvidence,
+        onError = onError,
+        configure = configure,
+        body = body,
+    )
+}
+
+private fun XposedInterface.installHookSafe(
+    hooks: SymbolHooks,
+    symbol: MethodSymbol,
+    featureId: String,
+    autoSnapshot: Boolean,
+    deoptimizeOnInstall: Boolean,
+    circuit: SafeHook.Circuit?,
+    activeStack: ActiveHookStack?,
+    onEvidence: ((SafeHook.HookEvidence) -> Unit)?,
+    onError: ((Throwable) -> Unit)?,
+    configure: (XposedInterface.HookBuilder) -> Unit,
+    body: (SafeHook.ChainCall) -> Any?,
+): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
+    if (deoptimizeOnInstall) {
+        deoptimizeQuietly(member)
+        val _ = deoptimizeCallers(hooks, symbol)
+    }
+    buildSafeHandle(
+        hooks = hooks,
+        symbolId = symbol.id,
+        featureId = featureId,
+        member = member,
+        gate = gate,
+        autoSnapshot = autoSnapshot,
+        circuit = circuit,
+        activeStack = activeStack,
+        onEvidence = onEvidence,
+        onError = onError,
+        configure = configure,
+        body = body,
+    )
+}
+
+private fun XposedInterface.deoptimizeQuietly(member: Executable) {
+    try {
+        val _ = deoptimize(member)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Throwable) {
+        // 反优化失败不阻断挂钩
+    }
+}
+
+private fun XposedInterface.buildSafeHandle(
+    hooks: SymbolHooks,
+    symbolId: String,
+    featureId: String,
+    member: Executable,
+    gate: SymbolHooks.Gate,
+    autoSnapshot: Boolean,
+    circuit: SafeHook.Circuit?,
+    activeStack: ActiveHookStack?,
+    onEvidence: ((SafeHook.HookEvidence) -> Unit)?,
+    onError: ((Throwable) -> Unit)?,
+    configure: (XposedInterface.HookBuilder) -> Unit,
+    body: (SafeHook.ChainCall) -> Any?,
+): XposedInterface.HookHandle {
     val builder = hook(member)
-    val _ = builder.setId(symbol.id)
+    val _ = builder.setId(symbolId)
     configure(builder)
-    builder.intercept { chain ->
+    // 提前构造快照包装器，避免高频热路径每次调用重复分配闭包对象
+    val runBody: (SafeHook.ChainCall) -> Any? = if (autoSnapshot) {
+        { c -> hooks.linker.withSnapshot { body(c) } }
+    } else {
+        body
+    }
+    return builder.intercept { chain ->
         if (!gate.contractOpen) {
             return@intercept XposedHostBoundary.proceed(chain).also {
                 gate.record(chain.thisObject, chain.args, it, hooks.isMainThread())
             }
         }
-        val call = SafeHook.ChainCall(chain.thisObject, chain.args, XposedHostBoundary, chain)
-        val runBody: (SafeHook.ChainCall) -> Any? = if (autoSnapshot) {
-            { c -> hooks.linker.withSnapshot { body(c) } }
-        } else {
-            body
-        }
+        val call = SafeHook.ChainCall.ofBridge(chain.thisObject, chain.args, XposedHostBoundary, chain)
         SafeHook.execute(
             featureId = featureId,
-            symbolId = symbol.id,
+            symbolId = symbolId,
             call = call,
             breaker = hooks.circuitBreaker,
             circuit = circuit,

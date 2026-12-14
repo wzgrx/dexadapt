@@ -12,6 +12,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
+import java.util.concurrent.CancellationException
+
 /** 两个或多个非别名符号命中同一目标的未声明碰撞记录。 */
 @Serializable
 data class Collision(
@@ -116,6 +118,36 @@ data class SymbolTable(
             return try {
                 val _ = reader.decodeFromJsonElement(Resolved.serializer(), element)
                 true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun isReadableGuess(element: kotlinx.serialization.json.JsonElement): Boolean {
+            val obj = element as? JsonObject ?: return false
+            val at = obj["at"] ?: return false
+            if (!isReadableResolved(at)) return false
+            return try {
+                val _ = reader.decodeFromJsonElement(Guessed.serializer(), element)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun isReadableCollision(element: kotlinx.serialization.json.JsonElement): Boolean {
+            val obj = element as? JsonObject ?: return false
+            val target = obj["target"] ?: return false
+            if (!isReadableResolved(target)) return false
+            return try {
+                val _ = reader.decodeFromJsonElement(Collision.serializer(), element)
+                true
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 false
             }
@@ -123,13 +155,15 @@ data class SymbolTable(
 
         /**
          * 读表。条目的 `kind` 认不出（新版模块写的表、旧版读）或格式坏了时，只把这一条挪进 [missing]（R11），
-         * 不让整张表解析失败、所有功能都显示“未适配”。
+         * 损坏的 [guesses]/[collisions] 单独剔除隔离，不让整张表解析失败、所有功能都显示“未适配”。
          */
         fun fromJson(text: String): SymbolTable {
             val root = reader.parseToJsonElement(text).jsonObject
             val entries = root["entries"] as? JsonObject
             val multiRaw = root["multiEntries"] as? JsonObject
-            if (entries == null && multiRaw == null) {
+            val guessesRaw = root["guesses"]
+            val collisionsRaw = root["collisions"]
+            if (entries == null && multiRaw == null && guessesRaw == null && collisionsRaw == null) {
                 return reader.decodeFromJsonElement(serializer(), root)
             }
             val bad = LinkedHashMap<String, String>()
@@ -160,6 +194,30 @@ data class SymbolTable(
                     }
                 }
                 patched["multiEntries"] = goodMulti
+            }
+            if (guessesRaw != null) {
+                val obj = guessesRaw as? JsonObject
+                patched["guesses"] = if (obj == null) {
+                    buildJsonObject {}
+                } else {
+                    buildJsonObject {
+                        for ((id, g) in obj) {
+                            if (isReadableGuess(g)) put(id, g)
+                        }
+                    }
+                }
+            }
+            if (collisionsRaw != null) {
+                val arr = collisionsRaw as? JsonArray
+                patched["collisions"] = if (arr == null) {
+                    buildJsonArray {}
+                } else {
+                    buildJsonArray {
+                        for (c in arr) {
+                            if (isReadableCollision(c)) add(c)
+                        }
+                    }
+                }
             }
             val table = reader.decodeFromJsonElement(serializer(), JsonObject(patched))
             return if (bad.isEmpty()) table else table.copy(missing = table.missing + bad)

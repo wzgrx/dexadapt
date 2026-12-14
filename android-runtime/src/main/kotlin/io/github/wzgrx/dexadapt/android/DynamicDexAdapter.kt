@@ -8,7 +8,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 延迟类加载两阶段有界轮询等待器（纯 Android/JVM 零第三方依赖）：
@@ -63,9 +62,9 @@ class DynamicDexAdapter @JvmOverloads constructor(
 
     /**
      * 启动一次两阶段有界轮询：
-     * - [probe] 返回非 null 即视为目标类/DEX 已就绪，立即触发 [onReady] 并终止轮询；
-     * - 超过总轮数仍未命中时触发 [onTimeout]；
-     * - 关闭返回的 [AutoCloseable] 句柄可随时中断并屏蔽迟到回调。
+     * - [probe] 返回非 null 即视为目标类/DEX 已就绪，核验未被取消后立即触发 [onReady] 并终止轮询；
+     * - 超过总轮数仍未命中且未被取消时触发 [onTimeout]；
+     * - 关闭返回的 [AutoCloseable] 句柄或调用 [invalidateAll]/[close] 均可立即中断并屏蔽任何迟到终态回调。
      */
     fun <T : Any> watch(
         tag: String,
@@ -76,14 +75,20 @@ class DynamicDexAdapter @JvmOverloads constructor(
         onAttempt: (AttemptStatus) -> Unit = {},
     ): AutoCloseable {
         val token = generation.get()
-        val taskCancelled = AtomicBoolean(false)
-        val completed = AtomicBoolean(false)
-        val currentFuture = AtomicReference<ScheduledFuture<*>?>(null)
+        val stateLock = Any()
+        var taskCancelled = false
+        var completed = false
+        var scheduleEpoch = 0L
+        var activeFuture: ScheduledFuture<*>? = null
 
-        fun isActive(): Boolean = !closed.get() && !taskCancelled.get() && !completed.get() && generation.get() == token
+        fun isActiveLocked(): Boolean = !closed.get() && !taskCancelled && !completed && generation.get() == token
+        fun isActive(): Boolean = synchronized(stateLock) { isActiveLocked() }
 
         fun scheduleNext(attempt: Int, delayMs: Long) {
-            if (!isActive()) return
+            val myEpoch = synchronized(stateLock) {
+                if (!isActiveLocked()) return
+                ++scheduleEpoch
+            }
             val runnable = Runnable {
                 if (!isActive()) return@Runnable
                 val result = try {
@@ -100,36 +105,77 @@ class DynamicDexAdapter @JvmOverloads constructor(
                     return@Runnable
                 }
                 if (result != null) {
-                    if (completed.compareAndSet(false, true)) {
-                        safeAttempt(onAttempt, AttemptStatus(tag, attempt, overridePolicy.totalRounds, found = true, cancelled = false))
+                    safeAttempt(onAttempt, AttemptStatus(tag, attempt, overridePolicy.totalRounds, found = true, cancelled = false))
+                    val shouldFireReady = synchronized(stateLock) {
+                        if (isActiveLocked()) {
+                            completed = true
+                            activeFuture = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldFireReady) {
                         onReady(result)
                     }
                     return@Runnable
                 }
                 safeAttempt(onAttempt, AttemptStatus(tag, attempt, overridePolicy.totalRounds, found = false, cancelled = false))
-                val nextAttempt = attempt + 1
-                if (nextAttempt > overridePolicy.totalRounds) {
-                    if (completed.compareAndSet(false, true)) {
+                if (!isActive()) return@Runnable
+                if (attempt >= overridePolicy.totalRounds) {
+                    val shouldFireTimeout = synchronized(stateLock) {
+                        if (isActiveLocked()) {
+                            completed = true
+                            activeFuture = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldFireTimeout) {
                         onTimeout()
                     }
                 } else {
-                    scheduleNext(nextAttempt, overridePolicy.delayAfterAttempt(attempt))
+                    scheduleNext(attempt + 1, overridePolicy.delayAfterAttempt(attempt))
                 }
             }
-            try {
-                currentFuture.set(scheduler.schedule(runnable, delayMs, TimeUnit.MILLISECONDS))
+            val scheduledFuture = try {
+                scheduler.schedule(runnable, delayMs, TimeUnit.MILLISECONDS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VirtualMachineError) {
+                throw e
             } catch (_: Exception) {
                 // 调度器已关闭时安静中止
-                val _ = completed.compareAndSet(false, true)
+                synchronized(stateLock) { completed = true }
+                return
+            }
+            val cancelImmediate = synchronized(stateLock) {
+                if (!isActiveLocked() || scheduleEpoch != myEpoch) {
+                    true
+                } else {
+                    activeFuture = scheduledFuture
+                    false
+                }
+            }
+            if (cancelImmediate) {
+                val _ = scheduledFuture.cancel(false)
             }
         }
 
         scheduleNext(attempt = 1, delayMs = 0L)
 
         return AutoCloseable {
-            if (taskCancelled.compareAndSet(false, true)) {
-                val _ = currentFuture.getAndSet(null)?.cancel(false)
+            val toCancel = synchronized(stateLock) {
+                if (taskCancelled) null
+                else {
+                    taskCancelled = true
+                    val prev = activeFuture
+                    activeFuture = null
+                    prev
+                }
             }
+            val _ = toCancel?.cancel(false)
         }
     }
 
@@ -160,7 +206,8 @@ class DynamicDexAdapter @JvmOverloads constructor(
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             val _ = generation.incrementAndGet()
-            if (ownsScheduler) {
+            // 严禁关闭进程级共享默认调度器，仅在调用方注入专属调度器且声明 ownsScheduler=true 时关闭
+            if (ownsScheduler && scheduler !== sharedScheduler) {
                 val _ = scheduler.shutdownNow()
             }
         }

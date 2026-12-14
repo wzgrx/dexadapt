@@ -15,42 +15,51 @@ import java.util.concurrent.CancellationException
  *   绝不崩溃，自动降级至零反射的 [ApkLiteInspector.readManifestSummary] 直接解析 `fallbackSourceDir` 的二进制 AXML！
  */
 object HostVersion {
-    /** 读取宿主 64 位版本码（优先 `PackageManager`，失败且提供 [fallbackSourceDir] 时自动回退二进制 AXML）。 */
+    /** 读取宿主 64 位版本码（直接读取轻量 `PackageInfo`，不枚举全部 APK ZIP；失败且提供 [fallbackSourceDir] 时回退二进制 AXML）。 */
     @JvmOverloads
     fun readVersionCode(
         packageName: String,
         context: Context? = ownContext(packageName),
         fallbackSourceDir: String? = null,
     ): Long? {
-        if (context != null) {
-            HostApkInspector.inspectInstalled(context, packageName)?.let { return it.versionCode }
+        if (context != null && packageName.isNotBlank()) {
+            HostApkInspector.getPackageInfoCompat(context.packageManager, packageName)?.let {
+                return HostApkInspector.readLongVersionCode(it)
+            }
         }
         return HostApkInspector.detectFromSourceDir(fallbackSourceDir)?.versionCode
     }
 
-    /** 读取宿主版本名（优先 `PackageManager`，失败且提供 [fallbackSourceDir] 时自动回退二进制 AXML）。 */
+    /** 读取宿主版本名（直接读取轻量 `PackageInfo`，不枚举全部 APK ZIP；失败且提供 [fallbackSourceDir] 时回退二进制 AXML）。 */
     @JvmOverloads
     fun readVersionName(
         packageName: String,
         context: Context? = ownContext(packageName),
         fallbackSourceDir: String? = null,
     ): String? {
-        if (context != null) {
-            HostApkInspector.inspectInstalled(context, packageName)?.let { return it.versionName }
+        if (context != null && packageName.isNotBlank()) {
+            HostApkInspector.getPackageInfoCompat(context.packageManager, packageName)?.let {
+                return it.versionName.orEmpty()
+            }
         }
         return HostApkInspector.detectFromSourceDir(fallbackSourceDir)?.versionName
     }
 
-    /** 生成宿主 APK 安装身份串（`path:size:lastUpdateTime`）；无 [Context] 时自动回退至 `fallbackSourceDir` 文件元数据。 */
+    /** 生成宿主 APK 安装身份串（`path:size:lastUpdateTime`）；仅读取 `PackageInfo` 轻量元数据，不打开拆分包 ZIP。 */
     @JvmOverloads
     fun apkIdentity(
         packageName: String,
         context: Context? = ownContext(packageName),
         fallbackSourceDir: String? = null,
     ): String? {
-        if (context != null) {
-            HostApkInspector.inspectInstalled(context, packageName)?.let { info ->
-                return SymbolTable.apkIdentity(info.baseApk.absolutePath, info.baseApk.length(), info.lastUpdateTime)
+        if (context != null && packageName.isNotBlank()) {
+            val pkgInfo = HostApkInspector.getPackageInfoCompat(context.packageManager, packageName)
+            val sourceDir = pkgInfo?.applicationInfo?.sourceDir?.takeIf { it.isNotBlank() }
+            if (pkgInfo != null && sourceDir != null) {
+                val baseApk = File(sourceDir)
+                if (baseApk.isFile) {
+                    return SymbolTable.apkIdentity(baseApk.absolutePath, baseApk.length(), pkgInfo.lastUpdateTime)
+                }
             }
         }
         val path = fallbackSourceDir?.takeIf { it.isNotBlank() } ?: return null
@@ -76,7 +85,8 @@ object HostVersion {
 
     /**
      * 安全尝试获取当前进程或目标包 [Context]：
-     * 反射 `android.app.ActivityThread` 失败时（如 Android 16/17 HiddenAPI 限制或早期启动阶段）绝不抛出异常，安全返回 null。
+     * 反射 `android.app.ActivityThread` 失败时（如 Android 16/17 HiddenAPI 限制或早期启动阶段）绝不抛出异常，安全返回 null；
+     * 对 `InvocationTargetException` 解包并透传 [CancellationException] 与 [VirtualMachineError]。
      */
     @SuppressLint("PrivateApi")
     fun ownContext(packageName: String? = null): Context? {
@@ -88,6 +98,12 @@ object HostVersion {
                 thread?.let {
                     atClass.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(it) as? Context
                 }
+            }
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            when (val cause = e.targetException) {
+                is CancellationException -> throw cause
+                is VirtualMachineError -> throw cause
+                else -> null
             }
         } catch (e: CancellationException) {
             throw e

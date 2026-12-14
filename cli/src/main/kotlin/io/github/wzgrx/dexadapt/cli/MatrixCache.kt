@@ -7,6 +7,7 @@ import io.github.wzgrx.dexadapt.resolve.SymbolMargin
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 
@@ -26,24 +27,39 @@ internal object MatrixCache {
     @Serializable
     data class Record(val key: String, val payload: Payload, val checksum: String)
 
-    fun hash(text: String): String = Hex.of(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
+    fun hash(text: String): String = Hex.of(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
 
     fun engine(): String {
         val hash = MessageDigest.getInstance("SHA-256")
-        val locations = listOf(
+        val classes = listOf(
             MatrixCache::class.java,
             io.github.wzgrx.dexadapt.resolve.SymbolResolver::class.java,
             io.github.wzgrx.dexadapt.dexlib.DexIndex::class.java,
             io.github.wzgrx.dexadapt.spec.Spec::class.java,
-        ).map { File(it.protectionDomain.codeSource.location.toURI()) }.distinctBy { it.canonicalPath }
+        )
+        val locations = classes.mapNotNull { cls ->
+            val url = cls.protectionDomain?.codeSource?.location
+            if (url == null) {
+                hash.update("unknown:${cls.name}".toByteArray(Charsets.UTF_8))
+                null
+            } else {
+                File(url.toURI())
+            }
+        }.distinctBy { it.canonicalPath }
         for (location in locations) {
             val files = if (location.isDirectory) {
-                location.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(location).path }.toList()
+                location.walkTopDown()
+                    .filter { it.isFile }
+                    .sortedBy { normalizedRelPath(location, it) }
+                    .toList()
             } else {
                 listOf(location)
             }
             for (file in files) {
-                if (location.isDirectory) hash.update(file.relativeTo(location).path.toByteArray())
+                if (location.isDirectory) {
+                    hash.update(normalizedRelPath(location, file).toByteArray(Charsets.UTF_8))
+                    hash.update(0)
+                }
                 file.inputStream().use { input ->
                     val b = ByteArray(65536)
                     while (true) {
@@ -57,10 +73,14 @@ internal object MatrixCache {
         return Hex.of(hash.digest())
     }
 
+    internal fun normalizedRelPath(root: File, file: File): String =
+        file.relativeTo(root).path.replace(File.separatorChar, '/')
+
     fun read(dir: File, key: String): Pair<SymbolTable, List<SymbolMargin>>? = try {
         val file = File(dir, "$key.json")
+        require(!Files.isSymbolicLink(file.toPath()))
         require(file.length() in 1..32L * 1024 * 1024)
-        val record = json.decodeFromString(Record.serializer(), file.readText())
+        val record = json.decodeFromString(Record.serializer(), file.readText(Charsets.UTF_8))
         require(record.key == key)
         require(hash(json.encodeToString(Payload.serializer(), record.payload)) == record.checksum)
         SymbolTable.fromJson(record.payload.table) to record.payload.margins.map { row ->

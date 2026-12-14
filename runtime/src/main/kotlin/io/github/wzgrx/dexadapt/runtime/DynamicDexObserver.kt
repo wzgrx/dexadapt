@@ -2,6 +2,7 @@ package io.github.wzgrx.dexadapt.runtime
 
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 轻量、只读的动态 DEX / 热修复（Tinker、Robust、插件化 `DexClassLoader`/`InMemoryDexClassLoader`）观测器：
@@ -51,11 +52,13 @@ class DynamicDexObserver(
         fun onObserved(event: DynamicDexEvent)
     }
 
+    private class Registration(val listener: Listener)
+
     private val lock = Any()
     private val counts = LinkedHashMap<DynamicDexKind, Int>()
     private val ring = ArrayDeque<DynamicDexEvent>(maxRecentEvents)
     private var total = 0
-    private val listeners = CopyOnWriteArrayList<Listener>()
+    private val listeners = CopyOnWriteArrayList<Registration>()
 
     /** 当前是否已观测到动态 DEX 或热修复补丁介入。 */
     val hasDynamicDex: Boolean
@@ -65,11 +68,15 @@ class DynamicDexObserver(
     val hasHotfixPatch: Boolean
         get() = synchronized(lock) { (counts[DynamicDexKind.HOTFIX_PATCH] ?: 0) > 0 }
 
-    /** 注册观测回调；返回的句柄关闭后取消订阅。 */
+    /** 注册观测回调；返回的句柄幂等关闭，重复关闭旧句柄绝不误删同一监听器的其他注册。 */
     fun addListener(listener: Listener): AutoCloseable {
-        val _ = listeners.add(listener)
+        val reg = Registration(listener)
+        val _ = listeners.add(reg)
+        val closed = AtomicBoolean(false)
         return AutoCloseable {
-            val _ = listeners.remove(listener)
+            if (closed.compareAndSet(false, true)) {
+                val _ = listeners.remove(reg)
+            }
         }
     }
 
@@ -95,9 +102,9 @@ class DynamicDexObserver(
             }
             ring.addLast(event)
         }
-        for (listener in listeners) {
+        for (reg in listeners) {
             try {
-                listener.onObserved(event)
+                reg.listener.onObserved(event)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VirtualMachineError) {
@@ -115,6 +122,8 @@ class DynamicDexObserver(
         val desc = source.ifBlank {
             try {
                 loader.toString()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 clsName
             }

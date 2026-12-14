@@ -342,15 +342,35 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
             activeSubscription = null
             prev
         }
-        if (sub != null) {
-            try {
-                sub.closeHandle.close()
-            } catch (_: Throwable) {
-                // 忽略关闭异常
+        var primaryError: Throwable? = null
+        try {
+            if (sub != null) {
+                try {
+                    sub.closeHandle.close()
+                } catch (e: CancellationException) {
+                    primaryError = e
+                    throw e
+                } catch (e: VirtualMachineError) {
+                    primaryError = e
+                    throw e
+                } catch (_: Throwable) {
+                    // 忽略普通关闭异常
+                }
             }
-        }
-        if (ownsScheduler) {
-            val _ = scheduler.shutdownNow()
+        } finally {
+            // 无论订阅关闭是否抛出 CancellationException 或其他异常，专属调度线程池均须确保关闭无泄漏
+            if (ownsScheduler && scheduler !== sharedScheduler) {
+                try {
+                    val _ = scheduler.shutdownNow()
+                } catch (t: Throwable) {
+                    val primary = primaryError
+                    if (primary != null) {
+                        primary.addSuppressed(t)
+                    } else {
+                        throw t
+                    }
+                }
+            }
         }
     }
 

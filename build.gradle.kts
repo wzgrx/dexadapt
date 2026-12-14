@@ -8,13 +8,13 @@ plugins {
 
 allprojects {
     group = "io.github.wzgrx.dexadapt"
-    version = "0.17.0"
+    version = "0.18.0"
 }
 
 // 公开库模块开启 Kotlin 2.5.0 原生 JVM 二进制 ABI 守卫（自动挂入 check -> checkKotlinAbi）
 val abiCheckedModules = setOf("core", "runtime", "android-runtime", "dexkit", "dexlib", "apk", "apk-lite", "hooks")
 
-// 每个模块：JVM 17 字节码（Android 也能用）、JUnit 4、发布到本地 Maven（红薯助手先用复合构建直接引用源码）。
+// 每个模块：JVM 17 字节码（Android 也能用）、JUnit 4、发布到本地 Maven（下游宿主工程可直接消费或复合构建引用）。
 subprojects {
     plugins.withId("org.jetbrains.kotlin.jvm") {
         apply(plugin = "maven-publish")

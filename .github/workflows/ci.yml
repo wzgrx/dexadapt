@@ -1,4 +1,4 @@
-# 每次推送和 PR：编译全部模块（开着 allWarningsAsErrors）、跑测试。
+# 每次推送和 PR：跨 Linux / Windows 编译全部模块（开着 allWarningsAsErrors）、校验 Kotlin ABI、跑测试。
 # 用真实 APK 的测试和 DexKit 原生库的测试在这里没有样本，会自动跳过；完整校验在本机跑（见 AGENTS.md）。
 name: CI
 
@@ -17,7 +17,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -26,11 +30,34 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
-      # hooks 模块要 android.jar：运行器自带 Android SDK（ANDROID_HOME），settings.gradle.kts 自己找
-      - run: ./gradlew build
+      # 校验具备 Android SDK 的运行器已实际纳入 :hooks 与 :android-runtime，防止丢失 SDK 时静默跳过
+      - name: Verify Android SDK modules on Linux
+        if: runner.os == 'Linux'
+        run: |
+          ./gradlew projects --console=plain | tee projects.log
+          grep -q "Project ':hooks'" projects.log
+          grep -q "Project ':android-runtime'" projects.log
+      - name: Verify Android SDK modules on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $out = .\gradlew.bat projects --console=plain
+          $out | Out-Host
+          if ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) {
+            if (-not ($out -match "Project ':hooks'") -or -not ($out -match "Project ':android-runtime'")) {
+              throw "检测到 Android SDK 环境变量但未纳入 :hooks / :android-runtime 模块"
+            }
+          }
+      - name: Build & Check (Linux)
+        if: runner.os == 'Linux'
+        run: ./gradlew check --console=plain
+      - name: Build & Check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\gradlew.bat check --console=plain
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-reports
+          name: test-reports-${{ matrix.os }}
           path: '**/build/reports/tests/'
           retention-days: 7

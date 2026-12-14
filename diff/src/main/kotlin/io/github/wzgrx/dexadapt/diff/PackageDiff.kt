@@ -18,6 +18,17 @@ data class Delta(val added: List<String> = emptyList(), val removed: List<String
     }
 }
 
+/** 两个安装包签名证书的比较状态。 */
+@Serializable
+enum class SignerStatus {
+    /** 两侧均获取到签名证书，且证书指纹集合一致。 */
+    SAME,
+    /** 两侧均获取到签名证书，但证书指纹集合不一致（换签或重签）。 */
+    DIFFERENT,
+    /** 至少一侧缺少签名证书证据，无法判定是否相同。 */
+    UNKNOWN,
+}
+
 /** 包和清单这一层的差异（不看代码）。 */
 @Serializable
 data class PackageDiff(
@@ -25,7 +36,7 @@ data class PackageDiff(
     val new: String,
     /** 版本号、SDK 等字段的变化：字段 → “旧 → 新”。 */
     val fields: Map<String, String>,
-    /** 签名证书是否相同；不同时说明可能被重签（镜像站、改包）或换了签名。 */
+    /** 签名证书是否确认相同；仅当两侧均存在签名证书且指纹集合一致时为 true。 */
     val sameSigner: Boolean,
     val signatureFiles: Delta,
     val files: Delta,
@@ -41,6 +52,16 @@ data class PackageDiff(
     /** 外部能唤起的 scheme://host。 */
     val deepLinks: Delta,
     val metaData: Delta,
+    /** 签名证书比较的三态结论（带默认值以兼容历史 JSON）。 */
+    val signerStatus: SignerStatus = if (sameSigner) SignerStatus.SAME else SignerStatus.DIFFERENT,
+    /** 旧版/新版签名校验状态（均为可空默认值以兼容历史 JSON）。 */
+    val verifiedOld: Boolean? = null,
+    val verifiedNew: Boolean? = null,
+    /** 拆分包内根目录 `classes*.dex` 数量（旧版 / 新版）。 */
+    val splitDexOld: Int = 0,
+    val splitDexNew: Int = 0,
+    /** 拆分包签名校验失败或与 base 证书不一致的诊断列表。 */
+    val splitSignatureIssues: List<String> = emptyList(),
 ) {
     companion object {
         fun of(a: ApkInfo, b: ApkInfo): PackageDiff {
@@ -75,9 +96,34 @@ data class PackageDiff(
                 if (what.isEmpty()) null else "$k：${what.joinToString("，")}"
             }
             fun links(m: Manifest) = m.components.flatMap { it.data.filter { d -> "://" in d } }
+            val oldSigners = a.signers.map { it.sha256 }.toSet()
+            val newSigners = b.signers.map { it.sha256 }.toSet()
+            val signerStatus = when {
+                oldSigners.isEmpty() || newSigners.isEmpty() -> SignerStatus.UNKNOWN
+                oldSigners == newSigners -> SignerStatus.SAME
+                else -> SignerStatus.DIFFERENT
+            }
+            val splitIssues = buildList {
+                if (!a.splitSignaturesConsistent || a.splitSignatureErrors.isNotEmpty()) {
+                    if (a.splitSignatureErrors.isNotEmpty()) {
+                        a.splitSignatureErrors.forEach { add("旧版：$it") }
+                    } else {
+                        add("旧版：拆分包签名不一致")
+                    }
+                }
+                if (!b.splitSignaturesConsistent || b.splitSignatureErrors.isNotEmpty()) {
+                    if (b.splitSignatureErrors.isNotEmpty()) {
+                        b.splitSignatureErrors.forEach { add("新版：$it") }
+                    } else {
+                        add("新版：拆分包签名不一致")
+                    }
+                }
+            }
             return PackageDiff(
-                old = a.label, new = b.label, fields = fields,
-                sameSigner = a.signers.map { it.sha256 }.toSet() == b.signers.map { it.sha256 }.toSet(),
+                old = a.label,
+                new = b.label,
+                fields = fields,
+                sameSigner = signerStatus == SignerStatus.SAME,
                 signatureFiles = Delta.of(a.signatureFiles, b.signatureFiles),
                 files = Delta.of(a.files.map { it.name }, b.files.map { it.name }),
                 dexCount = a.dex.size to b.dex.size,
@@ -89,6 +135,12 @@ data class PackageDiff(
                 components = Delta.of(ca.keys, cb.keys).copy(changed = changedComponents),
                 deepLinks = Delta.of(links(a.manifest), links(b.manifest)),
                 metaData = Delta.of(a.manifest.metaData.map { "${it.key}=${it.value}" }, b.manifest.metaData.map { "${it.key}=${it.value}" }),
+                signerStatus = signerStatus,
+                verifiedOld = a.verified,
+                verifiedNew = b.verified,
+                splitDexOld = a.splitDex.size,
+                splitDexNew = b.splitDex.size,
+                splitSignatureIssues = splitIssues,
             )
         }
     }

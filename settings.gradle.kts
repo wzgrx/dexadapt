@@ -27,14 +27,43 @@ include(":diff")
 include(":synth")
 include(":libs")
 include(":runtime")
-// Hook 框架适配要编译期的 android.jar（Android SDK）；没有 SDK 的机器上不构建这个模块
-if (androidJar() != null) { include(":hooks"); include(":android-runtime") }
+// Hook 框架适配要编译期的 android.jar（Android SDK）；没有 SDK 的机器上不构建这两个模块
+val resolvedAndroidJar = androidJar()
+if (resolvedAndroidJar != null) { include(":hooks"); include(":android-runtime") }
 include(":cli")
 include(":jadx-plugin")
 
-/** Android SDK 里最新的 android.jar（ANDROID_HOME，或 ~/Android/Sdk）。 */
-fun androidJar(): File? {
-    val sdk = System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() } ?: (System.getProperty("user.home") + "/Android/Sdk")
-    return File(sdk, "platforms").listFiles().orEmpty().sortedDescending().map { File(it, "android.jar") }.firstOrNull { it.isFile }
+/** 解析平台目录名（如 `android-36`、`android-36-ext15`）中的主 API 数值，按数值降序选择最新 `android.jar`。 */
+fun parsePlatformApiLevel(dirName: String): Int {
+    if (!dirName.startsWith("android-")) return -1
+    val rest = dirName.removePrefix("android-")
+    val digits = rest.takeWhile { it.isDigit() }
+    return digits.toIntOrNull() ?: -1
 }
-gradle.extra["androidJar"] = androidJar()?.path
+
+/** 探测 Android SDK 中最新版本的 android.jar（依次检查 ANDROID_HOME、ANDROID_SDK_ROOT、Windows LocalAppData 及 ~/Android/Sdk）。 */
+fun androidJar(): File? {
+    val candidates = buildList {
+        System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let { add(File(it, "Android/Sdk")) }
+        add(File(System.getProperty("user.home"), "Android/Sdk"))
+        add(File(System.getProperty("user.home"), "Library/Android/sdk"))
+    }
+    for (sdk in candidates) {
+        val platformsDir = File(sdk, "platforms")
+        if (!platformsDir.isDirectory) continue
+        val jar = platformsDir.listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .sortedWith(
+                compareByDescending<File> { parsePlatformApiLevel(it.name) }
+                    .thenByDescending { it.name },
+            )
+            .map { File(it, "android.jar") }
+            .firstOrNull { it.isFile }
+        if (jar != null) return jar
+    }
+    return null
+}
+
+gradle.extra["androidJar"] = resolvedAndroidJar?.path

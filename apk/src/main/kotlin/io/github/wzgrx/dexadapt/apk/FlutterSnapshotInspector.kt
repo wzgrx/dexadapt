@@ -44,9 +44,16 @@ object FlutterSnapshotInspector {
         "flutter/engine",
         "engine_revision",
         "engine.revision",
+        "engine-revision",
         "engine revision",
         "flutter_engine_version",
+        "flutter.engine.version",
+        "flutter-engine-version",
+        "flutter engine version",
         "engine_version",
+        "engine.version",
+        "engine-version",
+        "engine version",
         "Flutter ",
     ).map { it.toByteArray(Charsets.UTF_8) }
 

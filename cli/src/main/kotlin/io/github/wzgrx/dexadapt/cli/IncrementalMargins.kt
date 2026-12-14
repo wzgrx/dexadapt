@@ -14,12 +14,13 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.CancellationException
 
-/** 每个包、构建、DEX 身份和引擎一个记录；每行按自己的查询及递归依赖匹配。 */
+/** 每个包、构建、DEX/ARSC 身份和引擎一个记录；每行按自己的查询、组约束及拓扑依赖匹配。 */
 internal object IncrementalMargins {
     private val json = Json { encodeDefaults = true }
-    private const val FORMAT = "symbol-rows-v2"
+    private const val FORMAT = "symbol-rows-v3"
     private const val MAX_BYTES = 32L * 1024 * 1024
 
     @Serializable
@@ -47,23 +48,60 @@ internal object IncrementalMargins {
 
     data class Result(val rows: Map<String, Row>, val margins: List<SymbolMargin>, val reused: Int, val computed: Int)
 
-    fun key(engine: String, pkg: String, build: String, dex: String): String =
-        MatrixCache.hash(listOf(FORMAT, engine, pkg, build, dex).joinToString("\u0000"))
+    fun key(engine: String, pkg: String, build: String, dex: String, arsc: String = ""): String =
+        MatrixCache.hash(listOf(FORMAT, engine, pkg, build, dex, arsc).joinToString("\u0000"))
 
+    /**
+     * 基于拓扑分层迭代计算全目录符号指纹（避免深链栈溢出）：
+     * - 自动纳入直接与传递依赖符号指纹；
+     * - 自动纳入所属 `coupledGroups` 与 `jointGroups` 组定义，避免耦合/联合约束变更时误命中旧缓存。
+     */
     fun fingerprints(spec: Spec): Map<String, String> {
         val problems = spec.catalog.problems()
         require(problems.isEmpty()) { problems.joinToString("\n") }
-        val declarations = spec.encode().getValue("symbols").jsonArray.associate {
+        val encoded = spec.encode()
+        val declarations = encoded.getValue("symbols").jsonArray.associate {
             val fields = it.jsonObject
             // 契约在 Hook 阶段使用，不影响符号解析或余量。
             fields.getValue("id").jsonPrimitive.content to JsonObject(fields - "contract").toString()
         }
-        val memo = HashMap<String, String>()
-        fun hash(s: Symbol): String = memo[s.id] ?: run {
-            val deps = SymbolGraph.dependencies(s).map { (_, dep) -> hash(requireNotNull(dep)) }
-            MatrixCache.hash((listOf(declarations.getValue(s.id)) + deps).joinToString("\u0000")).also { memo[s.id] = it }
+        val groupTags = HashMap<String, MutableList<String>>()
+        for (group in spec.catalog.coupledGroups) {
+            val tag = "coupled:${group.name}:${group.symbolIds.sorted().joinToString(",")}"
+            for (memberId in group.symbolIds) {
+                groupTags.getOrPut(memberId, ::ArrayList) += tag
+            }
         }
-        return spec.catalog.symbols.associate { it.id to hash(it) }
+        for (group in spec.catalog.jointGroups) {
+            val tag = buildString {
+                append("joint:").append(group.id).append(':')
+                append(group.members.map { it.id }.sorted().joinToString(","))
+                append('|')
+                append(
+                    group.constraints.map { c ->
+                        "${c.javaClass.simpleName}:${c.involvedSymbols().joinToString(",") { it.id }}"
+                    }.sorted().joinToString(","),
+                )
+            }
+            for (member in group.members) {
+                groupTags.getOrPut(member.id, ::ArrayList) += tag
+            }
+        }
+        val memo = HashMap<String, String>(spec.catalog.symbols.size)
+        val levels = SymbolGraph.topologicalLevels(spec.catalog.symbols)
+        for (level in levels) {
+            for (symbol in level) {
+                val parts = ArrayList<String>()
+                parts += declarations.getValue(symbol.id)
+                for ((_, dep) in SymbolGraph.dependencies(symbol)) {
+                    val depId = requireNotNull(dep).id
+                    parts += memo.getValue(depId)
+                }
+                groupTags[symbol.id]?.sorted()?.let(parts::addAll)
+                memo[symbol.id] = MatrixCache.hash(parts.joinToString("\u0000"))
+            }
+        }
+        return spec.catalog.symbols.associate { it.id to memo.getValue(it.id) }
     }
 
     fun collect(
@@ -95,8 +133,9 @@ internal object IncrementalMargins {
 
     fun read(dir: File, key: String): Snapshot? = try {
         val file = File(dir, "$key.json")
+        require(!Files.isSymbolicLink(file.toPath()))
         require(file.length() in 1..MAX_BYTES)
-        val record = json.decodeFromString(Record.serializer(), file.readText())
+        val record = json.decodeFromString(Record.serializer(), file.readText(Charsets.UTF_8))
         require(record.key == key && checksum(record.snapshot) == record.checksum)
         record.snapshot
     } catch (e: CancellationException) {

@@ -59,13 +59,15 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
 
     fun run(rounds: Int = 4): Result {
         sameName()
-        repeat(rounds) {
+        var round = 0
+        while (round < rounds) {
+            round++
             val before = pairs.size
             rareStrings()
             propagate()
             relatives()
             structure()
-            if (pairs.size == before) return@repeat
+            if (pairs.size == before) break
         }
         val methods = pairs.values.flatMap { p -> matchMethods(a.classes.getValue(p.old), b.classes.getValue(p.new)) }
         return Result(pairs.values.toList(), methods, a.classes.size, b.classes.size)
@@ -154,7 +156,7 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
                     if (ta in a.classes && tb in b.classes && Obfuscation.looksObfuscated(ta) && pair(ta, tb, ClassPair.How.PROPAGATED, 0.9)) changed = true
                 }
                 link(x.superName, y.superName)
-                if (x.interfaces.size == y.interfaces.size) x.interfaces.zip(y.interfaces).forEach { (i, j) -> link(i, j) }
+                if (linkInterfaces(x.interfaces, y.interfaces)) changed = true
                 for ((m, n) in matchMethods(x, y)) {
                     val mi = methodOf(x, m)
                     val ni = methodOf(y, n)
@@ -174,9 +176,85 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
         }
     }
 
+    /**
+     * 基于已有映射与唯一结构证据对齐接口，禁止仅凭列表下标盲目绑定未配对混淆接口。
+     */
+    private fun linkInterfaces(oldIfaces: List<String>, newIfaces: List<String>): Boolean {
+        if (oldIfaces.isEmpty() || newIfaces.isEmpty()) return false
+        val newSet = newIfaces.toHashSet()
+        val matchedNew = HashSet<String>()
+        val remOld = ArrayList<String>()
+        for (iface in oldIfaces) {
+            val mapped = pairs[iface]?.new
+            when {
+                mapped != null && mapped in newSet -> { val _ = matchedNew.add(mapped) }
+                !Obfuscation.looksObfuscated(iface) && iface in newSet -> { val _ = matchedNew.add(iface) }
+                iface !in pairs && Obfuscation.looksObfuscated(iface) && iface in a.classes -> remOld += iface
+            }
+        }
+        val remNew = newIfaces.filter { iface ->
+            iface !in matchedNew && iface !in reverse && Obfuscation.looksObfuscated(iface) && iface in b.classes
+        }
+        if (remOld.isEmpty() || remNew.isEmpty()) return false
+
+        var changed = false
+        if (remOld.size == 1 && remNew.size == 1 && oldIfaces.size == newIfaces.size) {
+            val ia = a.classes[remOld[0]]
+            val ib = b.classes[remNew[0]]
+            if (ia != null && ib != null) {
+                val bothMarker = ia.methods.isEmpty() && ia.fields.isEmpty() && ib.methods.isEmpty() && ib.fields.isEmpty()
+                if (bothMarker || similarity(features(ia, true), features(ib, false)) >= RELATIVE_SCORE) {
+                    if (pair(remOld[0], remNew[0], ClassPair.How.PROPAGATED, 0.9)) changed = true
+                }
+            }
+            return changed
+        }
+
+        val oldFeats = remOld.mapNotNull { name -> a.classes[name]?.let { name to features(it, true) } }
+        val newFeats = remNew.mapNotNull { name -> b.classes[name]?.let { name to features(it, false) } }
+        if (oldFeats.isEmpty() || newFeats.isEmpty()) return false
+        val rows = oldFeats.size
+        val cols = newFeats.size
+        val rowBestIdx = IntArray(rows) { -1 }
+        val rowBest = DoubleArray(rows)
+        val rowSecond = DoubleArray(rows)
+        val colBestIdx = IntArray(cols) { -1 }
+        val colBest = DoubleArray(cols)
+        val colSecond = DoubleArray(cols)
+        for (i in 0 until rows) {
+            for (j in 0 until cols) {
+                val s = similarity(oldFeats[i].second, newFeats[j].second)
+                if (s > rowBest[i]) {
+                    rowSecond[i] = rowBest[i]; rowBest[i] = s; rowBestIdx[i] = j
+                } else if (s > rowSecond[i]) {
+                    rowSecond[i] = s
+                }
+                if (s > colBest[j]) {
+                    colSecond[j] = colBest[j]; colBest[j] = s; colBestIdx[j] = i
+                } else if (s > colSecond[j]) {
+                    colSecond[j] = s
+                }
+            }
+        }
+        for (i in 0 until rows) {
+            val j = rowBestIdx[i]
+            if (j < 0 || colBestIdx[j] != i) continue
+            val s = rowBest[i]
+            if (s >= RELATIVE_SCORE && s - rowSecond[i] >= MIN_GAP && s - colSecond[j] >= MIN_GAP) {
+                if (pair(oldFeats[i].first, newFeats[j].first, ClassPair.How.PROPAGATED, 0.9)) changed = true
+            }
+        }
+        return changed
+    }
+
     private fun methodOf(c: ClassInfo, signature: String) = c.methods.firstOrNull { it.signature == signature }
 
-    private fun elem(t: String) = t.removeSuffix("[]").removeSuffix("[]")
+    /** 剥离任意维度的数组后缀 `[]`。 */
+    private fun elem(t: String): String {
+        var cur = t
+        while (cur.endsWith("[]")) cur = cur.dropLast(2)
+        return cur
+    }
 
     // ---- 4. 亲属：包整体改名、内部类 ----
 
@@ -207,9 +285,11 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
                 val outerNew = pairs[c.name.substring(0, dollar)]?.new
                 if (outerNew != null) { tryPair(c, outerNew + c.name.substring(dollar)); if (c.name in pairs) continue }
             }
-            // 包整体改名
+            // 包整体改名（正确处理默认包，避免截断首字符或拼出 `.Foo`）
             val q = pkgMap[pkg(c.name)] ?: continue
-            tryPair(c, q + "." + c.name.substring(pkg(c.name).length + 1))
+            val simple = c.name.substringAfterLast('.')
+            val target = if (q.isEmpty()) simple else "$q.$simple"
+            tryPair(c, target)
         }
     }
 
@@ -222,14 +302,14 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
      * 没配上的混淆类只记“某个混淆类”。
      */
     private fun norm(type: String, old: Boolean): String {
-        val dims = type.length - type.removeSuffix("[]").removeSuffix("[]").removeSuffix("[]").length
-        val base = type.dropLast(dims)
+        val base = elem(type)
+        val suffix = type.substring(base.length)
         val n = when {
             !Obfuscation.looksObfuscated(base) || base !in (if (old) a.classes else b.classes) -> base
             old -> ids[base]?.let { "#$it" } ?: "?"
             else -> reverse[base]?.let { ids[it] }?.let { "#$it" } ?: "?"
         }
-        return n + type.takeLast(dims)
+        return n + suffix
     }
 
     private fun features(c: ClassInfo, old: Boolean): Map<String, Int> {
@@ -387,85 +467,156 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
 
         val rows = remOld.size
         val cols = remNew.size
-        val scores = Array(rows) { DoubleArray(cols) }
+        val oldNonObf = BooleanArray(rows) { !Obfuscation.memberObfuscated(remOld[it].name) }
+        val newNonObf = BooleanArray(cols) { !Obfuscation.memberObfuscated(remNew[it].name) }
 
-        for (i in 0 until rows) {
+        fun scorePair(i: Int, j: Int): Double {
             val m = remOld[i]
-            val mNonObf = !Obfuscation.memberObfuscated(m.name)
-            for (j in 0 until cols) {
-                val n = remNew[j]
-                if (m.isStatic != n.isStatic) continue
-                if ((m.name == "<init>") != (n.name == "<init>")) continue
-                if ((m.name == "<clinit>") != (n.name == "<clinit>")) continue
-                val nNonObf = !Obfuscation.memberObfuscated(n.name)
-                if (mNonObf && nNonObf && m.name != n.name) continue
-
-                val s = methodSemanticScore(
-                    m = m,
-                    n = n,
-                    sameNonObfName = mNonObf && nNonObf && m.name == n.name,
-                    oldStrFreq = oldStrFreq,
-                    newStrFreq = newStrFreq,
-                    callsA = oldCallsNorm[i],
-                    callsB = newCallsNorm[j],
-                    opsA = oldOpHist[i],
-                    opsB = newOpHist[j],
-                    paramsA = oldParamsNorm[i],
-                    paramsB = newParamsNorm[j],
-                    retA = oldRetNorm[i],
-                    retB = newRetNorm[j],
-                )
-                scores[i][j] = s
-            }
+            val n = remNew[j]
+            if (m.isStatic != n.isStatic) return 0.0
+            if ((m.name == "<init>") != (n.name == "<init>")) return 0.0
+            if ((m.name == "<clinit>") != (n.name == "<clinit>")) return 0.0
+            val mNonObf = oldNonObf[i]
+            val nNonObf = newNonObf[j]
+            if (mNonObf && nNonObf && m.name != n.name) return 0.0
+            return methodSemanticScore(
+                m = m,
+                n = n,
+                sameNonObfName = mNonObf && nNonObf && m.name == n.name,
+                oldStrFreq = oldStrFreq,
+                newStrFreq = newStrFreq,
+                callsA = oldCallsNorm[i],
+                callsB = newCallsNorm[j],
+                opsA = oldOpHist[i],
+                opsB = newOpHist[j],
+                paramsA = oldParamsNorm[i],
+                paramsB = newParamsNorm[j],
+                retA = oldRetNorm[i],
+                retB = newRetNorm[j],
+            )
         }
 
-        // 记录每行/每列的次优分数，用于严格防误配守门
-        fun secondBestInRow(i: Int, chosenJ: Int): Double {
-            var best = 0.0
-            for (j in 0 until cols) {
-                if (j != chosenJ && scores[i][j] > best) best = scores[i][j]
-            }
-            return best
-        }
+        val rowBestIdx = IntArray(rows) { -1 }
+        val rowBest = DoubleArray(rows)
+        val rowSecond = DoubleArray(rows)
+        val colBestIdx = IntArray(cols) { -1 }
+        val colBest = DoubleArray(cols)
+        val colSecond = DoubleArray(cols)
 
-        fun secondBestInCol(j: Int, chosenI: Int): Double {
-            var best = 0.0
-            for (i in 0 until rows) {
-                if (i != chosenI && scores[i][j] > best) best = scores[i][j]
+        fun recordScore(i: Int, j: Int, s: Double) {
+            if (s <= 0.0) return
+            if (s > rowBest[i]) {
+                rowSecond[i] = rowBest[i]; rowBest[i] = s; rowBestIdx[i] = j
+            } else if (s > rowSecond[i]) {
+                rowSecond[i] = s
             }
-            return best
+            if (s > colBest[j]) {
+                colSecond[j] = colBest[j]; colBest[j] = s; colBestIdx[j] = i
+            } else if (s > colSecond[j]) {
+                colSecond[j] = s
+            }
         }
 
         if (rows <= MAX_HUNGARIAN_SIZE && cols <= MAX_HUNGARIAN_SIZE) {
-            val assignment = maxWeightBipartiteMatch(scores)
+            val scores = Array(rows) { DoubleArray(cols) }
+            for (i in 0 until rows) {
+                for (j in 0 until cols) {
+                    val s = scorePair(i, j)
+                    scores[i][j] = s
+                    recordScore(i, j, s)
+                }
+            }
+            // 先按门槛与双侧分差过滤合格边，避免注定被淘汰的边在匈牙利分配中挤掉合格边
+            val eligible = Array(rows) { i ->
+                DoubleArray(cols) { j ->
+                    val w = scores[i][j]
+                    val rSec = if (rowBestIdx[i] == j) rowSecond[i] else rowBest[i]
+                    val cSec = if (colBestIdx[j] == i) colSecond[j] else colBest[j]
+                    if (w >= METHOD_MIN_SCORE && w - rSec >= METHOD_MIN_GAP && w - cSec >= METHOD_MIN_GAP) w else 0.0
+                }
+            }
+            val assignment = maxWeightBipartiteMatch(eligible)
             for (i in 0 until rows) {
                 val j = assignment[i]
-                if (j < 0) continue
-                val w = scores[i][j]
-                if (w >= METHOD_MIN_SCORE &&
-                    w - secondBestInRow(i, j) >= METHOD_MIN_GAP &&
-                    w - secondBestInCol(j, i) >= METHOD_MIN_GAP
-                ) {
+                if (j >= 0 && eligible[i][j] > 0.0) {
                     paired += MethodPair(remOld[i].signature, remNew[j].signature)
                 }
             }
         } else {
-            val edges = ArrayList<Triple<Int, Int, Double>>()
-            for (i in 0 until rows) {
+            // 大类回退：不分配 O(rows*cols) 评分矩阵，流式记录每行/每列前二得分并限制比较量
+            if (rows.toLong() * cols.toLong() <= MAX_STREAMING_COMPARISONS) {
+                for (i in 0 until rows) {
+                    for (j in 0 until cols) {
+                        recordScore(i, j, scorePair(i, j))
+                    }
+                }
+            } else {
+                val byStr = HashMap<String, MutableList<Int>>()
+                val byCall = HashMap<String, MutableList<Int>>()
+                val byName = HashMap<String, MutableList<Int>>()
+                val byOpBucket = HashMap<Long, MutableList<Int>>()
                 for (j in 0 until cols) {
-                    if (scores[i][j] >= METHOD_MIN_SCORE) {
-                        edges += Triple(i, j, scores[i][j])
+                    val n = remNew[j]
+                    if (newNonObf[j]) {
+                        val list = byName.getOrPut(n.name) { ArrayList(2) }
+                        if (list.size < MAX_ANCHOR_POSTING) list += j
+                    }
+                    for (s in n.strings) {
+                        val list = byStr.getOrPut(s) { ArrayList(2) }
+                        if (list.size < MAX_ANCHOR_POSTING) list += j
+                    }
+                    for (call in newCallsNorm[j]) {
+                        val list = byCall.getOrPut(call) { ArrayList(2) }
+                        if (list.size < MAX_ANCHOR_POSTING) list += j
+                    }
+                    val opSize = n.opcodes.size
+                    if (opSize > 0) {
+                        val bKey = (if (n.isStatic) 1L else 0L) shl 32 or (opSize / 4).toLong()
+                        val list = byOpBucket.getOrPut(bKey) { ArrayList(4) }
+                        if (list.size < MAX_ANCHOR_POSTING) list += j
+                    }
+                }
+                val candHits = HashMap<Int, Int>(64)
+                for (i in 0 until rows) {
+                    candHits.clear()
+                    val m = remOld[i]
+                    fun vote(list: List<Int>?, weight: Int) {
+                        if (list == null || list.size >= MAX_ANCHOR_POSTING) return
+                        for (j in list) {
+                            val _ = candHits.merge(j, weight, Int::plus)
+                        }
+                    }
+                    if (oldNonObf[i]) vote(byName[m.name], 4)
+                    for (s in m.strings) vote(byStr[s], 3)
+                    for (call in oldCallsNorm[i]) vote(byCall[call], 2)
+                    val opSize = m.opcodes.size
+                    if (opSize > 0) {
+                        val baseBucket = opSize / 4
+                        val staticMask = (if (m.isStatic) 1L else 0L) shl 32
+                        vote(byOpBucket[staticMask or baseBucket.toLong()], 1)
+                        if (baseBucket > 0) vote(byOpBucket[staticMask or (baseBucket - 1).toLong()], 1)
+                        vote(byOpBucket[staticMask or (baseBucket + 1).toLong()], 1)
+                    }
+                    if (candHits.isEmpty()) continue
+                    val topCands = if (candHits.size <= MAX_CANDIDATES_PER_METHOD) {
+                        candHits.keys
+                    } else {
+                        candHits.entries.sortedByDescending { it.value }.take(MAX_CANDIDATES_PER_METHOD).map { it.key }
+                    }
+                    for (j in topCands) {
+                        recordScore(i, j, scorePair(i, j))
                     }
                 }
             }
-            edges.sortByDescending { it.third }
-            val usedRow = BooleanArray(rows)
-            val usedCol = BooleanArray(cols)
-            for ((i, j, w) in edges) {
-                if (usedRow[i] || usedCol[j]) continue
-                if (w - secondBestInRow(i, j) >= METHOD_MIN_GAP && w - secondBestInCol(j, i) >= METHOD_MIN_GAP) {
-                    usedRow[i] = true
-                    usedCol[j] = true
+            // 正分差门槛已确保双向最优入选边在行与列上严格唯一
+            for (i in 0 until rows) {
+                val j = rowBestIdx[i]
+                if (j < 0 || colBestIdx[j] != i) continue
+                val w = rowBest[i]
+                if (w >= METHOD_MIN_SCORE &&
+                    w - rowSecond[i] >= METHOD_MIN_GAP &&
+                    w - colSecond[j] >= METHOD_MIN_GAP
+                ) {
                     paired += MethodPair(remOld[i].signature, remNew[j].signature)
                 }
             }
@@ -696,6 +847,9 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
         const val METHOD_MIN_SCORE = 0.55
         const val METHOD_MIN_GAP = 0.10
         const val MAX_HUNGARIAN_SIZE = 64
+        const val MAX_STREAMING_COMPARISONS = 200_000L
+        const val MAX_ANCHOR_POSTING = 64
+        const val MAX_CANDIDATES_PER_METHOD = 64
         const val METHOD_MOD_MASK = 0x053F
         const val R8_CLASS_ID_FIELD = "\$r8\$classId"
     }
@@ -705,6 +859,7 @@ class ClassMatcher(private val a: DexIndex, private val b: DexIndex) {
 object Obfuscation {
     private val shortName = Regex("[a-zA-Z]{1,3}\\d{0,3}")
     private val letterSegment = Regex("[a-z]")
+    private val shortMember = Regex("[a-z]{1,2}\\d{1,3}")
     /** 真实存在的顶级包名（R8 把类压进 `sa9`、`mna` 这类三个字母以内的顶级包，和它们区分开）。 */
     private val roots = setOf(
         "com", "org", "net", "android", "androidx", "java", "javax", "kotlin", "kotlinx", "dalvik", "junit", "okhttp3", "okio",
@@ -725,5 +880,5 @@ object Obfuscation {
     }
 
     /** 成员名是否像混淆过的（`a`、`b0`、`xa`）。 */
-    fun memberObfuscated(name: String): Boolean = name.length <= 2 || name.matches(Regex("[a-z]{1,2}\\d{1,3}"))
+    fun memberObfuscated(name: String): Boolean = name.length <= 2 || name.matches(shortMember)
 }

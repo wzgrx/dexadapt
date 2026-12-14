@@ -20,10 +20,10 @@ import io.github.wzgrx.dexadapt.MethodQuery
 import io.github.wzgrx.dexadapt.MethodShape
 import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.absentInChannels
+import io.github.wzgrx.dexadapt.audit.AuditEngine
 import io.github.wzgrx.dexadapt.audit.AuditReport
 import io.github.wzgrx.dexadapt.audit.AuditVerdict
 import io.github.wzgrx.dexadapt.spec.Spec
-import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,7 +170,7 @@ class AuditCliTest {
         val mdFile = File(outDir, "audit-report.md")
         assertTrue(jsonFile.isFile)
         assertTrue(mdFile.isFile)
-        val report = Json.decodeFromString(AuditReport.serializer(), jsonFile.readText())
+        val report = AuditEngine.fromJson(jsonFile.readText(Charsets.UTF_8))
         assertTrue(report.passed)
         assertEquals(2, report.builds.size)
         assertEquals(0, report.totalCollisions)
@@ -185,7 +185,7 @@ class AuditCliTest {
         val badOut = temp.newFolder("audit-bad-out")
         val badCode = run(listOf("audit", "--spec", badSpec.path, "--apk", cnApk.path, "--out", badOut.path))
         assertEquals(3, badCode)
-        val badReport = Json.decodeFromString(AuditReport.serializer(), File(badOut, "audit-report.json").readText())
+        val badReport = AuditEngine.fromJson(File(badOut, "audit-report.json").readText(Charsets.UTF_8))
         assertFalse(badReport.passed)
         assertEquals(1, badReport.totalCollisions)
         assertEquals(AuditVerdict.HOLD_UPGRADE, badReport.builds.single().verdict)

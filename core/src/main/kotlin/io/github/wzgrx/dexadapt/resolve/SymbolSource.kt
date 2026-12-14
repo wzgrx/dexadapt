@@ -454,7 +454,10 @@ object DexDigest {
         var shaCpu = 0L
         val cpuAvailable = timing.cpu() != null
         val digest = MessageDigest.getInstance("SHA-256")
-        timing.measure("zip_open") { ZipFile(apk) }.use { zip ->
+        val openStart = timing.now()
+        val openCpu = timing.cpu()
+        ZipFile(apk).use { zip ->
+            timing.record("zip_open", timing.now() - openStart, openCpu?.let { before -> timing.cpu()?.minus(before) })
             val entries = timing.measure("dex_entry_enumerate") {
                 zip.entries().asSequence().filter { it.name.matches(dexName) }
                     .sortedWith(compareBy({ it.name.length }, { it.name })).toList()

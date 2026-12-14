@@ -59,6 +59,8 @@ object QueryHelpers {
         minScore: Double = Double.NEGATIVE_INFINITY,
         score: (T) -> Double,
     ): T? {
+        require(!minScore.isNaN()) { "minScore 不能为 NaN" }
+        var hasBest = false
         var best: T? = null
         var bestScore = Double.NEGATIVE_INFINITY
         var tied = false
@@ -66,7 +68,8 @@ object QueryHelpers {
             val s = score(item)
             if (s.isNaN() || s < minScore) continue
             when {
-                best == null || s > bestScore -> {
+                !hasBest || s > bestScore -> {
+                    hasBest = true
                     best = item
                     bestScore = s
                     tied = false
@@ -76,7 +79,7 @@ object QueryHelpers {
                 }
             }
         }
-        return if (tied) null else best
+        return if (!hasBest || tied) null else best
     }
 }
 

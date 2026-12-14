@@ -265,8 +265,12 @@ object StageChannel {
                                     if (!sendNotice(target.binder, payload)) {
                                         remove(pkg, target)
                                     }
-                                } catch (_: android.os.RemoteException) {
-                                    // 仅移除失效端点，绝不连坐同包其他存活进程
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: VirtualMachineError) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    // 仅移除失效或权限异常的单个对端，绝不连坐中断同包其他存活进程广播
                                     remove(pkg, target)
                                 }
                             }

@@ -12,9 +12,11 @@ class RecoveryTrace(
     private val marks = linkedMapOf(Step.REQUESTED to 0L)
 
     @Synchronized fun mark(step: Step): Long = marks.getOrPut(step) { (clock() - started).coerceAtLeast(0L) }
-    /** 使用同一设备单调时钟。跨进程补报可早于本次交付，保留相对交付的负偏移。 */
+    /** 使用同一设备单调时钟。跨进程补报可早于本次交付，保留相对交付的负偏移；支持负值单调时钟与差值防回绕。 */
     @Synchronized fun observe(step: Step, at: Long): Sample = Sample(step, marks.getOrPut(step) {
-        at.coerceIn(0L, clock().coerceAtLeast(0L)) - started
+        val now = clock()
+        val clamped = if (at - now > 0L) now else at
+        clamped - started
     })
     @Synchronized fun snapshot(): List<Sample> = marks.map { (step, time) -> Sample(step, time) }
 }

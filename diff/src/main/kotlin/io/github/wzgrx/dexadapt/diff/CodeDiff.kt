@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.diff
 
 import io.github.wzgrx.dexadapt.dexlib.DexIndex
+import io.github.wzgrx.dexadapt.resolve.packageOf
 import kotlinx.serialization.Serializable
 
 /** 代码这一层的差异：规模、按包的增删、没混淆的类的接口变化、字符串和网络接口的增删、混淆映射。 */
@@ -44,13 +45,16 @@ data class CodeDiff(
         private fun readableFirst(l: List<String>, n: Int) =
             l.sortedWith(compareBy<String>({ Obfuscation.memberObfuscated(it.substringAfter('#').substringBefore('(').substringBefore(':')) }, { it })).take(n)
 
+        /** 统计类名集合在各包中的数量，默认包类归入空串 `""` 而非类自身。 */
+        internal fun countByPackage(names: Collection<String>): Map<String, Int> =
+            names.groupingBy { packageOf(it.substringBefore('$')) }.eachCount()
+
         fun of(a: DexIndex, b: DexIndex, matched: ClassMatcher.Result, listLimit: Int = 400): CodeDiff {
             fun stable(i: DexIndex) = i.classes.keys.filterTo(HashSet()) { !Obfuscation.looksObfuscated(it) }
             val sa = stable(a)
             val sb = stable(b)
-            fun pkgCounts(names: Set<String>) = names.groupingBy { it.substringBefore('$').substringBeforeLast('.') }.eachCount()
-            val pa = pkgCounts(sa)
-            val pb = pkgCounts(sb)
+            val pa = countByPackage(sa)
+            val pb = countByPackage(sb)
             val packages = (pa.keys + pb.keys).filter { pa[it] != pb[it] }.sorted().associateWith { "${pa[it] ?: 0} → ${pb[it] ?: 0}" }
             val memberAdded = ArrayList<String>()
             val memberRemoved = ArrayList<String>()
@@ -81,7 +85,8 @@ data class CodeDiff(
             fun limit(l: List<String>) = l.sorted().take(listLimit)
             val (classDelta, genClasses) = Generated.split(sb - sa, sa - sb)
             val (memberDelta, genMembers) = Generated.split(memberAdded, memberRemoved)
-            val (stringDelta, genStrings) = Generated.split(addedStrings, removedStrings)
+            // DEX 字符串与符号名称分离过滤，避免普通业务字符串因末尾 `$数字` 被误判为匿名类
+            val (stringDelta, genStrings) = Generated.splitStrings(addedStrings, removedStrings)
             return CodeDiff(
                 classes = a.classes.size to b.classes.size,
                 methods = a.classes.values.sumOf { it.methods.size } to b.classes.values.sumOf { it.methods.size },
