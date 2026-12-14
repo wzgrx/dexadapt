@@ -22,9 +22,8 @@ class ConsumerRegressionTest {
         if(path.isNullOrBlank()) {
             assertFalse("发版要求跨模块样本，但没有提供manifest",required)
             assumeTrue("未配置跨模块样本manifest",false)
-            return
         }
-        val cases=Json.decodeFromString(ListSerializer(Case.serializer()),File(path).readText())
+        val cases=Json.decodeFromString(ListSerializer(Case.serializer()),File(checkNotNull(path)).readText())
         assertTrue("需要至少两个宿主包名",cases.map { it.packageName }.distinct().size>=2)
         for(case in cases) {
             val spec=Spec.read(File(case.spec))

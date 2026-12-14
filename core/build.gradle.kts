@@ -65,3 +65,19 @@ val generateEngineInfo = tasks.register("generateEngineInfo") {
 kotlin.sourceSets.named("main") {
     kotlin.srcDir(generateEngineInfo)
 }
+
+// 将构建期唯一生产实现 build-logic/src/selector/kotlin 接入测试源码集，杜绝测试副本漂移
+kotlin.sourceSets.named("test") {
+    kotlin.srcDir(rootProject.file("build-logic/src/selector/kotlin"))
+}
+
+tasks.test {
+    dependsOn(gradle.includedBuild("build-logic").task(":test"))
+    inputs.file(rootProject.file("docs/TEST_SKIP_LEDGER.md"))
+    inputs.file(rootProject.file("settings.gradle.kts"))
+    inputs.files(
+        rootProject.fileTree(rootProject.projectDir) {
+            include("*/src/test/**/*.kt", "*/src/test/**/*.java")
+        },
+    )
+}

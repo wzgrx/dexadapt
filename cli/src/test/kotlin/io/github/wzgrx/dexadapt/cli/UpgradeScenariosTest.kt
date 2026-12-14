@@ -32,8 +32,8 @@ class UpgradeScenariosTest {
         if (root.isNullOrBlank()) {
             assertFalse("发布需要升级场景证据", System.getenv("DEXADAPT_REQUIRE_UPGRADE") == "1")
             assumeTrue("未配置升级场景证据目录", false)
-            return
         }
+        val safeRoot = checkNotNull(root)
         val project = File(requireNotNull(System.getenv("DEXADAPT_UPGRADE_PROJECTS")))
         val consumer = File(project, "biliclear-v4")
         val specs = Spec.read(File(consumer, "docs/adapt/catalog.yaml"))
@@ -178,6 +178,6 @@ class UpgradeScenariosTest {
                 })
             })
         }
-        File(root, "upgrade-scenarios.json").writeText(Json.encodeToString(evidence) + "\n")
+        File(safeRoot, "upgrade-scenarios.json").writeText(Json.encodeToString(evidence) + "\n")
     }
 }

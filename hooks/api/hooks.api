@@ -225,6 +225,13 @@ public final class io/github/wzgrx/dexadapt/hooks/DiagnosticRedact {
 	public final fun redact (Ljava/lang/String;)Ljava/lang/String;
 }
 
+public final class io/github/wzgrx/dexadapt/hooks/DiagnosticSummaryBridgeKt {
+	public static final fun withBootGuard (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;Lio/github/wzgrx/dexadapt/hooks/BootGuard;Lio/github/wzgrx/dexadapt/hooks/BootMode;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public static synthetic fun withBootGuard$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;Lio/github/wzgrx/dexadapt/hooks/BootGuard;Lio/github/wzgrx/dexadapt/hooks/BootMode;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public static final fun withFlightRecorder (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder;I)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public static synthetic fun withFlightRecorder$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+}
+
 public final class io/github/wzgrx/dexadapt/hooks/FeatureQuarantineStore {
 	public static final field Companion Lio/github/wzgrx/dexadapt/hooks/FeatureQuarantineStore$Companion;
 	public static final field DEFAULT_QUARANTINE_DURATION_MS J

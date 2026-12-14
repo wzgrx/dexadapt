@@ -166,6 +166,287 @@ public final class io/github/wzgrx/dexadapt/runtime/ContractMonitor$Verdict : ja
 	public static fun values ()[Lio/github/wzgrx/dexadapt/runtime/ContractMonitor$Verdict;
 }
 
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary {
+	public static final field CURRENT_FORMAT_VERSION I
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Companion;
+	public fun <init> (ILjava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;JLio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;IILjava/util/List;Z)V
+	public synthetic fun <init> (ILjava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;JLio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;IILjava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component10 ()Ljava/lang/String;
+	public final fun component11 ()Ljava/lang/String;
+	public final fun component12 ()J
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component14 ()Ljava/lang/String;
+	public final fun component15 ()Ljava/util/List;
+	public final fun component16 ()Ljava/util/Map;
+	public final fun component17 ()Ljava/util/Map;
+	public final fun component18 ()Ljava/lang/String;
+	public final fun component19 ()I
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component20 ()I
+	public final fun component21 ()Ljava/util/List;
+	public final fun component22 ()Z
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public final fun component7 ()J
+	public final fun component8 ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (ILjava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;JLio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;IILjava/util/List;Z)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;ILjava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;JLio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;Ljava/lang/String;IILjava/util/List;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getActionableHint ()Ljava/lang/String;
+	public final fun getBootMode ()Ljava/lang/String;
+	public final fun getBootSelfStrikes ()I
+	public final fun getBootStrikes ()I
+	public final fun getCacheMissReason ()Ljava/lang/String;
+	public final fun getCatalogFingerprint ()Ljava/lang/String;
+	public final fun getContractVerdicts ()Ljava/util/Map;
+	public final fun getDegradedReason ()Ljava/lang/String;
+	public final fun getElapsedMs ()J
+	public final fun getEngineVersion ()Ljava/lang/String;
+	public final fun getFormatVersion ()I
+	public final fun getHostPackage ()Ljava/lang/String;
+	public final fun getHostVersionCode ()J
+	public final fun getMemorySummary ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;
+	public final fun getRecentBreadcrumbs ()Ljava/util/List;
+	public final fun getRecoveryOutcome ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public final fun getRedacted ()Z
+	public final fun getRunId ()Ljava/lang/String;
+	public final fun getSource ()Ljava/lang/String;
+	public final fun getStage ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public final fun getTimingPhasesMs ()Ljava/util/Map;
+	public final fun getTraceSteps ()Ljava/util/List;
+	public fun hashCode ()I
+	public final fun toJson (Z)Ljava/lang/String;
+	public static synthetic fun toJson$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;ZILjava/lang/Object;)Ljava/lang/String;
+	public final fun toRedacted ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics {
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics$Companion;
+	public fun <init> (IDDIIDLjava/util/Map;)V
+	public final fun component1 ()I
+	public final fun component2 ()D
+	public final fun component3 ()D
+	public final fun component4 ()I
+	public final fun component5 ()I
+	public final fun component6 ()D
+	public final fun component7 ()Ljava/util/Map;
+	public final fun copy (IDDIIDLjava/util/Map;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics;IDDIIDLjava/util/Map;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDegradedCount ()I
+	public final fun getHealthyRatio ()D
+	public final fun getPhaseTotalMs ()Ljava/util/Map;
+	public final fun getRecoveredRatio ()D
+	public final fun getRepeatedRecoveryCount ()I
+	public final fun getTotalRuns ()I
+	public final fun getUnknownReasonRatio ()D
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry {
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;J)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;J)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry;Ljava/lang/String;Ljava/lang/String;JILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDetail ()Ljava/lang/String;
+	public final fun getFeature ()Ljava/lang/String;
+	public final fun getTimestampMs ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$BreadcrumbEntry$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun actionableHint (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun build ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;
+	public final fun cacheMissReason (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun captureMemory ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun degradedReason (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun elapsedMs (J)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun engineVersion (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun hostInfo (Ljava/lang/String;JLjava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public static synthetic fun hostInfo$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;Ljava/lang/String;JLjava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun memorySummary (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun recoveryOutcome (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun source (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun stage (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun withBindingResult (Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Result;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun withBootInfo (Ljava/lang/String;II)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun withBreadcrumbs (Ljava/util/Collection;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun withChoice (Lio/github/wzgrx/dexadapt/runtime/AdaptPolicy$Choice;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public static synthetic fun withChoice$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;Lio/github/wzgrx/dexadapt/runtime/AdaptPolicy$Choice;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun withContractMonitor (Lio/github/wzgrx/dexadapt/runtime/ContractMonitor;Ljava/util/Collection;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun withRecoveryTrace (Lio/github/wzgrx/dexadapt/runtime/RecoveryTrace;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun withScanTimingSamples (Ljava/util/Collection;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Companion {
+	public final fun aggregate (Ljava/util/Collection;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$AggregateMetrics;
+	public final fun builder (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public static synthetic fun builder$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Companion;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Builder;
+	public final fun fromJson (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;
+	public final fun parseIfSupported (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary;
+	public final fun redactText (Ljava/lang/String;I)Ljava/lang/String;
+	public static synthetic fun redactText$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Companion;Ljava/lang/String;IILjava/lang/Object;)Ljava/lang/String;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary {
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary$Companion;
+	public fun <init> ()V
+	public fun <init> (JJJ)V
+	public synthetic fun <init> (JJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()J
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun copy (JJJ)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;JJJILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFreeHeapBytes ()J
+	public final fun getMaxHeapBytes ()J
+	public final fun getUsedHeapBytes ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary$Companion {
+	public final fun capture ()Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$MemorySummary;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome : java/lang/Enum {
+	public static final field BOOT_GUARD_TRIPPED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome$Companion;
+	public static final field DEGRADED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static final field FAILED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static final field HEALTHY Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static final field PENDING Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static final field RECOVERED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static final field ROLLBACK_FAILED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$RecoveryOutcome$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage : java/lang/Enum {
+	public static final field BINDING Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field CACHE_LOOKUP Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field COMPLETED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage$Companion;
+	public static final field DEGRADED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field DELIVERY Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field FAILED Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field IDENTITY Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field INIT Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field OBSERVING Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static final field SCAN Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Stage$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord {
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord$Companion;
+	public fun <init> (Ljava/lang/String;J)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun copy (Ljava/lang/String;J)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord;Ljava/lang/String;JILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSinceRequestMs ()J
+	public final fun getStep ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary$TraceStepRecord$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
 public final class io/github/wzgrx/dexadapt/runtime/DigestReadLease {
 	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DigestReadLease$Companion;
 	public fun <init> (Ljava/lang/String;J)V

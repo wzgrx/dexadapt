@@ -1,5 +1,31 @@
 # 更新日志
 
+## 0.19.0 · 验证体系、性能基准、诊断契约、持久化兼容矩阵与 CI 确定性全面升级
+
+- **DA-05（CI 确定性与 Android SDK 平台版本元组选择）**：
+  - `settings.gradle.kts` 升级 `resolveAndroidJar()`：按完整 `(major, minor, extension)` 数值版本元组降序排序（精确处理 `android-37.2`/`android-37.0`/`android-36-ext15`/`android-35`），支持 `DEXADAPT_ANDROID_JAR` 与 `DEXADAPT_ANDROID_PLATFORM` 显式覆盖及 `none`/`off` 纯 JVM 开关，并在配置期打印选中 `android.jar` 路径、平台标识与来源；新增参数化单测 `AndroidPlatformVersionParseParameterizedTest` 与 `AndroidSdkSelectorTest`。
+  - `.github/workflows/ci.yml` 彻底消除 Windows SDK 断言静默跳过分支，清晰拆分为 `jvm-only`（12 模块）、`android-enabled`（Linux + Windows 强制校验 `:hooks` 与 `:android-runtime`）与 `release-verify`（14 模块 + 产物检查 + 独立 Maven 消费者校验）三条门禁路径。
+- **DA-01（具备独立真值的开放 APK 测试夹具、三方校验与跳过测试账本）**：
+  - 新增 `OpenApkFixtures`、`OpenApkGroundTruthTest` 与 `OpenApkThreeWayParityTest`：零外部专有样本确定性构建 4 类代表性真实 APK（基础 Java/Kotlin 混编含重载/桥接/构造器/泛型字段/注解；多 DEX 多版本 v1→v2 类改名/跨 DEX 迁移/新增参数；同 `versionCode` 多渠道 + Split APK + `resources.arsc` 与 `usesResources`；R8 `$r8$classId` 合并类、协程 `DebugMetadata` 与截断/畸形输入集合），附加本机 `javac` + SDK `d8` 实编译校验，并执行 `GroundTruth == Dexlib [== DexKit]` 三方校验。
+  - `IndexCacheTest` 无外部样本时自动回落开放多 DEX 夹具消除跳过；新增 `docs/TEST_SKIP_LEDGER.md` 与 `TestSkipLedgerTest` 守卫全仓环境门控跳过项，新增未登记跳过自动报错。
+- **DA-02（四维身份、缓存与交付一致性契约测试套件）**：
+  - 新增 `IdentityAndCacheContractTest`（`:runtime`）与 `AndroidIdentityAndCacheContractTest`（`:android-runtime`），完整断言全部 8 项契约矩阵（同版本号换 DEX 字节拒复用、规则变更失效、引擎升级按 `engineFingerprint` 策略处理、仅耗时/时间变化保持 `canonicalDelivery` 等价、降级回退安全复用、缺身份字段保守拒收、分阶段半成品与完整结果严格隔离、同 `versionCode` 多渠道互不串表）。
+- **DA-03（增量 / 分阶段 / 完整处理语义等价性属性测试）**：
+  - 新增 `ResolutionEquivalencePropertyTest`：固定多组随机种子生成含 `absent`/`missing`/`notApplicable`、`multiEntries`、`coupledGroups`、`jointGroups` 与输入乱序的合成场景，严格验证 `Full == StagedComplete == Parallel(4) == Serial(1) == CacheHit == CacheMiss == RepeatedRun` 语义等价。
+- **DA-04（多进程与事务故障注入恢复演练套件）**：
+  - 新增 `FaultInjectionRecoveryTest`（`:runtime`）与 `AndroidFaultInjectionRecoveryTest`（`:android-runtime`），系统验证全部 9 项运行时不变量（写盘中途异常无半截文件、发布成功通知失败后重连自愈、旧通知迟到不覆写新表、双线程并发提交/清理保持一致有效态、恢复二次失败进入可诊断降级、回滚半败精确返回 `ROLLBACK_FAILED` 且不误放行、磁盘满/IO 失败不破坏有效表、Binder 反复断开 200 轮资源有界、高频取消重调度无死锁无悬挂）。
+- **DA-07（正式性能基准测试套件）**：
+  - 新增 `PerformanceBenchmarkSuiteTest`：覆盖 `XS` / `S` / `M` / `L` 四档数据集的序列化/反序列化、指纹计算、`SymbolGraph`、`IndexCache` v5 全量 vs `loadMetadataOnly`、`SymbolResolver` 串行 vs 并行、增量 vs 完整解析，输出含 P50 / P95 与峰值堆内存提示的结构化 JSON 基准报告。
+- **DA-08（运行时可观测性升级：`DiagnosticSummary`）**：
+  - 在 `:runtime` 新增纯 Kotlin、零破坏、可脱敏导出 JSON 的 `DiagnosticSummary`（关联 `runId`、`stage`、`source`、`cacheMissReason`、`formatVersion`、`recoveryOutcome`、`elapsedMs`、`memorySummary`、`actionableHint`、`degradedReason`、`traceSteps`、`timingPhasesMs`、`contractVerdicts`、`bootMode`、`recentBreadcrumbs` 及多轮指标聚合 `aggregate`），打通 `RecoveryTrace`、`ContractMonitor`、`ScanTiming`、`BindingTransaction`，并在 `:hooks` 新增 `DiagnosticSummaryBridge` 零耦合桥接 `BootGuard` 与 `BlackBoxFlightRecorder`。
+- **DA-10（CLI / MCP / JADX 统一机器可读输出契约与跨入口等价测试）**：
+  - 新增 `MachineEnvelope`（`schemaVersion`、`completed`、`supported`、`errorKind`、`partial`、`warnings`、`result`），在 CLI（支持可选 `--envelope`）与 MCP `structuredContent`（100% 保留所有既有字段并修复非 JSON 错误文本误解析缺陷）落地稳定错误分类；新增 `CrossEntryContractTest` 与 `JadxDslRoundTripContractTest`。
+- **DA-11（全持久化格式跨版本兼容矩阵、模块支持分级与独立 Maven 消费者校验）**：
+  - 新增 `FormatCompatibilityMatrixTest` 固化测试 `Spec` v1–v4、`SymbolTable` JSON、`IndexCache` v3–v5、`LibraryDb` FORMAT 2/3、`DiagnosticSummary`、`MachineEnvelope` / MCP 的四态兼容性；
+  - 新增 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md) 明确 14 模块三级支持承诺与兼容策略；
+  - 新增 `scripts/verify-maven-consumer.ps1` 与 `scripts/verify-maven-consumer.sh`，在隔离临时 Maven 仓库构建独立外部消费者工程并校验传递依赖与 `:apk-lite` 零 `apksig` 约束。
+- **ABI 与全仓质量门禁**：8 个公开库模块 Kotlin ABI 增量更新 0 删除行 / 0 BREAKING，全 14 模块 `src/main` `!! = 0`、运行期裸 `runCatching = 0`、`-Werror` 0 警告，全量 `check publishToMavenLocal` 绿灯。
+
 ## 0.18.0 · 100% 全仓深度重构、全部 P0/P1 清零与全框架安全护盾对齐
 
 - **全部 17 项 P0 严重缺陷彻底根治（零破坏向后兼容）**：

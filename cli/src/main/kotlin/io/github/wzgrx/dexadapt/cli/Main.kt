@@ -36,25 +36,25 @@ import kotlin.system.exitProcess
 
 private const val USAGE = """dexadapt <命令> [参数]
 
-  inspect <安装包> [--json]
+  inspect <安装包> [--json] [--envelope]
       安装包档案：版本、签名（是否被重签）、清单、dex、原生库。安装包可以是 .apk、拆分包目录、.apks / .xapk。
 
   resolve --spec <spec.yaml> --apk <安装包> [--build <构建标识>] [--channel <渠道>] [--engine dexlib|dexkit] [--out <table.json>]
       按 spec 解析一个安装包，得到符号表。给了 --build / --channel 时用对应构建的钉子和渠道矩阵、以及“没有”的标注。
 
-  diagnose --spec <spec.yaml> --apk <安装包> [--id <符号> ...] [--build <构建标识>] [--channel <渠道>] [--engine dexlib|dexkit] [--json]
+  diagnose --spec <spec.yaml> --apk <安装包> [--id <符号> ...] [--build <构建标识>] [--channel <渠道>] [--engine dexlib|dexkit] [--json] [--envelope]
       单符号过滤漏斗直查：输出指定符号（默认全部未命中/歧义符号）的逐谓词收敛轨迹、瓶颈谓词、近邻候选与歧义差分。
 
-  native-inspect <安装包或.so> [--lib <lib名>] [--abi <abi>] [--pattern <名=AOB> ...] [--xref <字符串> ...] [--dart-pp-offset <0x...> ...] [--blutter-pp <pp.txt>] [--blutter-query <文本> ...] [--json]
+  native-inspect <安装包或.so> [--lib <lib名>] [--abi <abi>] [--pattern <名=AOB> ...] [--xref <字符串> ...] [--dart-pp-offset <0x...> ...] [--blutter-pp <pp.txt>] [--blutter-query <文本> ...] [--json] [--envelope]
       原生层深度探查：流式解析 ELF 架构/节头/Build-ID/PLT 重定位/C++ Demangle、Flutter 引擎版本、AOB 掩码偏移、ARM64 字符串交叉引用与 Dart X27(PP) 对象池扫描。
 
-  align-dex <输入.dex> [--out <输出.dex>] [--no-checksum] [--trim-to-header] [--json]
+  align-dex <输入.dex> [--out <输出.dex>] [--no-checksum] [--trim-to-header] [--json] [--envelope]
       运行态内存 Dump DEX 4 字节尾对齐与头部 file_size / SHA-1 / Adler-32 校验和修复工具。
 
   probe --spec <spec.yaml> --apk <安装包> [--baseline <旧spec>] [--build <构建标识>] [--channel <渠道>]
-      [--id <符号> ...] [--engine dexlib|dexkit] [--json] [--out <报告文件>]
+      [--id <符号> ...] [--engine dexlib|dexkit] [--json] [--envelope] [--out <报告文件>]
       只解析；指定 --id 时也检查下游依赖。对照旧 spec，退化或目标变化返回 3。
-  audit --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--critical <前缀> ...] [--min-coverage <百分比>] [--max-shape-only <个数>] [--baseline <旧audit.json>] [--max-drift-pct <百分比>] [--parity] [--allow-collisions] [--allow-native-miss] [--engine dexlib|dexkit] [--json] [--out <目录>]
+  audit --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--critical <前缀> ...] [--min-coverage <百分比>] [--max-shape-only <个数>] [--baseline <旧audit.json>] [--max-drift-pct <百分比>] [--parity] [--allow-collisions] [--allow-native-miss] [--engine dexlib|dexkit] [--json] [--envelope] [--out <目录>]
       离线多版本回归预检：四态守恒、碰撞统计、命中率、关键域 100% 门禁、单点脆弱度/漂移/双引擎/原生符号门禁、缺失过滤漏斗与 Flutter AOT 快照指纹，输出 audit-report.json / audit-report.md；未通过返回 3。
 
   matrix --spec <spec.yaml> --apk <安装包> [--apk ...] [--channel <安装包>=<渠道>] [--parity] [--parity-known-only] [--incremental] [--out <目录>]
@@ -123,23 +123,76 @@ private const val USAGE = """dexadapt <命令> [参数]
       符号表导出成扁平的名字表（id → 位置），给按名字表工作的模块用。"""
 
 fun main(args: Array<String>) {
+    val argList = args.toList()
+    val useEnvelope = hasEnvelopeFlag(argList)
     val code = try {
-        run(args.toList())
-    } catch (e: CancellationException) {
-        throw e
+        run(argList)
     } catch (e: VirtualMachineError) {
         throw e
+    } catch (e: CancellationException) {
+        if (useEnvelope) {
+            println(MachineEnvelope.fromThrowable(e).toJson(pretty = true))
+            130
+        } else {
+            throw e
+        }
     } catch (e: Throwable) {
-        System.err.println("错误：" + (e.message ?: e.toString()))
-        if (System.getenv("DEXADAPT_DEBUG") != null) e.printStackTrace()
+        if (useEnvelope) {
+            println(MachineEnvelope.fromThrowable(e).toJson(pretty = true))
+        } else {
+            System.err.println("错误：" + (e.message ?: e.toString()))
+            if (System.getenv("DEXADAPT_DEBUG") != null) e.printStackTrace()
+        }
         2
     }
     exitProcess(code)
 }
 
-/** 解析参数并执行；返回退出码（测试直接调用）。 */
-fun run(args: List<String>): Int {
-    val cmd = args.firstOrNull() ?: run { println(USAGE); return 1 }
+/** 预扫描命令行参数是否启用 `--envelope`（支持 `--envelope`、`--envelope=true/1` 及后续 `--envelope=false/0` 覆写）。 */
+internal fun hasEnvelopeFlag(args: List<String>): Boolean {
+    var enabled = false
+    for (arg in args) {
+        when (arg.lowercase(Locale.ROOT)) {
+            "--envelope", "--envelope=true", "--envelope=1" -> enabled = true
+            "--envelope=false", "--envelope=0" -> enabled = false
+        }
+    }
+    return enabled
+}
+
+/** 解析参数并执行；返回退出码（测试直接调用）。启用 `--envelope` 时任何参数/IO/格式/取消异常均向标准输出打印唯一合法 [MachineEnvelope]。 */
+fun run(args: List<String>): Int = runWithDispatcher(args, ::dispatch)
+
+internal fun runWithDispatcher(
+    args: List<String>,
+    dispatcher: (List<String>, Boolean) -> Int,
+): Int {
+    val useEnvelope = hasEnvelopeFlag(args)
+    if (!useEnvelope) {
+        return dispatcher(args, false)
+    }
+    return try {
+        dispatcher(args, true)
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (e: CancellationException) {
+        println(MachineEnvelope.fromThrowable(e).toJson(pretty = true))
+        130
+    } catch (e: Throwable) {
+        println(MachineEnvelope.fromThrowable(e).toJson(pretty = true))
+        2
+    }
+}
+
+private fun dispatch(args: List<String>, useEnvelope: Boolean): Int {
+    val cmd = args.firstOrNull() ?: run {
+        if (useEnvelope) {
+            println(MachineEnvelope.failure(ErrorKind.INVALID_ARGUMENT, message = "缺少子命令", completed = false).toJson(pretty = true))
+        } else {
+            println(USAGE)
+        }
+        return 1
+    }
     val opts = Opts(args.drop(1))
     return when (cmd) {
         "inspect" -> inspect(opts)
@@ -164,8 +217,35 @@ fun run(args: List<String>): Int {
         "keygen" -> keygen(opts)
         "import" -> importFingerprints(opts)
         "sign" -> sign(opts)
-        "help", "-h", "--help" -> { println(USAGE); 0 }
-        else -> { System.err.println("不认识的命令 $cmd\n\n$USAGE"); 1 }
+        "help", "-h", "--help" -> {
+            if (useEnvelope) {
+                println(
+                    MachineEnvelope.success(
+                        result = kotlinx.serialization.json.buildJsonObject {
+                            put("command", kotlinx.serialization.json.JsonPrimitive("help"))
+                            put("usage", kotlinx.serialization.json.JsonPrimitive(USAGE))
+                        },
+                    ).toJson(pretty = true),
+                )
+            } else {
+                println(USAGE)
+            }
+            0
+        }
+        else -> {
+            if (useEnvelope) {
+                println(
+                    MachineEnvelope.failure(
+                        errorKind = ErrorKind.INVALID_ARGUMENT,
+                        message = "不认识的命令 $cmd",
+                        completed = false,
+                    ).toJson(pretty = true),
+                )
+            } else {
+                System.err.println("不认识的命令 $cmd\n\n$USAGE")
+            }
+            1
+        }
     }
 }
 
@@ -226,6 +306,7 @@ class Opts(args: List<String>) {
     private companion object {
         val BOOLEAN = setOf(
             "json",
+            "envelope",
             "parity",
             "incremental",
             "verify-repairs",
@@ -249,7 +330,13 @@ private fun engine(opts: Opts) = when (opts.get("engine") ?: "dexlib") {
 private fun inspect(opts: Opts): Int {
     val path = File(opts.positional.firstOrNull() ?: error("缺少安装包路径"))
     val info = ApkInspector.inspect(ApkSet.open(path))
-    println(if (opts.flag("json")) json.encodeToString(ApkInfo.serializer(), info) else Report.inspect(info))
+    val useEnvelope = opts.flag("envelope")
+    if (opts.flag("json") || useEnvelope) {
+        val payload = json.encodeToString(ApkInfo.serializer(), info)
+        println(formatJsonOrEnvelope(payload, useEnvelope = useEnvelope, exitCode = 0))
+    } else {
+        println(Report.inspect(info))
+    }
     return 0
 }
 
@@ -314,8 +401,13 @@ private fun diagnose(opts: Opts): Int {
             )
             DiagnoseEntry(id, resolved, reason, funnel)
         }
-        if (opts.flag("json")) {
-            println(json.encodeToString(ListSerializer(DiagnoseEntry.serializer()), entries))
+        val hasUnresolved = entries.any { it.funnel.status !in setOf("resolved", "absent", "not_applicable") }
+        val exitCode = if (hasUnresolved) 3 else 0
+        val useEnvelope = opts.flag("envelope")
+        if (opts.flag("json") || useEnvelope) {
+            val payload = json.encodeToString(ListSerializer(DiagnoseEntry.serializer()), entries)
+            val partial = hasUnresolved && entries.any { it.funnel.status == "resolved" }
+            println(formatJsonOrEnvelope(payload, useEnvelope = useEnvelope, exitCode = exitCode, partial = partial))
         } else {
             println("${o.info.label} 诊断结果（${entries.size} 项）：")
             for (e in entries) {
@@ -329,7 +421,7 @@ private fun diagnose(opts: Opts): Int {
                 }
             }
         }
-        return if (entries.any { it.funnel.status !in setOf("resolved", "absent", "not_applicable") }) 3 else 0
+        return exitCode
     }
 }
 
@@ -342,8 +434,10 @@ private fun alignDex(opts: Opts): Int {
     val recompute = !opts.flag("no-checksum")
     val trimToHeader = opts.flag("trim-to-header")
     val result = DexDumpAlign.alignFile(input, output, recomputeChecksums = recompute, trimToHeader = trimToHeader)
-    if (opts.flag("json")) {
-        println(json.encodeToString(DexDumpAlign.AlignResult.serializer(), result))
+    val useEnvelope = opts.flag("envelope")
+    if (opts.flag("json") || useEnvelope) {
+        val payload = json.encodeToString(DexDumpAlign.AlignResult.serializer(), result)
+        println(formatJsonOrEnvelope(payload, useEnvelope = useEnvelope, exitCode = 0))
     } else {
         println("DEX(${result.dexVersion}) 对齐完成：${result.originalSize} → ${result.alignedSize} 字节（补零 ${result.paddedBytes}，裁剪 ${result.trimmedBytes}，校验和更新=${result.checksumUpdated}）→ ${output.path}")
     }

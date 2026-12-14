@@ -512,7 +512,10 @@ class V017AndroidRuntimeTest {
             assertEquals(8000L, client.backoffDelayMs(10))
 
             client.start()
-            Thread.sleep(80)
+            val startDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (!client.isConnected() && System.nanoTime() < startDeadline) {
+                Thread.sleep(5)
+            }
             assertTrue(client.isConnected())
 
             // 模拟断线后自动指数退避重连

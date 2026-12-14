@@ -237,20 +237,43 @@ internal fun probe(opts: Opts): Int {
             symbols = rows,
             channel = channel,
         )
-        val output = if (opts.flag("json")) {
-            probeJson.encodeToString(ProbeReport.serializer(), report)
-        } else buildString {
-            val chSuffix = channel?.let { " · channel=$it" }.orEmpty()
-            appendLine("${o.info.label}$chSuffix · ${report.engine} · 打开 ${report.openMs}ms，解析 ${report.resolveMs}ms")
-            appendLine("DEX: ${report.dexSha256}")
-            appendLine(rows.groupingBy { it.current.status }.eachCount().toString())
-            for (row in rows) if (row.change != null || row.current.status in setOf("missing", "blocked")) {
-                val old = row.baseline?.let { it.target ?: it.status }
-                val current = row.current.target ?: row.current.reason ?: row.current.status
-                appendLine("  ${row.id} [${row.change ?: row.current.status}]：${old?.let { "$it → " }.orEmpty()}$current")
+        val exitCode = if (report.failed) 3 else 0
+        val useEnvelope = opts.flag("envelope")
+        val jsonRequested = opts.flag("json")
+        val outPath = opts.get("out")
+        val reportJson by lazy { probeJson.encodeToString(ProbeReport.serializer(), report) }
+        val textReport by lazy {
+            buildString {
+                val chSuffix = channel?.let { " · channel=$it" }.orEmpty()
+                appendLine("${o.info.label}$chSuffix · ${report.engine} · 打开 ${report.openMs}ms，解析 ${report.resolveMs}ms")
+                appendLine("DEX: ${report.dexSha256}")
+                appendLine(rows.groupingBy { it.current.status }.eachCount().toString())
+                for (row in rows) if (row.change != null || row.current.status in setOf("missing", "blocked")) {
+                    val old = row.baseline?.let { it.target ?: it.status }
+                    val current = row.current.target ?: row.current.reason ?: row.current.status
+                    appendLine("  ${row.id} [${row.change ?: row.current.status}]：${old?.let { "$it → " }.orEmpty()}$current")
+                }
+            }.trimEnd()
+        }
+        if (outPath != null) {
+            val filePayload = if (jsonRequested) reportJson else textReport
+            AtomicFiles.writeText(File(outPath), filePayload + "\n")
+        }
+        if (useEnvelope) {
+            val partial = report.failed && rows.any { it.current.status == "resolved" }
+            val payloadForEnvelope = if (outPath != null) {
+                val baseObj = probeJson.parseToJsonElement(reportJson) as kotlinx.serialization.json.JsonObject
+                val withOut = kotlinx.serialization.json.JsonObject(
+                    baseObj + ("outputPath" to kotlinx.serialization.json.JsonPrimitive(File(outPath).absolutePath)),
+                )
+                probeJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), withOut)
+            } else {
+                reportJson
             }
-        }.trimEnd()
-        opts.get("out")?.let { AtomicFiles.writeText(File(it), output + "\n") } ?: println(output)
-        return if (report.failed) 3 else 0
+            println(formatJsonOrEnvelope(payloadForEnvelope, useEnvelope = true, exitCode = exitCode, partial = partial))
+        } else if (outPath == null) {
+            println(if (jsonRequested) reportJson else textReport)
+        }
+        return exitCode
     }
 }

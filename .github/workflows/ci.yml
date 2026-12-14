@@ -1,5 +1,4 @@
-# 每次推送和 PR：跨 Linux / Windows 编译全部模块（开着 allWarningsAsErrors）、校验 Kotlin ABI、跑测试。
-# 用真实 APK 的测试和 DexKit 原生库的测试在这里没有样本，会自动跳过；完整校验在本机跑（见 AGENTS.md）。
+# DexAdapt 持续集成门禁：明确划分为 jvm-only、android-enabled（Linux + Windows 强制 SDK/D8 与精确模块集合断言）与 release-verify 三条确定性路径。
 name: CI
 
 on:
@@ -16,13 +15,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  # 路径 1：纯 JVM 构建与测试门禁（显式关闭 Android SDK，验证无 SDK 环境下精确 12 个 JVM 模块完整通过）
+  jvm-only:
+    name: JVM-only (12 modules)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DEXADAPT_ANDROID_JAR: none
+      ANDROID_HOME: ""
+      ANDROID_SDK_ROOT: ""
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -30,34 +31,145 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
-      # 校验具备 Android SDK 的运行器已实际纳入 :hooks 与 :android-runtime，防止丢失 SDK 时静默跳过
-      - name: Verify Android SDK modules on Linux
-        if: runner.os == 'Linux'
+      - name: Verify exact 12 JVM-only modules
+        shell: bash
         run: |
-          ./gradlew projects --console=plain | tee projects.log
-          grep -q "Project ':hooks'" projects.log
-          grep -q "Project ':android-runtime'" projects.log
-      - name: Verify Android SDK modules on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $out = .\gradlew.bat projects --console=plain
-          $out | Out-Host
-          if ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) {
-            if (-not ($out -match "Project ':hooks'") -or -not ($out -match "Project ':android-runtime'")) {
-              throw "检测到 Android SDK 环境变量但未纳入 :hooks / :android-runtime 模块"
-            }
-          }
-      - name: Build & Check (Linux)
-        if: runner.os == 'Linux'
+          set -euo pipefail
+          ./gradlew projects --console=plain | tee projects-jvm.log
+          grep -q "mode=jvm-only\|模式=jvm-only" projects-jvm.log
+          EXPECTED="android-runtime" # 明确禁止出现
+          if grep -q "Project ':hooks'" projects-jvm.log || grep -q "Project ':$EXPECTED'" projects-jvm.log; then
+            echo "jvm-only 模式下不应纳入 :hooks 或 :android-runtime"
+            exit 1
+          fi
+          ACTUAL_MODS="$(grep -oE "Project ':[a-z0-9-]+'" projects-jvm.log | sed -E "s/Project ':([a-z0-9-]+)'/\1/" | sort -u)"
+          EXPECTED_MODS="$(printf '%s\n' apk apk-lite cli core dexkit dexkit-desktop dexlib diff jadx-plugin libs runtime synth | sort -u)"
+          if [ "$ACTUAL_MODS" != "$EXPECTED_MODS" ]; then
+            echo "jvm-only 模块集合不匹配！"
+            diff -u <(printf '%s\n' "$EXPECTED_MODS") <(printf '%s\n' "$ACTUAL_MODS") || true
+            exit 1
+          fi
+      - name: Check JVM-only modules
         run: ./gradlew check --console=plain
-      - name: Build & Check (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: .\gradlew.bat check --console=plain
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-reports-${{ matrix.os }}
+          name: test-reports-jvm-only
+          path: '**/build/reports/tests/'
+          retention-days: 7
+
+  # 路径 2：完整 Android-enabled 门禁（Linux + Windows 均强制要求 SDK、D8 与精确 14 模块集合，绝不静默跳过）
+  android-enabled:
+    name: Android-enabled (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      DEXADAPT_REQUIRE_D8: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Verify Android SDK and exact 14 modules (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/platforms" ]; then
+            echo "android-enabled 门禁缺失有效 Android SDK 目录"
+            exit 1
+          fi
+          ./gradlew projects --console=plain | tee projects-linux.log
+          grep -q "已选中 Android SDK 平台" projects-linux.log
+          ACTUAL_MODS="$(grep -oE "Project ':[a-z0-9-]+'" projects-linux.log | sed -E "s/Project ':([a-z0-9-]+)'/\1/" | sort -u)"
+          EXPECTED_MODS="$(printf '%s\n' android-runtime apk apk-lite cli core dexkit dexkit-desktop dexlib diff hooks jadx-plugin libs runtime synth | sort -u)"
+          if [ "$ACTUAL_MODS" != "$EXPECTED_MODS" ]; then
+            echo "android-enabled Linux 模块集合不匹配！"
+            diff -u <(printf '%s\n' "$EXPECTED_MODS") <(printf '%s\n' "$ACTUAL_MODS") || true
+            exit 1
+          fi
+      - name: Verify Android SDK and exact 14 modules (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "" }
+          if ([string]::IsNullOrWhiteSpace($sdkRoot) -or -not (Test-Path (Join-Path $sdkRoot "platforms"))) {
+            throw "android-enabled Windows 门禁缺失有效 Android SDK 目录（严禁静默跳过）"
+          }
+          $out = .\gradlew.bat projects --console=plain
+          $out | Out-Host
+          if ($LASTEXITCODE -ne 0) {
+            throw "gradlew projects 执行失败，退出码：$LASTEXITCODE"
+          }
+          if (-not ($out -match "已选中 Android SDK 平台")) {
+            throw "未输出选中的 Android SDK 平台与 android.jar 路径"
+          }
+          $actualMods = @([regex]::Matches(($out -join "`n"), "Project ':([a-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+          $expectedMods = @("android-runtime","apk","apk-lite","cli","core","dexkit","dexkit-desktop","dexlib","diff","hooks","jadx-plugin","libs","runtime","synth")
+          if (($actualMods -join ",") -ne ($expectedMods -join ",")) {
+            throw "android-enabled Windows 模块集合不匹配！期望：$($expectedMods -join ',')，实际：$($actualMods -join ',')"
+          }
+      - name: Build, ABI & Test (Linux)
+        if: runner.os == 'Linux'
+        run: ./gradlew check --console=plain
+      - name: Build, ABI & Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\gradlew.bat check --console=plain
+      - name: Verify isolated Maven consumer on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify-maven-consumer.ps1
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-android-${{ matrix.os }}
+          path: '**/build/reports/tests/'
+          retention-days: 7
+
+  # 路径 3：发布产物完整性、独立 Maven 消费者与离线工具分发校验
+  release-verify:
+    name: Release Verify (14 modules + Maven consumer)
+    needs: [jvm-only, android-enabled]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEXADAPT_REQUIRE_D8: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Verify exact 14 modules and planned artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew projects --console=plain | tee projects-release.log
+          ACTUAL_MODS="$(grep -oE "Project ':[a-z0-9-]+'" projects-release.log | sed -E "s/Project ':([a-z0-9-]+)'/\1/" | sort -u)"
+          EXPECTED_MODS="$(printf '%s\n' android-runtime apk apk-lite cli core dexkit dexkit-desktop dexlib diff hooks jadx-plugin libs runtime synth | sort -u)"
+          if [ "$ACTUAL_MODS" != "$EXPECTED_MODS" ]; then
+            echo "release-verify 模块集合不匹配！"
+            diff -u <(printf '%s\n' "$EXPECTED_MODS") <(printf '%s\n' "$ACTUAL_MODS") || true
+            exit 1
+          fi
+          ./gradlew check publishToMavenLocal :cli:installDist :jadx-plugin:pluginJar --console=plain
+          test -f jadx-plugin/build/libs/dexadapt-jadx-plugin.jar
+          test -x cli/build/install/dexadapt/bin/dexadapt
+      - name: Verify isolated Maven consumer & apk-lite zero apksig
+        run: bash scripts/verify-maven-consumer.sh
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-release-verify
           path: '**/build/reports/tests/'
           retention-days: 7

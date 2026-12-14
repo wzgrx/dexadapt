@@ -2,6 +2,9 @@
 build/
 .gradle/
 .kotlin/
+build-logic/.gradle/
+build-logic/.kotlin/
+build-logic/build/
 *.log
 local.properties
 .idea/

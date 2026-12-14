@@ -1,6 +1,12 @@
 # DexAdapt
 
-当前版本：[0.18.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.18.0)。
+当前版本：[0.19.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.19.0)。
+
+- **v0.19.0 验证体系、性能基准、诊断契约与 CI 确定性全面升级（100% 向后兼容、0 BREAKING ABI）**：
+  - **DA-05（CI 确定性与 Android SDK 完整元组选择）**：`settings.gradle.kts` 升级为完整 `(major, minor, extension)` 数值元组排序（精确识别 `android-37.2`/`36-ext15`/`35`）、支持 `DEXADAPT_ANDROID_JAR` / `DEXADAPT_ANDROID_PLATFORM` 显式覆盖与配置期路径日志输出；`.github/workflows/ci.yml` 消除 Windows SDK 静默跳过分支，清晰划分为 `jvm-only`、`android-enabled`（Linux + Windows 强制校验 14 模块）与 `release-verify` 三条确定性门禁路径。
+  - **DA-01（开放 APK 独立真值夹具与跳过测试账本）**：内置零外部专有依赖的 4 类代表性开放 APK 夹具（Java/Kotlin 混编、多 DEX 多版本 v1→v2、同 `versionCode` 多渠道 + Split APK + `resources.arsc`、R8 `$r8$classId`/协程与畸形输入）及 `javac`+`d8` 实编译验证，执行 `GroundTruth == Dexlib [== DexKit]` 三方校验；`IndexCacheTest` 自动回落开放夹具消除跳过，建立 `docs/TEST_SKIP_LEDGER.md` 与 `TestSkipLedgerTest` 防意外跳过守卫。
+  - **DA-02 / DA-03 / DA-04（身份缓存契约、等价性属性测试与故障注入演练）**：补齐四维身份与缓存 8 项契约矩阵（`IdentityAndCacheContractTest` / `AndroidIdentityAndCacheContractTest`）、固定种子随机等价性属性测试（`ResolutionEquivalencePropertyTest`：`Full == StagedComplete == Parallel(4) == Serial(1) == CacheHit == CacheMiss == RepeatedRun`）以及覆盖全部 9 项运行时不变量的故障注入恢复演练套件（`FaultInjectionRecoveryTest` / `AndroidFaultInjectionRecoveryTest`）。
+  - **DA-07 / DA-08 / DA-10 / DA-11（正式基准、结构化诊断摘要、统一机器信封与格式兼容矩阵）**：新增 XS/S/M/L 结构化 JSON 性能基准套件（`PerformanceBenchmarkSuiteTest`）；在 `:runtime` 新增纯 Kotlin 脱敏可导出的 `DiagnosticSummary` 并在 `:hooks` 桥接 `BootGuard` / `BlackBoxFlightRecorder`；新增 CLI/MCP 统一机器可读信封 `MachineEnvelope`（支持 `--envelope` 与 MCP `structuredContent` 兼容增强）及跨入口 / JADX DSL 往返等价测试；新增全持久化格式跨版本兼容矩阵（`FormatCompatibilityMatrixTest`）、14 模块分级支持文档（[docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)）与独立 Maven 消费者校验脚本（`scripts/verify-maven-consumer.ps1` / `.sh`）。
 
 - **v0.18.0 全仓无死角安全与正确性重构（全部 14 模块 100% 审计缺陷清零，100% 向后兼容）**：
   - **17 项 P0 缺陷全部根治**：`RecoverySession`/`RecoveryTrace` 根治负 `System.nanoTime()` 死锁与迟到 `effect(A)` 覆盖交付 `B`；`OpcodeNames` 升级为 227+ 标准 Dalvik 静态表 + 无锁并发读 + 255 哨兵槽永不硬崩；`FileContractStore`/`DirectoryAdaptationStore` 按专属文件名白名单隔离淘汰并加目录级互斥锁杜绝并发互删；`RemoteFileTableChannel` 按 `(package, channel)` 加互斥锁并支持非 ASCII 渠道名往返一致；`BindingTransaction` 彻底修复回滚失败续装/误恢复并暴露 `rollbackFailed`/`status`；`ContractMonitor` 序列化持久化防旧快照覆盖新判定；`DexDumpAlign` 禁止盲信旧 `file_size` 截断非零有效数据、同步验 SHA-1+Adler-32 并明确拒绝未支持的 `041` 容器布局；`cli/Main` 严格区分取值与布尔参数根治 `--out` 缺值退化原地覆写；`SymbolGraph` 迭代化防环/防栈溢出；`DiffReport`/`LibraryReport` 防 Markdown/HTML 注入与库名 `%` 格式化崩溃；`Maven`/`JarIndex` 全面防路径穿越、防 OOM 与防嵌套 ZIP 炸弹；`DexAdaptJadxPlugin` 防注释注入与关键字/畸形描述符缺陷。
@@ -31,7 +37,7 @@ DexAdapt 让 Hook 点只写一次、跟着版本走：升级时告诉你变了�
 - [哔哩净界](https://github.com/wzgrx/BiliClear)（哔哩哔哩模块）：本轮验证 9 个国内版和 Google Play 版 APK，
   宿主里本来就没有的部分用 `absentIn` 标出来，不算适配失败。
 
-设计方案见 [docs/DESIGN.md](docs/DESIGN.md)，查询语法见 [docs/SPEC.md](docs/SPEC.md)。
+设计方案见 [docs/DESIGN.md](docs/DESIGN.md)，查询语法见 [docs/SPEC.md](docs/SPEC.md)，14 模块支持分级与持久化格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)，测试跳过账本见 [docs/TEST_SKIP_LEDGER.md](docs/TEST_SKIP_LEDGER.md)。
 
 ## 思路
 

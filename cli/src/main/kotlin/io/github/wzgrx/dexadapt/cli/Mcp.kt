@@ -10,6 +10,10 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -32,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference
 object Mcp {
     private const val PROTOCOL = "2025-06-18"
     private val json = Json { ignoreUnknownKeys = true }
+    private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     private class InvalidParamsException(message: String) : IllegalArgumentException(message)
 
@@ -54,12 +59,19 @@ object Mcp {
         val defaultOut: String? = null,
         /** `out` 参数是否为单个输出文件路径（而非目录）。 */
         val outputIsFile: Boolean = false,
+        /** 是否支持原生 CLI `--envelope` 统一信封输出。 */
+        val supportsEnvelope: Boolean = false,
     )
 
     private val TOOLS = listOf(
         Tool(
             "inspect", "安装包档案：版本、签名（是否被重签）、清单（权限、组件、链接）、dex、原生库。安装包可以是 .apk、拆分包目录、.apks / .xapk。",
-            listOf(Param("apk", "string", "安装包路径", true)), positional = listOf("apk"),
+            listOf(
+                Param("apk", "string", "安装包路径", true),
+                Param("json", "boolean", "输出结构化 JSON"),
+            ),
+            positional = listOf("apk"),
+            supportsEnvelope = true,
         ),
         Tool(
             "resolve", "按 spec 解析一个安装包，得到符号表；列出解析不到的符号和原因。",
@@ -83,6 +95,7 @@ object Mcp {
                 Param("engine", "string", "dexlib（默认）或 dexkit"),
                 Param("json", "boolean", "输出结构化 JSON"),
             ),
+            supportsEnvelope = true,
         ),
         Tool(
             "native_inspect", "原生层 ELF / PLT / Flutter / ARM64 Xref 深度探查：输出架构、节头、Build-ID、PLT 重定位、Flutter 引擎/Dart SDK 版本、AOB 偏移与 ARM64 字符串交叉引用。",
@@ -98,6 +111,7 @@ object Mcp {
                 Param("json", "boolean", "输出结构化 JSON"),
             ),
             positional = listOf("apk"),
+            supportsEnvelope = true,
         ),
         Tool(
             "align_dex", "运行态内存 Dump DEX 4 字节尾对齐与头部 file_size / SHA-1 / Adler-32 修复工具。",
@@ -110,6 +124,7 @@ object Mcp {
             ),
             positional = listOf("input"),
             outputIsFile = true,
+            supportsEnvelope = true,
         ),
         Tool(
             "probe", "只解析，不写适配表、不算余量。对照旧 spec，列出目标变化、直接失败及下游依赖失败。",
@@ -122,6 +137,7 @@ object Mcp {
                 Param("out", "string", "报告文件路径"),
             ),
             outputIsFile = true,
+            supportsEnvelope = true,
         ),
         Tool(
             "audit", "离线多版本回归预检：输出四态守恒、碰撞统计、命中率、缺失漏斗、单点脆弱度/漂移/双引擎门禁与 Markdown/JSON 报告；未达门禁返回 3。",
@@ -139,6 +155,7 @@ object Mcp {
                 Param("json", "boolean", "标准输出 JSON"), Param("out", "string", "输出目录"),
             ),
             report = "audit-report.md", defaultOut = "dexadapt-audit",
+            supportsEnvelope = true,
         ),
         Tool(
             "matrix", "多个版本一起解析：符号表、余量（单点依赖的查询）、版本矩阵（漂移）；parity 时再用 DexKit 解析要求逐条一致。",
@@ -308,13 +325,13 @@ object Mcp {
                             token.check()
                             result(id, call(params, output, token, runner))
                         } catch (_: CancellationException) {
-                            error(id, -32800, "任务已取消")
+                            error(id, -32800, "任务已取消", ErrorKind.CANCELLED)
                         } catch (e: InvalidParamsException) {
-                            error(id, -32602, e.message ?: "无效参数")
+                            error(id, -32602, e.message ?: "无效参数", ErrorKind.INVALID_ARGUMENT)
                         } catch (e: VirtualMachineError) {
                             throw e
                         } catch (e: Throwable) {
-                            error(id, -32603, e.message ?: e.toString())
+                            error(id, -32603, e.message ?: e.toString(), MachineEnvelope.classifyThrowable(e))
                         } finally {
                             jobs.remove(id, token)
                         }
@@ -398,6 +415,13 @@ object Mcp {
                 }
                 putJsonObject("reportPath") { put("type", "string") }
                 put("data", JsonObject(emptyMap()))
+                putJsonObject("schemaVersion") { put("type", "integer") }
+                putJsonObject("completed") { put("type", "boolean") }
+                putJsonObject("supported") { put("type", "boolean") }
+                putJsonObject("errorKind") { put("type", "string") }
+                putJsonObject("partial") { put("type", "boolean") }
+                putJsonObject("warnings") { put("type", "array") }
+                putJsonObject("envelope") { put("type", "object") }
             }
             putJsonArray("required") { listOf("tool", "exitCode", "status", "output", "outputTruncated").forEach { add(JsonPrimitive(it)) } }
         }
@@ -452,7 +476,9 @@ object Mcp {
                 "boolean" -> {
                     val boolVal = (v as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
                         ?: throw InvalidParamsException("参数 ${p.name} 必须为布尔值")
-                    if (boolVal) argv += "--${p.flag}"
+                    if (boolVal) {
+                        argv += "--${p.flag}"
+                    }
                 }
                 "array" -> {
                     val arr = v as? JsonArray ?: throw InvalidParamsException("参数 ${p.name} 必须为字符串数组")
@@ -473,6 +499,24 @@ object Mcp {
             val defaultPath = File(System.getProperty("java.io.tmpdir"), "${tool.defaultOut}-${System.currentTimeMillis()}").path
             out = defaultPath
             argv += "--out"; argv += defaultPath
+        }
+        val requestEnvelope = tool.supportsEnvelope
+        if (requestEnvelope) {
+            argv += "--envelope"
+        }
+        val expectedReport = tool.report?.let { r -> out?.let { File(it, r) } }
+        var staleReportUnremoved = false
+        val reportPreRunStamp = expectedReport?.takeIf { it.isFile }?.let { it.lastModified() to it.length() }
+        if (tool.name == "audit" && expectedReport != null && expectedReport.isFile) {
+            staleReportUnremoved = try {
+                !Files.deleteIfExists(expectedReport.toPath())
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                true
+            }
         }
 
         val progressToken = (params["_meta"] as? JsonObject)?.get("progressToken")
@@ -497,23 +541,77 @@ object Mcp {
         val code = run.code
         val captured = run.text
         val printed = captured.take(CAPTURE_LIMIT)
-        val report = tool.report?.let { r -> out?.let { File(it, r) } }?.takeIf { it.isFile }
-        val text = buildString {
-            append(printed)
-            if (report != null) {
-                val body = report.bufferedReader(Charsets.UTF_8).use { reader ->
-                    val buffer = CharArray(REPORT_LIMIT + 1)
-                    var count = 0
-                    while (count < buffer.size) { val n = reader.read(buffer, count, buffer.size - count); if (n < 0) break; count += n }
-                    String(buffer, 0, count)
+        val report = expectedReport?.takeIf { file ->
+            file.isFile && (!staleReportUnremoved || (file.lastModified() to file.length()) != reportPreRunStamp)
+        }
+        val outputTruncated = run.truncated || captured.length > CAPTURE_LIMIT
+        val trimmedPrinted = printed.trim()
+        val cliEnvelope = if (requestEnvelope && !outputTruncated) {
+            tryParseCliEnvelope(trimmedPrinted)
+        } else {
+            null
+        }
+        val parsedData: JsonElement?
+        val envelope: MachineEnvelope
+        val displayOutput: String
+        if (cliEnvelope != null) {
+            parsedData = cliEnvelope.result
+            val mergedWarnings = if (outputTruncated) {
+                cliEnvelope.warnings + EnvelopeWarning(WarningLevel.WARN, "OUTPUT_TRUNCATED", "标准输出超过上限已截断")
+            } else {
+                cliEnvelope.warnings
+            }
+            envelope = cliEnvelope.copy(
+                partial = cliEnvelope.partial || outputTruncated,
+                warnings = mergedWarnings,
+            )
+            displayOutput = cliEnvelope.result?.let { prettyJson.encodeToString(JsonElement.serializer(), it) }
+                ?: cliEnvelope.warnings.firstOrNull { it.level == WarningLevel.ERROR }?.message
+                ?: printed
+        } else {
+            parsedData = try {
+                if (trimmedPrinted.startsWith('{') || trimmedPrinted.startsWith('[')) {
+                    json.parseToJsonElement(trimmedPrinted)
+                } else {
+                    null
                 }
+            } catch (_: Exception) {
+                null
+            }
+            val envelopeWarnings = buildList {
+                if (outputTruncated) {
+                    add(EnvelopeWarning(WarningLevel.WARN, "OUTPUT_TRUNCATED", "标准输出超过上限已截断"))
+                }
+                if (tool.name == "audit" && code == 3) {
+                    addAll(extractAuditGateWarnings(printed, report))
+                }
+            }
+            val envelopePartial = outputTruncated || inferPartialFromPayload(tool.name, code, parsedData)
+            val envelopeErrorMessage = if (code != 0 && parsedData == null && !(code == 3 && outputTruncated)) {
+                printed.trim().take(512).ifEmpty { null }
+            } else {
+                null
+            }
+            envelope = MachineEnvelope.fromExitCode(
+                exitCode = code,
+                result = parsedData,
+                errorMessage = envelopeErrorMessage,
+                partial = envelopePartial,
+                warnings = envelopeWarnings,
+            )
+            displayOutput = printed
+        }
+        val text = buildString {
+            append(displayOutput)
+            if (report != null) {
+                val body = readBoundedText(report, REPORT_LIMIT + 1)
                 append("\n---\n").append(report.path).append("：\n\n")
                 append(if (body.length > REPORT_LIMIT) body.take(REPORT_LIMIT) + "\n…（截断，完整内容见文件）" else body)
             }
         }
         val structured = buildJsonObject {
             put("tool", tool.name); put("exitCode", code); put("status", if (code == 0) "completed" else "failed")
-            put("output", printed); put("outputTruncated", run.truncated || captured.length > CAPTURE_LIMIT)
+            put("output", displayOutput); put("outputTruncated", outputTruncated)
             out?.let {
                 val abs = File(it).absolutePath
                 if (tool.outputIsFile) {
@@ -525,18 +623,95 @@ object Mcp {
                 }
             }
             report?.let { put("reportPath", it.absolutePath) }
-            val parsedData = try {
-                if (printed.isNotBlank()) json.parseToJsonElement(printed.trim()) else null
-            } catch (_: Exception) {
-                null
-            }
             parsedData?.let { put("data", it) }
+            // v0.19.0 统一机器可读契约字段（完全向后兼容既有结构化字段）
+            put("schemaVersion", envelope.schemaVersion)
+            put("completed", envelope.completed)
+            put("supported", envelope.supported)
+            put("errorKind", envelope.errorKind.name)
+            put("partial", envelope.partial)
+            put("warnings", envelope.warningsJsonArray())
+            put("envelope", envelope.toJsonObject())
         }
         return buildJsonObject {
             putJsonArray("content") { add(buildJsonObject { put("type", "text"); put("text", text) }) }
             put("structuredContent", structured)
             put("isError", code != 0)
         }
+    }
+
+    /** 识别 CLI `--envelope` 输出的标准信封（仅当对象显式包含 `schemaVersion`、`completed`、`errorKind` 字段时解析）。 */
+    private fun tryParseCliEnvelope(trimmed: String): MachineEnvelope? {
+        if (!trimmed.startsWith('{')) return null
+        return try {
+            val obj = json.parseToJsonElement(trimmed) as? JsonObject ?: return null
+            if (!obj.containsKey("schemaVersion") || !obj.containsKey("completed") || !obj.containsKey("errorKind")) {
+                return null
+            }
+            MachineEnvelope.fromJson(trimmed)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 兜底路径按与 CLI 一致的真实命中语义推断 `partial`（0 命中全败时严格为 `false`，仅部分命中时为 `true`）。 */
+    private fun inferPartialFromPayload(toolName: String, exitCode: Int, payload: JsonElement?): Boolean {
+        if (exitCode != 3 || payload == null) return false
+        return when (toolName) {
+            "diagnose" -> (payload as? JsonArray)?.any { item ->
+                (item as? JsonObject)?.get("funnel")?.let { it as? JsonObject }
+                    ?.get("status")?.jsonPrimitive?.contentOrNull == "resolved"
+            } == true
+            "probe" -> (payload as? JsonObject)?.get("symbols")?.let { it as? JsonArray }?.any { row ->
+                (row as? JsonObject)?.get("current")?.let { it as? JsonObject }
+                    ?.get("status")?.jsonPrimitive?.contentOrNull == "resolved"
+            } == true
+            "audit" -> (payload as? JsonObject)?.get("builds")?.let { it as? JsonArray }?.any { b ->
+                ((b as? JsonObject)?.get("resolved")?.jsonPrimitive?.intOrNull ?: 0) > 0
+            } == true
+            else -> false
+        }
+    }
+
+    /** 有界流式读取报告文本，防止异常超大报告绕过 [REPORT_LIMIT] 导致堆爆炸。 */
+    private fun readBoundedText(file: File, maxChars: Int): String =
+        file.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buffer = CharArray(maxChars)
+            var count = 0
+            while (count < buffer.size) {
+                val n = reader.read(buffer, count, buffer.size - count)
+                if (n < 0) break
+                count += n
+            }
+            String(buffer, 0, count)
+        }
+
+    /** 从 `audit` 文本输出或本次生成的 `audit-report.md` 有界提取扩展门禁未通过告警，供非 `--envelope` / 截断兜底复用。 */
+    private fun extractAuditGateWarnings(printed: String, reportFile: File?): List<EnvelopeWarning> {
+        val source = when {
+            "## 扩展门禁未通过项" in printed -> printed
+            reportFile != null && reportFile.isFile -> try {
+                readBoundedText(reportFile, REPORT_LIMIT)
+            } catch (_: Exception) {
+                ""
+            }
+            else -> ""
+        }
+        val markerIdx = source.indexOf("## 扩展门禁未通过项")
+        if (markerIdx < 0) return emptyList()
+        val lines = source.substring(markerIdx).lineSequence().drop(1)
+        val out = ArrayList<EnvelopeWarning>()
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("## ")) break
+            if (trimmed.startsWith("- ")) {
+                val msg = trimmed.removePrefix("- ").trim()
+                if (msg.isNotEmpty()) {
+                    out += EnvelopeWarning(WarningLevel.ERROR, "AUDIT_GATE_FAILED", msg)
+                }
+            }
+        }
+        return out
     }
 
     private const val REPORT_LIMIT = 60_000
@@ -656,9 +831,32 @@ object Mcp {
         put("jsonrpc", "2.0"); put("id", id); put("result", result)
     }
 
-    private fun error(id: JsonElement, code: Int, message: String) = buildJsonObject {
+    private fun error(
+        id: JsonElement,
+        code: Int,
+        message: String,
+        errorKind: ErrorKind = MachineEnvelope.classifyJsonRpcError(code, message),
+    ) = buildJsonObject {
+        val env = MachineEnvelope.failure(
+            errorKind = errorKind,
+            message = message,
+            completed = false,
+            supported = errorKind != ErrorKind.UNSUPPORTED_FORMAT,
+        )
         put("jsonrpc", "2.0"); put("id", id)
-        putJsonObject("error") { put("code", code); put("message", message) }
+        putJsonObject("error") {
+            put("code", code)
+            put("message", message)
+            putJsonObject("data") {
+                put("schemaVersion", env.schemaVersion)
+                put("completed", env.completed)
+                put("supported", env.supported)
+                put("errorKind", env.errorKind.name)
+                put("partial", env.partial)
+                put("warnings", env.warningsJsonArray())
+                put("envelope", env.toJsonObject())
+            }
+        }
     }
 
     private fun send(output: PrintStream, msg: JsonObject) {

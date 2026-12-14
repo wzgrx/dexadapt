@@ -116,8 +116,10 @@ internal object NativeInspect {
         val blutterQueries = opts.all("blutter-query").filter { it.isNotEmpty() }.distinct()
 
         val report = inspect(target, libFilter, abiFilter, patterns, xrefs, dartPpOffsets, blutterPp, blutterQueries)
-        if (opts.flag("json")) {
-            println(json.encodeToString(Report.serializer(), report))
+        val useEnvelope = opts.flag("envelope")
+        if (opts.flag("json") || useEnvelope) {
+            val payload = json.encodeToString(Report.serializer(), report)
+            println(formatJsonOrEnvelope(payload, useEnvelope = useEnvelope, exitCode = 0))
         } else {
             println(renderText(report))
         }

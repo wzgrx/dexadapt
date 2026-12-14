@@ -79,6 +79,13 @@ class ContractMonitor(
 
     fun reason(id: String): String? = progress[id]?.reason
 
+    /** 原子读取单个符号的当前契约判定与原因，避免并发切换终态时读取不一致。 */
+    internal fun verdictAndReason(id: String): Pair<Verdict, String?> {
+        if (id !in contracts) return Verdict.PASSED to null
+        val p = progress[id] ?: return Verdict.OBSERVING to null
+        return synchronized(p) { p.verdict to p.reason }
+    }
+
     /** 已观察到的满足契约的调用次数。 */
     fun calls(id: String): Int = progress[id]?.calls ?: 0
 

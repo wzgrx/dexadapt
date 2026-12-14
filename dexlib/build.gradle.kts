@@ -5,6 +5,8 @@ plugins {
 dependencies {
     api(project(":core"))
     implementation(libs.dexlib2)
+    testImplementation(project(":apk-lite"))
+    testImplementation(project(":runtime"))
     testImplementation(libs.junit)
 }
 

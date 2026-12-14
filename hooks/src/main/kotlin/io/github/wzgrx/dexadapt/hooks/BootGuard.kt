@@ -63,6 +63,17 @@ class BootGuard @JvmOverloads constructor(
         readStateLocked()
     }
 
+    /** 结合本实例实际阈值与已裁决模式，无副作用读取当前冷启保护状态与有效模式。 */
+    internal fun currentStateAndMode(): Pair<StateSnapshot, BootMode> = synchronized(lock) {
+        val state = readStateLocked()
+        val mode = selectedMode ?: when {
+            state.strikes >= maxStrikes || state.selfStrikes >= maxSelfStrikes -> BootMode.BOOT_GUARD_TRIPPED
+            state.strikes == maxStrikes - 1 || state.selfStrikes == maxSelfStrikes - 1 -> BootMode.CONSERVATIVE
+            else -> BootMode.NORMAL
+        }
+        state to mode
+    }
+
     /** 裁决本次进程启动的运行模式并在首次进入 `NORMAL`/`CONSERVATIVE` 时加锁自增启动计数。 */
     fun selectBootMode(manualSafeMode: Boolean = false, masterEnabled: Boolean = true): BootMode = synchronized(lock) {
         if (!masterEnabled) {

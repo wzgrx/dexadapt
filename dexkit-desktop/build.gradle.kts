@@ -26,6 +26,7 @@ kotlin.sourceSets.named("main") { kotlin.srcDir(generateInfo) }
 
 dependencies {
     testImplementation(project(":dexlib"))
+    testImplementation(libs.dexlib2)
 }
 
 tasks.test {

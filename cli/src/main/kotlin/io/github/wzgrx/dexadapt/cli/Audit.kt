@@ -92,8 +92,22 @@ internal fun audit(opts: Opts): Int {
         }
         AtomicFiles.writeText(File(out, "audit-report.md"), md)
     }
-    if (opts.flag("json")) {
-        println(report.toJson())
+    val exitCode = if (report.passed && outcome.extraGateFailures.isEmpty()) 0 else 3
+    val useEnvelope = opts.flag("envelope")
+    if (opts.flag("json") || useEnvelope) {
+        val warnings = outcome.extraGateFailures.map { msg ->
+            EnvelopeWarning(WarningLevel.ERROR, "AUDIT_GATE_FAILED", msg)
+        }
+        val partial = exitCode != 0 && report.builds.any { it.resolved > 0 }
+        println(
+            formatJsonOrEnvelope(
+                payloadJson = report.toJson(),
+                useEnvelope = useEnvelope,
+                exitCode = exitCode,
+                partial = partial,
+                warnings = warnings,
+            ),
+        )
     } else {
         print(report.toMarkdown())
         if (outcome.extraGateFailures.isNotEmpty()) {
@@ -101,7 +115,7 @@ internal fun audit(opts: Opts): Int {
             outcome.extraGateFailures.forEach { println("- $it") }
         }
     }
-    return if (report.passed && outcome.extraGateFailures.isEmpty()) 0 else 3
+    return exitCode
 }
 
 internal data class AuditOutcome(
