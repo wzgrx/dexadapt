@@ -1,6 +1,9 @@
 package io.github.wzgrx.dexadapt.hooks
 
 import io.github.wzgrx.dexadapt.io.AtomicFiles
+import io.github.wzgrx.dexadapt.io.BoundedFileReads
+import io.github.wzgrx.dexadapt.io.BoundedStateFile
+import io.github.wzgrx.dexadapt.runtime.DiagnosticSanitizer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -8,46 +11,32 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.nio.file.Files
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.CancellationException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReferenceArray
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * 诊断日志与崩溃栈脱敏工具：
- * 在落盘或复制诊断包前剥离常见敏感凭据（Bearer Token、JWT、Cookie、Query 密钥参数、中国大陆手机号、邮箱等）。
+ * 委托至 `:runtime` 统一脱敏与有界异常堆栈格式化引擎 [DiagnosticSanitizer]，保留多行换行语义与全部公开入口签名。
  */
 object DiagnosticRedact {
-    private val JWT_REGEX = Regex("""eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}""")
-    private val BEARER_REGEX = Regex("""(?i)(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}""")
-    private val KV_SECRET_REGEX = Regex("""(?i)\b(token|access_token|refresh_token|access_key|secret|password|passwd|cookie|session|sessionid|authorization|auth|sid)\s*([=:])\s*([^\s,&;'"}\]]+)""")
-    private val EMAIL_REGEX = Regex("""\b[A-Za-z0-9._%+-]{2,}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""")
-    private val CN_PHONE_REGEX = Regex("""(?<!\d)1[3-9]\d{9}(?!\d)""")
+    /** 单次公开脱敏处理预算（防止畸形超大输入放大 CPU/内存开销）。 */
+    private const val MAX_REDACT_CHARS: Int = 65_536
 
-    /** 对任意文本（错误消息、堆栈、面包屑）执行确定性脱敏。 */
-    fun redact(text: String): String {
-        if (text.isEmpty()) return text
-        var out = JWT_REGEX.replace(text, "<redacted:jwt>")
-        out = BEARER_REGEX.replace(out) { m -> "${m.groupValues[1]} <redacted:cred>" }
-        out = KV_SECRET_REGEX.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}<redacted>" }
-        out = EMAIL_REGEX.replace(out, "<redacted:email>")
-        out = CN_PHONE_REGEX.replace(out, "<redacted:phone>")
-        return out
-    }
+    /** 对任意文本（错误消息、堆栈、面包屑）执行确定性脱敏（保留换行）。 */
+    fun redact(text: String): String =
+        DiagnosticSanitizer.redact(text = text, maxChars = MAX_REDACT_CHARS, preserveLineBreaks = true)
 
-    /** 格式化异常堆栈并脱敏（限长防日志爆炸）。 */
-    fun formatThrowable(throwable: Throwable, maxChars: Int = 16_384): String {
-        val sw = StringWriter()
-        throwable.printStackTrace(PrintWriter(sw))
-        return redact(sw.toString()).take(maxChars)
-    }
+    /** 直接有界格式化异常堆栈并逐段脱敏（限长防日志与 OOM 爆炸）。 */
+    fun formatThrowable(throwable: Throwable, maxChars: Int = 16_384): String =
+        DiagnosticSanitizer.formatThrowable(throwable = throwable, maxChars = maxChars)
 }
 
 /**
@@ -87,38 +76,121 @@ class FeatureQuarantineStore(
         val quarantinedUntilMs: Long,
     )
 
-    private val lock = Any()
-    private var state: StoreState = loadState()
+    private sealed class DiskReadResult {
+        data object NotFound : DiskReadResult()
+        data class Loaded(val state: StoreState) : DiskReadResult()
+        data object Failed : DiskReadResult()
+    }
+
+    private val lock = ReentrantLock()
+    @Volatile
+    private var state: StoreState = when (val initial = readStateFromDisk()) {
+        is DiskReadResult.Loaded -> initial.state
+        DiskReadResult.NotFound, DiskReadResult.Failed -> StoreState()
+    }
+
+    private inline fun <T> withInstanceLock(block: () -> T): T {
+        lock.lock()
+        try {
+            return block()
+        } finally {
+            lock.unlock()
+        }
+    }
 
     /** 查询功能当前是否处于隔离期（到期自动解除）。 */
-    fun isQuarantined(featureId: String, nowMs: Long = clockMs()): Boolean = synchronized(lock) {
-        val rec = state.features[featureId] ?: return@synchronized false
+    fun isQuarantined(featureId: String, nowMs: Long = clockMs()): Boolean = withInstanceLock {
+        refreshFromDiskLocked()
+        val rec = state.features[featureId] ?: return@withInstanceLock false
         rec.quarantinedUntilMs > nowMs
     }
 
     /** 返回当前所有仍在隔离期内的功能 ID 及解除时间戳。 */
-    fun quarantinedFeatures(nowMs: Long = clockMs()): Map<String, Long> = synchronized(lock) {
+    fun quarantinedFeatures(nowMs: Long = clockMs()): Map<String, Long> = withInstanceLock {
+        refreshFromDiskLocked()
         state.features.mapNotNull { (id, rec) ->
             if (rec.quarantinedUntilMs > nowMs) id to rec.quarantinedUntilMs else null
         }.toMap()
     }
 
-    /** 记录一次模块功能归因崩溃，按滑动窗口 2-Strike 规则决定是否进入持久化隔离。 */
-    fun recordStrike(featureId: String, reason: String, nowMs: Long = clockMs()): StrikeResult = synchronized(lock) {
-        val cutoff = nowMs - strikeWindowMs
-        val prev = state.features[featureId]
-        val recent = prev?.strikeTimestamps.orEmpty().filter { it >= cutoff } + nowMs
+    /**
+     * 记录一次模块功能归因崩溃，经有界共享截止时间锁（实例锁 + 路径锁 + 跨进程文件锁总等待严格不超过 [CRASH_LOCK_WAIT_MS]）
+     * 执行跨进程读改写；磁盘读取失败时绝不用空状态覆盖历史记录。
+     */
+    fun recordStrike(featureId: String, reason: String, nowMs: Long = clockMs()): StrikeResult {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CRASH_LOCK_WAIT_MS)
+        val cutoff = saturatingSub(nowMs, strikeWindowMs)
+        val safeReason = DiagnosticSanitizer.redact(reason, maxChars = MAX_REASON_CHARS, preserveLineBreaks = false)
+        val instanceLocked = try {
+            val remNanos = deadlineNanos - System.nanoTime()
+            if (remNanos <= 0L) false else lock.tryLock(remNanos, TimeUnit.NANOSECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        }
+        if (instanceLocked) {
+            try {
+                var result: StrikeResult? = null
+                val executed = if (deadlineNanos - System.nanoTime() > 0L) {
+                    withStoreLockUntil(deadlineNanos) {
+                        val latest = when (val disk = readStateFromDisk()) {
+                            is DiskReadResult.Loaded -> disk.state
+                            DiskReadResult.NotFound -> StoreState()
+                            DiskReadResult.Failed -> {
+                                // 读取失败时终止本次读改写，避免用空状态覆写磁盘历史隔离与 reset token
+                                return@withStoreLockUntil
+                            }
+                        }
+                        val prev = latest.features[featureId]
+                        val recent = (prev?.strikeTimestamps.orEmpty().filter { it >= cutoff } + nowMs).takeLast(MAX_STRIKE_HISTORY)
+                        val shouldQuarantine = recent.size >= strikesToQuarantine
+                        val targetUntil = saturatingAdd(nowMs, quarantineDurationMs)
+                        val until = if (shouldQuarantine) maxOf(prev?.quarantinedUntilMs ?: 0L, targetUntil) else (prev?.quarantinedUntilMs ?: 0L)
+                        val updated = LinkedHashMap(latest.features)
+                        updated[featureId] = FeatureRecord(
+                            strikeTimestamps = recent,
+                            quarantinedUntilMs = until,
+                            lastReason = safeReason,
+                        )
+                        val candidate = latest.copy(features = updated)
+                        val persisted = persistBoundedLocked(candidate, nowMs)
+                        if (persisted != null) {
+                            state = persisted
+                        }
+                        result = StrikeResult(
+                            featureId = featureId,
+                            strikesInWindow = recent.size,
+                            quarantined = until > nowMs,
+                            quarantinedUntilMs = until,
+                        )
+                    }
+                } else {
+                    false
+                }
+                val committed = result
+                if (executed && committed != null) {
+                    return committed
+                }
+                return computeFallbackStrike(state, featureId, cutoff, nowMs)
+            } finally {
+                lock.unlock()
+            }
+        }
+        // 崩溃期未能在有界预算内获取实例锁时，基于 @Volatile 内存快照尽力计算返回而不卡死崩溃链
+        return computeFallbackStrike(state, featureId, cutoff, nowMs)
+    }
+
+    private fun computeFallbackStrike(
+        snapshot: StoreState,
+        featureId: String,
+        cutoff: Long,
+        nowMs: Long,
+    ): StrikeResult {
+        val prev = snapshot.features[featureId]
+        val recent = (prev?.strikeTimestamps.orEmpty().filter { it >= cutoff } + nowMs).takeLast(MAX_STRIKE_HISTORY)
         val shouldQuarantine = recent.size >= strikesToQuarantine
-        val until = if (shouldQuarantine) maxOf(prev?.quarantinedUntilMs ?: 0L, nowMs + quarantineDurationMs) else (prev?.quarantinedUntilMs ?: 0L)
-        val updated = LinkedHashMap(state.features)
-        updated[featureId] = FeatureRecord(
-            strikeTimestamps = recent.takeLast(MAX_STRIKE_HISTORY),
-            quarantinedUntilMs = until,
-            lastReason = DiagnosticRedact.redact(reason).take(300),
-        )
-        state = state.copy(features = updated)
-        persistLocked()
-        StrikeResult(
+        val until = if (shouldQuarantine) maxOf(prev?.quarantinedUntilMs ?: 0L, saturatingAdd(nowMs, quarantineDurationMs)) else (prev?.quarantinedUntilMs ?: 0L)
+        return StrikeResult(
             featureId = featureId,
             strikesInWindow = recent.size,
             quarantined = until > nowMs,
@@ -126,38 +198,131 @@ class FeatureQuarantineStore(
         )
     }
 
-    /** 手动解除单个功能的隔离状态。 */
-    fun clearFeature(featureId: String): Boolean = synchronized(lock) {
-        if (featureId !in state.features) return@synchronized false
-        val updated = LinkedHashMap(state.features)
-        val _ = updated.remove(featureId)
-        state = state.copy(features = updated)
-        persistLocked()
-        true
+    /** 手动解除单个功能的隔离状态（先落盘再更新内存态）。 */
+    fun clearFeature(featureId: String): Boolean = withInstanceLock {
+        var cleared = false
+        val _ = withStoreLock(maxWaitMs = 0L) {
+            val latest = when (val disk = readStateFromDisk()) {
+                is DiskReadResult.Loaded -> disk.state
+                DiskReadResult.NotFound -> {
+                    state = StoreState()
+                    return@withStoreLock
+                }
+                DiskReadResult.Failed -> return@withStoreLock
+            }
+            if (featureId !in latest.features) {
+                state = latest
+                return@withStoreLock
+            }
+            val updated = LinkedHashMap(latest.features)
+            val _ = updated.remove(featureId)
+            val persisted = persistBoundedLocked(latest.copy(features = updated), clockMs())
+            if (persisted != null) {
+                state = persisted
+                cleared = true
+            }
+        }
+        cleared
     }
 
     /**
-     * 消费一个远端/配置下发的 [resetToken]：若该令牌尚未使用过，立即清空所有功能的隔离与违规计数并记录令牌，
-     * 返回 `true`；重复收到同一令牌返回 `false`（幂等）。
+     * 消费一个远端/配置下发的 [resetToken]：若该令牌尚未使用过，先原子落盘清空所有功能的隔离与违规计数并记录令牌，
+     * 成功后再提交内存态并返回 `true`；重复收到同一令牌返回 `false`（幂等）。
      */
     fun applyResetToken(resetToken: String): Boolean {
         val clean = resetToken.trim()
         if (clean.isEmpty()) return false
-        return synchronized(lock) {
-            if (clean in state.appliedResetTokens) return@synchronized false
-            val tokens = (state.appliedResetTokens + clean).takeLast(MAX_RESET_TOKENS)
-            state = StoreState(appliedResetTokens = tokens, features = emptyMap())
-            persistLocked()
-            true
+        return withInstanceLock {
+            var applied = false
+            val _ = withStoreLock(maxWaitMs = 0L) {
+                val latest = when (val disk = readStateFromDisk()) {
+                    is DiskReadResult.Loaded -> disk.state
+                    DiskReadResult.NotFound -> StoreState()
+                    DiskReadResult.Failed -> return@withStoreLock
+                }
+                if (clean in latest.appliedResetTokens) {
+                    state = latest
+                    return@withStoreLock
+                }
+                val tokens = (latest.appliedResetTokens + clean).takeLast(MAX_RESET_TOKENS)
+                val persisted = persistBoundedLocked(StoreState(appliedResetTokens = tokens, features = emptyMap()), clockMs())
+                if (persisted != null) {
+                    state = persisted
+                    applied = true
+                }
+            }
+            applied
         }
     }
 
-    private fun loadState(): StoreState {
-        if (Files.isSymbolicLink(file.toPath()) || !file.isFile || file.length() !in 1..MAX_STORE_BYTES) return StoreState()
+    private fun refreshFromDiskLocked() {
+        when (val disk = readStateFromDisk()) {
+            is DiskReadResult.Loaded -> state = disk.state
+            DiskReadResult.NotFound -> state = StoreState()
+            DiskReadResult.Failed -> {
+                // IO 或解析失败时保留现有内存快照，绝不覆写为空态
+            }
+        }
+    }
+
+    private fun withStoreLockUntil(deadlineNanos: Long, block: () -> Unit): Boolean {
         return try {
-            val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+            val parent = file.parentFile?.toPath()
+            if (parent != null && Files.exists(parent) && Files.isSymbolicLink(parent)) return false
+            BoundedStateFile.withFileLockUntil(file, deadlineNanos = deadlineNanos) {
+                block()
+                true
+            } ?: false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Exception) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+    }
+
+    private fun withStoreLock(maxWaitMs: Long, block: () -> Unit): Boolean {
+        return try {
+            val parent = file.parentFile?.toPath()
+            if (parent != null && Files.exists(parent) && Files.isSymbolicLink(parent)) return false
+            BoundedStateFile.withFileLock(file, maxWaitMs = maxWaitMs) {
+                block()
+                true
+            } ?: false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Exception) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+    }
+
+    private fun readStateFromDisk(): DiskReadResult {
+        val path = file.toPath()
+        if (Files.isSymbolicLink(path)) return DiskReadResult.Failed
+        if (!Files.exists(path)) return DiskReadResult.NotFound
+        if (!Files.isRegularFile(path)) return DiskReadResult.Failed
+        return try {
+            val raw = BoundedFileReads.readUtf8(file, MAX_STORE_BYTES)
+            // 刚创建的 0 字节空文件（如 createTempFile/newFile）视为尚未初始化；非空空白或损坏 JSON 视为读取失败
+            if (raw.isEmpty()) return DiskReadResult.NotFound
+            if (raw.isBlank()) return DiskReadResult.Failed
+            val root = json.parseToJsonElement(raw).jsonObject
             val tokens = (root["appliedResetTokens"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.takeLast(MAX_RESET_TOKENS)
                 .orEmpty()
             val featuresObj = root["features"] as? JsonObject
             val features = LinkedHashMap<String, FeatureRecord>()
@@ -166,53 +331,109 @@ class FeatureQuarantineStore(
                     val obj = elem as? JsonObject ?: continue
                     val strikes = (obj["strikeTimestamps"] as? JsonArray)
                         ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull }
+                        ?.takeLast(MAX_STRIKE_HISTORY)
                         .orEmpty()
                     val until = (obj["quarantinedUntilMs"] as? JsonPrimitive)?.longOrNull ?: 0L
-                    val reason = (obj["lastReason"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val reason = (obj["lastReason"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(MAX_REASON_CHARS)
                     features[id] = FeatureRecord(strikes, until, reason)
                 }
             }
-            StoreState(tokens, features)
+            DiskReadResult.Loaded(StoreState(tokens, features))
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
-            StoreState()
+            DiskReadResult.Failed
+        } catch (_: LinkageError) {
+            DiskReadResult.Failed
         }
     }
 
-    private fun persistLocked() {
-        try {
-            val obj = buildJsonObject {
-                if (state.appliedResetTokens.isNotEmpty()) {
-                    put("appliedResetTokens", buildJsonArray { state.appliedResetTokens.forEach { add(JsonPrimitive(it)) } })
-                }
-                put(
-                    "features",
-                    buildJsonObject {
-                        for ((id, rec) in state.features.toSortedMap()) {
-                            put(
-                                id,
-                                buildJsonObject {
-                                    put("strikeTimestamps", buildJsonArray { rec.strikeTimestamps.forEach { add(JsonPrimitive(it)) } })
-                                    put("quarantinedUntilMs", JsonPrimitive(rec.quarantinedUntilMs))
-                                    if (rec.lastReason.isNotEmpty()) put("lastReason", JsonPrimitive(rec.lastReason))
-                                },
-                            )
-                        }
-                    },
-                )
+    private fun persistBoundedLocked(candidate: StoreState, nowMs: Long): StoreState? {
+        return try {
+            if (Files.isSymbolicLink(file.toPath())) return null
+            val bounded = enforceStoreBudget(candidate, nowMs)
+            val payload = encodeStateJson(bounded)
+            if (payload.toByteArray(Charsets.UTF_8).size.toLong() > MAX_STORE_BYTES) {
+                return null
             }
-            if (Files.isSymbolicLink(file.toPath())) return
-            AtomicFiles.writeText(file, obj.toString(), fsync = true)
+            AtomicFiles.writeText(file, payload, fsync = true)
+            bounded
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (e: VirtualMachineError) {
             throw e
-        } catch (_: Throwable) {
-            // 崩溃路径落盘失败绝不覆盖主异常
+        } catch (_: Exception) {
+            null
+        } catch (_: LinkageError) {
+            null
         }
+    }
+
+    /** 严格裁剪功能数量、历史长度与总 UTF-8 字节数，绝不落盘超出自身读取上限 [MAX_STORE_BYTES] 的文件。 */
+    private fun enforceStoreBudget(candidate: StoreState, nowMs: Long): StoreState {
+        val tokens = candidate.appliedResetTokens.takeLast(MAX_RESET_TOKENS)
+        val sortedEntries = candidate.features.entries
+            .map { (id, rec) ->
+                id to FeatureRecord(
+                    strikeTimestamps = rec.strikeTimestamps.takeLast(MAX_STRIKE_HISTORY),
+                    quarantinedUntilMs = rec.quarantinedUntilMs,
+                    lastReason = rec.lastReason.take(MAX_REASON_CHARS),
+                )
+            }
+            // 保留活跃隔离及最近发生故障的功能，优先淘汰已过期且最久远条目
+            .sortedWith(
+                compareByDescending<Pair<String, FeatureRecord>> { (_, rec) -> rec.quarantinedUntilMs > nowMs }
+                    .thenByDescending { (_, rec) -> rec.strikeTimestamps.maxOrNull() ?: rec.quarantinedUntilMs }
+                    .thenBy { (id, _) -> id },
+            )
+            .take(MAX_FEATURES)
+            .toMutableList()
+
+        while (true) {
+            val map = LinkedHashMap<String, FeatureRecord>(sortedEntries.size)
+            for ((id, rec) in sortedEntries) {
+                map[id] = rec
+            }
+            val trial = StoreState(appliedResetTokens = tokens, features = map)
+            val bytes = encodeStateJson(trial).toByteArray(Charsets.UTF_8).size.toLong()
+            if (bytes <= MAX_STORE_BYTES || sortedEntries.isEmpty()) {
+                return trial
+            }
+            // 超出字节预算时按确定性淘汰末尾最旧条目
+            val _ = sortedEntries.removeAt(sortedEntries.lastIndex)
+        }
+    }
+
+    private fun encodeStateJson(s: StoreState): String {
+        val obj = buildJsonObject {
+            if (s.appliedResetTokens.isNotEmpty()) {
+                put("appliedResetTokens", buildJsonArray { s.appliedResetTokens.forEach { add(JsonPrimitive(it)) } })
+            }
+            put(
+                "features",
+                buildJsonObject {
+                    for ((id, rec) in s.features.toSortedMap()) {
+                        put(
+                            id,
+                            buildJsonObject {
+                                put("strikeTimestamps", buildJsonArray { rec.strikeTimestamps.forEach { add(JsonPrimitive(it)) } })
+                                put("quarantinedUntilMs", JsonPrimitive(rec.quarantinedUntilMs))
+                                if (rec.lastReason.isNotEmpty()) put("lastReason", JsonPrimitive(rec.lastReason))
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        return obj.toString()
     }
 
     companion object {
@@ -221,8 +442,21 @@ class FeatureQuarantineStore(
         const val DEFAULT_QUARANTINE_DURATION_MS = 6L * 3600_000L
         private const val MAX_STRIKE_HISTORY = 16
         private const val MAX_RESET_TOKENS = 32
+        private const val MAX_FEATURES = 256
+        private const val MAX_REASON_CHARS = 300
         private const val MAX_STORE_BYTES = 512L * 1024L
+        private const val CRASH_LOCK_WAIT_MS = 250L
         private val json = Json { prettyPrint = false; ignoreUnknownKeys = true; encodeDefaults = false }
+
+        private fun saturatingAdd(a: Long, b: Long): Long {
+            if (b <= 0L) return a
+            return if (Long.MAX_VALUE - a < b) Long.MAX_VALUE else a + b
+        }
+
+        private fun saturatingSub(a: Long, b: Long): Long {
+            if (b <= 0L) return a
+            return if (a < Long.MIN_VALUE + b) Long.MIN_VALUE else a - b
+        }
     }
 }
 
@@ -486,28 +720,56 @@ class JavaCrashBlackboxHandler(
     )
 
     private val lock = Any()
+
     @Volatile
-    private var installed = false
+    internal var dispatchState: CrashDispatchState = CrashDispatchState.UNINSTALLED
+        private set
+
+    // 线程局部重入相位存储（允许内部单测注入初始化 OOM 故障以验证外层必转发原异常）
+    private val dispatchPhase = ThreadLocal<Int>()
+    // 预分配零堆分配的最小转发路径线程守卫（专用于 VME 与 ThreadLocal 不可用场景，彻底杜绝环路递归与二次分配）
+    private val minimalForwardThreads = AtomicReferenceArray<Thread>(MAX_MINIMAL_CONCURRENT_THREADS)
     @Volatile
-    private var initialPrevious: Thread.UncaughtExceptionHandler? = null
-    @Volatile
-    private var currentDelegate: Thread.UncaughtExceptionHandler? = null
-    private val inDispatch = ThreadLocal.withInitial { false }
+    internal var testPhaseStore: PhaseStore? = null
+
+    internal interface PhaseStore {
+        fun get(): Int
+        fun set(phase: Int)
+        fun remove()
+    }
+
+    private fun readPhase(): Int {
+        val custom = testPhaseStore
+        return if (custom != null) custom.get() else (dispatchPhase.get() ?: PHASE_IDLE)
+    }
+
+    private fun writePhase(phase: Int) {
+        val custom = testPhaseStore
+        if (custom != null) custom.set(phase) else dispatchPhase.set(phase)
+    }
+
+    private fun clearPhase() {
+        val custom = testPhaseStore
+        if (custom != null) custom.remove() else dispatchPhase.remove()
+    }
 
     /** 第一阶段安装：挂接为当前全局默认异常处理器。 */
     fun install() {
         synchronized(lock) {
-            if (installed) {
+            val current = dispatchState
+            if (current.installed) {
                 ensureTopOfChainLocked()
                 return
             }
             val prev = getDefaultHandler()
-            if (prev !== this) {
-                initialPrevious = prev
-                currentDelegate = prev
-            }
+            val safePrev = if (prev != null && !containsSelfInChain(prev)) prev else current.initial
+            dispatchState = CrashDispatchState(
+                installed = true,
+                initial = safePrev,
+                delegate = safePrev,
+                generation = current.generation + 1L,
+            )
             setDefaultHandler(this)
-            installed = true
         }
     }
 
@@ -516,7 +778,7 @@ class JavaCrashBlackboxHandler(
      * 若宿主晚启动的 SDK（如 Bugly / Matrix）覆写了全局默认处理器，将其纳入代理链并重新置顶自己。
      */
     fun ensureTopOfChain(): Boolean = synchronized(lock) {
-        if (!installed) {
+        if (!dispatchState.installed) {
             install()
             return@synchronized true
         }
@@ -526,66 +788,183 @@ class JavaCrashBlackboxHandler(
     private fun ensureTopOfChainLocked(): Boolean {
         val top = getDefaultHandler()
         if (top === this) return false
-        if (top != null && !containsSelfInChain(top)) {
-            currentDelegate = top
-        }
+        val current = dispatchState
+        val nextDelegate = if (top != null && !containsSelfInChain(top)) top else current.delegate
+        dispatchState = CrashDispatchState(
+            installed = true,
+            initial = current.initial,
+            delegate = nextDelegate,
+            generation = current.generation + 1L,
+        )
         setDefaultHandler(this)
         return true
     }
 
+    /** 仅对 DexAdapt 自身持有的处理器包装链做有界环路检测，不对第三方不透明处理器作反射假设。 */
     private fun containsSelfInChain(handler: Thread.UncaughtExceptionHandler): Boolean {
-        return handler === this
+        var cur: Thread.UncaughtExceptionHandler? = handler
+        var hops = 0
+        while (cur != null && hops < MAX_CHAIN_HOPS) {
+            if (cur === this) return true
+            if (cur is JavaCrashBlackboxHandler) {
+                val st = cur.dispatchState
+                if (st.delegate === this || st.initial === this) return true
+                cur = st.delegate
+            } else {
+                return false
+            }
+            hops++
+        }
+        return false
     }
 
-    /** 卸载并恢复最初的前任处理器。 */
+    /** 卸载并恢复最初的前任处理器；若当前默认处理器已被其他组件接管，则绝不覆盖后来者。 */
     fun uninstall() {
         synchronized(lock) {
-            if (!installed) return
+            val current = dispatchState
+            if (!current.installed) return
             if (getDefaultHandler() === this) {
-                setDefaultHandler(initialPrevious)
+                setDefaultHandler(current.initial)
             }
-            installed = false
+            dispatchState = CrashDispatchState(
+                installed = false,
+                initial = current.initial,
+                delegate = current.delegate,
+                generation = current.generation + 1L,
+            )
         }
     }
 
     override fun uncaughtException(t: Thread, e: Throwable) {
-        // 防链式环路无限递归守卫
-        if (inDispatch.get() == true) {
-            val fallback = initialPrevious
-            if (fallback != null && fallback !== this) {
-                fallback.uncaughtException(t, e)
-            }
+        // 1. 零分配原子读取代理快照，确定本次主代理与可信最初前任
+        val snapshot = dispatchState
+        val primaryDelegate = snapshot.delegate?.takeIf { it !== this }
+        val initialHandler = snapshot.initial?.takeIf { it !== this }
+        val fallbackDelegate = initialHandler?.takeIf { it !== primaryDelegate }
+        val minimalTarget = initialHandler ?: primaryDelegate
+
+        // 2. VirtualMachineError（OOM/StackOverflowError 等）：严格走零分配最小转发路径，不触碰可能分配的 ThreadLocal
+        if (e is VirtualMachineError) {
+            forwardMinimallyWithoutAllocation(t, e, minimalTarget)
             return
         }
-        inDispatch.set(true)
+
+        // 3. 将 ThreadLocal 状态管理与黑匣子记录全部纳入最外层保护区，确保任何异常（含 OOM）都必安全转发且不无限回流
+        var previousPhase = PHASE_IDLE
+        var phaseTracked = false
+        var forwardTarget: Thread.UncaughtExceptionHandler? = minimalTarget
+        var useMinimalGuard = false
         try {
-            recordBlackboxSafely(t, e)
+            previousPhase = readPhase()
+            when (previousPhase) {
+                PHASE_IDLE -> {
+                    writePhase(PHASE_RECORDING)
+                    phaseTracked = true
+                    recordBlackboxSafely(t, e)
+                    try {
+                        writePhase(PHASE_FORWARDING)
+                        forwardTarget = primaryDelegate ?: initialHandler
+                    } catch (_: Throwable) {
+                        // 相位写回失败时启用零分配环路守卫，并统一转发至最小目标（initialHandler ?: primaryDelegate），绝不吞掉原始崩溃
+                        forwardTarget = minimalTarget
+                        useMinimalGuard = true
+                    }
+                }
+                PHASE_RECORDING, PHASE_FORWARDING -> {
+                    // 代理回调或记录期重入：跳过重复记录，且绝不再次调用同一主代理
+                    writePhase(PHASE_FALLBACK)
+                    phaseTracked = true
+                    forwardTarget = fallbackDelegate
+                }
+                else -> {
+                    // PHASE_FALLBACK 再次回流：立即停止递归
+                    forwardTarget = null
+                    return
+                }
+            }
+        } catch (_: Throwable) {
+            // 相位存储不可用（例如 ThreadLocal 初始化持续 OOM）：启用零分配环路守卫并统一转发至最小目标；
+            // 已处于记录/转发阶段的重入仍遵守代理去重规则，绝不重复调用主代理。
+            useMinimalGuard = true
+            forwardTarget = when (previousPhase) {
+                PHASE_IDLE -> minimalTarget
+                PHASE_RECORDING, PHASE_FORWARDING -> fallbackDelegate
+                else -> null
+            }
         } finally {
-            val delegate = currentDelegate
+            val target = forwardTarget
             try {
-                if (delegate != null && delegate !== this) {
-                    delegate.uncaughtException(t, e)
-                } else {
-                    val initPrev = initialPrevious
-                    if (initPrev != null && initPrev !== this) {
-                        initPrev.uncaughtException(t, e)
+                if (target != null && target !== this) {
+                    if (useMinimalGuard) {
+                        forwardMinimallyWithoutAllocation(t, e, target)
+                    } else {
+                        target.uncaughtException(t, e)
                     }
                 }
             } finally {
-                inDispatch.remove()
+                if (phaseTracked) {
+                    try {
+                        if (previousPhase == PHASE_IDLE) {
+                            clearPhase()
+                        } else {
+                            writePhase(previousPhase)
+                        }
+                    } catch (_: Throwable) {
+                        // 尽力清理线程状态，绝不覆盖原异常转发结果
+                    }
+                }
             }
+        }
+    }
+
+    /**
+     * 零堆分配最小转发路径：使用预分配线程槽检测同线程环路回流，
+     * 既不触发 [ThreadLocal] 分配，也确保即使目标处理器回调自身也会在首跳立即终止递归。
+     */
+    private fun forwardMinimallyWithoutAllocation(
+        t: Thread,
+        e: Throwable,
+        target: Thread.UncaughtExceptionHandler?,
+    ) {
+        if (target == null || target === this) return
+        val slots = minimalForwardThreads
+        val len = slots.length()
+        for (i in 0 until len) {
+            if (slots.get(i) === t) return
+        }
+        var claimed = -1
+        for (i in 0 until len) {
+            if (slots.compareAndSet(i, null, t)) {
+                claimed = i
+                break
+            }
+        }
+        // 并发槽位全部耗尽时无法登记当前线程环路守卫，直接中止转发以杜绝无界递归 StackOverflowError
+        if (claimed < 0) return
+        try {
+            target.uncaughtException(t, e)
+        } finally {
+            slots.compareAndSet(claimed, t, null)
         }
     }
 
     private fun recordBlackboxSafely(t: Thread, e: Throwable) {
         try {
             val now = clockMs()
+            val rawBreadcrumb = recentBreadcrumbProvider()
+            val safeBreadcrumb = rawBreadcrumb?.let { b ->
+                CrashGuard.Breadcrumb(
+                    featureId = DiagnosticSanitizer.redact(b.featureId, maxChars = 96, preserveLineBreaks = false),
+                    detail = DiagnosticSanitizer.redact(b.detail, maxChars = 256, preserveLineBreaks = false),
+                    timestampMs = b.timestampMs,
+                )
+            }
             val attr = CrashGuard.attribute(
                 thread = t,
                 throwable = e,
                 moduleClassLoader = moduleClassLoader,
                 activeStack = activeStack,
-                recentBreadcrumb = recentBreadcrumbProvider(),
+                recentBreadcrumb = safeBreadcrumb,
                 nowMs = now,
             )
             var quarantinedNow = false
@@ -596,8 +975,9 @@ class JavaCrashBlackboxHandler(
                     quarantinedNow = res.quarantined
                 }
             }
+            val safeThreadName = DiagnosticSanitizer.redact(t.name, maxChars = 128, preserveLineBreaks = false)
             val record = BlackboxRecord(
-                threadName = t.name,
+                threadName = safeThreadName,
                 attribution = attr,
                 quarantinedNow = quarantinedNow,
                 redactedStackTrace = DiagnosticRedact.formatThrowable(e),
@@ -605,7 +985,16 @@ class JavaCrashBlackboxHandler(
             )
             onBlackboxRecord(record)
         } catch (_: Throwable) {
-            // 黑匣子记录异常绝不阻断原异常链
+            // 崩溃黑匣子边界：记录失败（含 OOM / 回调故障）绝不阻断最外层原异常链转发
         }
+    }
+
+    companion object {
+        private const val PHASE_IDLE = 0
+        private const val PHASE_RECORDING = 1
+        private const val PHASE_FORWARDING = 2
+        private const val PHASE_FALLBACK = 3
+        private const val MAX_CHAIN_HOPS = 16
+        private const val MAX_MINIMAL_CONCURRENT_THREADS = 16
     }
 }

@@ -73,6 +73,85 @@ object StagedAdaptation {
         return listOf(first, remaining).filter { it.isNotEmpty() }
     }
 
+    /**
+     * 基于完整 [Catalog] 以符号 ID 集合规划分阶段批次（DA20-10）：
+     * 统一纳入普通单目标符号、多命中符号（[Catalog.multiSymbols]）、前置依赖、耦合原子组与联合求解组闭包。
+     */
+    fun planIds(
+        catalog: Catalog,
+        priorityIds: Set<String>,
+    ): List<Set<String>> {
+        val problems = catalog.problems()
+        require(problems.isEmpty()) { problems.joinToString("\n") }
+        val allIds = LinkedHashSet<String>(catalog.symbols.size + catalog.multiSymbols.size)
+        val byId = HashMap<String, Symbol>(catalog.symbols.size)
+        for (s in catalog.symbols) {
+            allIds.add(s.id)
+            byId[s.id] = s
+        }
+        val multiById = HashMap<String, io.github.wzgrx.dexadapt.MultiSymbol>(catalog.multiSymbols.size)
+        for (ms in catalog.multiSymbols) {
+            allIds.add(ms.id)
+            multiById[ms.id] = ms
+        }
+        if (allIds.isEmpty()) return emptyList()
+        if (priorityIds.isEmpty()) return listOf(allIds)
+
+        val coupledIndex = HashMap<String, MutableList<List<String>>>()
+        for (cg in catalog.coupledGroups) {
+            for (memberId in cg.symbolIds) {
+                coupledIndex.getOrPut(memberId) { ArrayList() } += cg.symbolIds
+            }
+        }
+        val jointIndex = HashMap<String, MutableList<List<String>>>()
+        for (jg in catalog.jointGroups) {
+            val memberIds = jg.members.map { it.id }
+            for (memberId in memberIds) {
+                jointIndex.getOrPut(memberId) { ArrayList() } += memberIds
+            }
+        }
+
+        val closure = LinkedHashSet<String>()
+        val queue = ArrayDeque<String>()
+        fun enqueue(id: String) {
+            require(id in allIds) { "功能引用了未知符号：$id" }
+            if (closure.add(id)) queue.addLast(id)
+        }
+        for (id in priorityIds) enqueue(id)
+        while (queue.isNotEmpty()) {
+            val curId = queue.removeFirst()
+            val sym = byId[curId]
+            if (sym != null) {
+                for ((_, dep) in SymbolGraph.dependencies(sym)) {
+                    val depId = requireNotNull(dep).id
+                    if (depId in allIds && closure.add(depId)) queue.addLast(depId)
+                }
+            } else {
+                val ms = multiById[curId]
+                if (ms != null) {
+                    for ((_, dep) in SymbolGraph.dependencies(ms)) {
+                        val depId = requireNotNull(dep).id
+                        if (depId in allIds && closure.add(depId)) queue.addLast(depId)
+                    }
+                }
+            }
+            for (groupIds in coupledIndex[curId].orEmpty()) {
+                for (peerId in groupIds) {
+                    if (peerId in allIds && closure.add(peerId)) queue.addLast(peerId)
+                }
+            }
+            for (groupIds in jointIndex[curId].orEmpty()) {
+                for (peerId in groupIds) {
+                    if (peerId in allIds && closure.add(peerId)) queue.addLast(peerId)
+                }
+            }
+        }
+
+        val first = allIds.filterTo(LinkedHashSet()) { it in closure }
+        val rest = allIds.filterTo(LinkedHashSet()) { it !in closure }
+        return listOf(first, rest).filter { it.isNotEmpty() }
+    }
+
     /** 面向纯单目标符号列表的既有分阶段入口（100% 向后兼容）。 */
     fun scan(
         request: UpgradeCoordinator.Request,

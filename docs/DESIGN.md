@@ -524,3 +524,52 @@ SymbolLinker 用同一次查表拿到实际成员，验证接收者、参数个�
 宿主在后台有限重订阅，通知 UID 和服务代际仍重新验证，不靠重新触发功能恢复订阅。
 
 缓存依赖命中按阶段汇总次数，不逐次分配计时样本；关闭计时保持原解析快路径。读取租约使用独立的跨进程单调时钟，不能受计时采集开关影响。
+
+---
+
+## 20. 可靠性架构、跨版本 Warm-Start 与消费契约（0.20.0）
+
+### 20.1 跨版本候选验证与增量求解
+
+历史版本符号表（如宿主从 `12260` 升级至 `12280`）仅作为候选提示（`seed`），绝不直接信任复用。`WarmStart` 要求在当前版本完整候选空间内重新证明等价性：
+- `CandidateLookup` 为数据源提供 `contains(candidate): Boolean?` 存在性探针（`null` 表示无能力，保守回退标准求解）；
+- 仅对完整候选空间可精确验证的符号（精确 `ClassSymbol.name`、所属类已验证的有界 `MethodSymbol`/`FieldSymbol`、`AliasSymbol`）在当前代码内执行唯一性复验，能够发现当前版本新增竞争候选；
+- 联合求解组、未验证依赖闭包、显式 pin、历史 `missing` 与 `absent` 一律不直接继承；通过 `ResolutionDependencyGraph` 以 `O(V + E)` 计算依赖与原子组失效闭包，仅对差量集合执行预取与标准求解，保证与冷扫 `SymbolResolver.table(catalog)` 100% 语义等价。
+
+### 20.2 解析会话及分阶段一致性
+
+`SymbolResolver` 对每次目录解析创建隔离会话（`createCatalogSession`），防止复用同一解析器实例先后处理不同 `Catalog` 时残留 `coupledGroups`/`multiSymbols`/`jointGroups` 或结果缓存。`tableIncrementally(catalog, seed, priorityIds, onStage, onProgress)` 将优先批与完整批统一在单次数据源会话内执行：
+- 联合求解组按阶段延迟执行（优先批不提前触发非优先批联合求解）；
+- 阶段回调交付独立深拷贝快照且 `staged=true, partial=true`；完整交付才允许进入持久化缓存；
+- `AndroidHostAdapterCoordinator.adaptIncrementally` 与 `HostDexKitAdaptEngine.scanIncrementally` 共享该单会话管线，进度回调严格单调不归零。
+
+### 20.3 全仓异常分类与中断传播矩阵
+
+`:core` 提供零协程依赖的 `SafeCatching`（`catchingNonFatal`、`catchingNonFatalOrNull`、`runDiagnosticCallback`），全仓统一遵守以下异常边界矩阵：
+
+| 执行边界 | 普通异常 | 取消 (`CancellationException`) | 中断 (`InterruptedException`) | VM 严重错误 (`VirtualMachineError`) |
+|---|---|---|---|---|
+| `catchingNonFatal` | `Result.failure` | 重抛 | 恢复中断位并重抛 | 重抛 |
+| 普通诊断回调 | 隔离 | 重抛 | 恢复中断位并重抛 | 重抛 |
+| 宿主原方法调用 | 原样传播 | 原样传播 | 保留异常与中断状态 | 原样传播 |
+| Hook 模块业务 (`SafeHook`) | 按既有降级策略 | 释放探针后传播 | 释放探针后恢复并传播 | 最小清理后传播 |
+| 事务安装 (`BindingTransaction`) | 回滚 | 回滚后传播 | 回滚后恢复并传播 | 保持确定的暂停终止态 |
+| 事务清理 / 回滚 | 继续独立清理 | 延迟传播 | 恢复中断位并延迟传播 | 紧急终止 |
+| 后台线程最终边界 | 按职责隔离或报告 | 正常退出 | 恢复中断位并退出 | 传播 |
+| 黑匣子记录 (`CrashGuard`) | 尽力隔离 | 保证原异常转发 | 保留状态并保证原异常转发 | 最小路径优先保证原异常转发 |
+| 调度提交 (`UpgradeCoordinator`) | 明确报告失败 | 传播 | 恢复中断位并传播 | 传播 |
+
+### 20.4 事务回滚与资源所有权
+
+- `BindingTransaction` 在最外层保护 `pause(true)`，记录是否产生未明局部副作用（如 `UNINSTALLING_OLD` 失败）；回滚阶段通过 `RollbackFailures.addSuppressedSafe` 聚合多个清理失败（防自抑制），遇到取消或中断时继续完成剩余独立句柄清理后再延迟重抛；遇到 `VirtualMachineError` 立即保持暂停态终止。
+- `SafeHook.InstallRecorder.installIsolated` 为每次安装事务创建独立局部句柄集合，消除并发安装共享全局列表导致的跨线程误回滚，并确保回滚期间单个句柄取消失败不泄漏其余句柄。
+
+### 20.5 崩溃处理器转发契约与多进程状态一致性
+
+- `JavaCrashBlackboxHandler` 以单一 `@Volatile` `CrashDispatchState` 快照发布安装状态与代理引用，最外层 `try/finally` 确保即便 `ThreadLocal` 初始化、时钟、面包屑、隔离存储或记录回调抛出 OOM，原始异常仍必交付前任处理器；原异常为 `VirtualMachineError` 时走零重分配最小路径；通过四态（`IDLE`/`RECORDING`/`FORWARDING`/`FALLBACK`）防重入与有界代理环检测杜绝二次记录或死循环。
+- `BoundedStateFile` 结合进程内引用计数路径互斥锁与跨进程 `.lock` 文件通道锁（崩溃路径支持有界超时），确保 `BootGuard`（防碰撞 SHA-256 摘要文件名 + v1 一次性只读迁移）与 `FeatureQuarantineStore` 全部遵循“先原子落盘、后提交内存态”，杜绝并发多进程丢失 strike 或写入失败污染内存。
+
+### 20.6 R8 消费者规则、BOM 与 Maven 消费约定
+
+- `dexadapt-hooks` JAR 内嵌 `META-INF/proguard/dexadapt-hooks.pro`，精确声明五组 `compileOnly` 可选框架的 `-dontwarn` 规则，既保证下游 Android Release 开 R8 零手写规则即通过，又不掩盖其他真实缺失类错误。
+- 新增 `io.github.wzgrx.dexadapt:dexadapt-bom`（`java-platform`）对齐 8 个公开库版本且不引入运行时依赖；独立验证脚本 `scripts/verify-maven-consumer.{ps1,sh}` 同时验证 POM-only、Gradle Metadata、BOM、`runtime`/`apk-lite` 零 `apksig` 及真实 Android Release R8 消费构建。

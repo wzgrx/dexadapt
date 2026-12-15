@@ -1,6 +1,12 @@
 # DexAdapt
 
-当前版本：[0.19.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.19.0)。
+当前版本：[0.20.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.20.0)。
+
+- **v0.20.0 生产级可靠性加固、跨版本 Warm-Start 增量解析、R8 开箱消费与 BOM 对齐（100% 向后兼容、0 BREAKING ABI）**：
+  - **R8 消费规则与统一 BOM（`DA20-01` / `DA20-18` / `DA20-20`）**：`dexadapt-hooks` 内嵌 `META-INF/proguard/dexadapt-hooks.pro` 精准声明 5 组可选框架 `-dontwarn`，下游 Android Release 开 R8 零手写规则即过；新增 `:bom`（`io.github.wzgrx.dexadapt:dexadapt-bom`）对齐 8 个公开库版本；独立消费者校验脚本补齐 POM-only + GMM 双模式、BOM、`runtime` 零 `apksig` 及真实 Android Release R8 实测与全套负向自检。
+  - **全仓异常边界、崩溃黑匣子、SafeHook、事务回滚与状态一致性（`DA20-02`–`DA20-08`）**：新增 `SafeCatching` 统一传播 `VirtualMachineError`/`CancellationException`/`InterruptedException`（恢复中断位）；加固 `JavaCrashBlackboxHandler`（最外层 `finally` 必转发、OOM 最小路径、四态防重入）、`SafeHook`（探针必归还、单次结算防诊断异常二次记账）、`BindingTransaction` & `InstallRecorder.installIsolated`、`UpgradeCoordinator`（拒绝可恢复、同步执行器迭代排空、无锁序环）、`BootGuard`/`FeatureQuarantineStore`（跨进程文件锁 + 先落盘后提交内存）与 `SymbolTableValidator` 统一表身份结构门禁。
+  - **跨版本 Warm-Start 增量解析与单会话分阶段管线（`DA20-09`–`DA20-11`）**：新增 `CandidateLookup`、`WarmStart` 完整候选空间等价证明与 `O(V+E)` 闭包差量补扫、`SymbolResolver.tableIncrementally` 单会话隔离与按阶段延迟联合求解、贯通 `AndroidHostAdapterCoordinator.adaptIncrementally` 与 `HostDexKitAdaptEngine.scanIncrementally`（阶段表绝不污染完整表缓存）。
+  - **并发资源治理与统一诊断脱敏（`DA20-12`–`DA20-17` / `DA20-19`）**：`InstalledDexIdentityCache` 票据中断即停与代际 CAS；`HostScanDispatcher` 有界队列与 `BoundedFileReads` 流式预算；`MainThreadAnrWatchdog` 单调耗时与生命周期复验；`WeakIdentityStateStore` 消除 `LegacyXposedBridge`/`YukiHooks` 值相等与锁竞争；统一 `DiagnosticSanitizer`（含连续空格/任意词数用户目录脱敏与 `BoundedThrowableFormatter`）及 `DiagnosticSummary.Builder` 确定性无序合并。
 
 - **v0.19.0 验证体系、性能基准、诊断契约与 CI 确定性全面升级（100% 向后兼容、0 BREAKING ABI）**：
   - **DA-05（CI 确定性与 Android SDK 完整元组选择）**：`settings.gradle.kts` 升级为完整 `(major, minor, extension)` 数值元组排序（精确识别 `android-37.2`/`36-ext15`/`35`）、支持 `DEXADAPT_ANDROID_JAR` / `DEXADAPT_ANDROID_PLATFORM` 显式覆盖与配置期路径日志输出；`.github/workflows/ci.yml` 消除 Windows SDK 静默跳过分支，清晰划分为 `jvm-only`、`android-enabled`（Linux + Windows 强制校验 14 模块）与 `release-verify` 三条确定性门禁路径。
@@ -37,7 +43,7 @@ DexAdapt 让 Hook 点只写一次、跟着版本走：升级时告诉你变了�
 - [哔哩净界](https://github.com/wzgrx/BiliClear)（哔哩哔哩模块）：本轮验证 9 个国内版和 Google Play 版 APK，
   宿主里本来就没有的部分用 `absentIn` 标出来，不算适配失败。
 
-设计方案见 [docs/DESIGN.md](docs/DESIGN.md)，查询语法见 [docs/SPEC.md](docs/SPEC.md)，14 模块支持分级与持久化格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)，测试跳过账本见 [docs/TEST_SKIP_LEDGER.md](docs/TEST_SKIP_LEDGER.md)。
+设计方案见 [docs/DESIGN.md](docs/DESIGN.md)，查询语法见 [docs/SPEC.md](docs/SPEC.md)，15 模块支持分级与持久化格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)，测试跳过账本见 [docs/TEST_SKIP_LEDGER.md](docs/TEST_SKIP_LEDGER.md)。
 
 ## 思路
 
@@ -76,7 +82,8 @@ DexAdapt 让 Hook 点只写一次、跟着版本走：升级时告诉你变了�
 | `diff` | 升级分析：包和清单、代码、网络接口、字符串、混淆映射（含宽容分桶与 R8 合并类）、模块视角、方法体相似度、Hook 风险（含 `R8_MERGED_CLASS` 与 `deoptimizeCandidates`）、原生库 ELF/Build-ID/符号大小/Flutter 漂移 |
 | `synth` | `suggest`（自动写查询与漏斗消歧）、`repair`（瓶颈导向放宽、`MethodVariant` 与负向排斥修查询） |
 | `libs` | 开源库识别：Maven 官方构件 `BitSet` 无上限版本指纹库、版本判断、类对应 |
-| `hooks` | 生产级 Hook 框架适配：`SafeHook`、`ActiveHookStack` + `CrashGuard` + `FeatureQuarantineStore` + `BlackBoxFlightRecorder` + `BootGuard` + `MainThreadAnrWatchdog`、libxposed API 102（含 `deoptimizeCallers`）、传统 Xposed API、YukiHookAPI、EzXHelper、`KavaRefBridge`（框架 compileOnly，不打包） |
+| `hooks` | 生产级 Hook 框架适配：`SafeHook`、`ActiveHookStack` + `CrashGuard` + `FeatureQuarantineStore` + `BlackBoxFlightRecorder` + `BootGuard` + `MainThreadAnrWatchdog`、libxposed API 102（含 `deoptimizeCallers`）、传统 Xposed API、YukiHookAPI、EzXHelper、`KavaRefBridge`（框架 compileOnly，内嵌 R8 消费者规则） |
+| `bom` | `java-platform` 版本对齐 BOM（`io.github.wzgrx.dexadapt:dexadapt-bom`），统一约束全部 8 个公开库模块版本，零运行时依赖 |
 | `cli` | 命令行和 MCP 服务（含 `diagnose`、`native-inspect`、`align-dex`、`audit` 等） |
 | `jadx-plugin` | jadx 插件：右键类 / 方法 / 字段生成 YAML 或 Kotlin DSL 查询，支持 Split-APK 提示 |
 

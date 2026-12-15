@@ -5,11 +5,10 @@ import de.robv.android.xposed.XC_MethodReplacement
 import de.robv.android.xposed.XposedBridge
 import io.github.wzgrx.dexadapt.hooks.ActiveHookStack
 import io.github.wzgrx.dexadapt.hooks.SafeHook
+import io.github.wzgrx.dexadapt.hooks.WeakIdentityStateStore
 import io.github.wzgrx.dexadapt.runtime.HookCircuitBreaker
 import io.github.wzgrx.dexadapt.runtime.SymbolHooks
 import java.lang.reflect.InvocationTargetException
-import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.CancellationException
 
 /**
@@ -77,19 +76,19 @@ internal object LegacyXposedBridge {
     }
 
     internal class StateStore {
-        private val map = Collections.synchronizedMap(WeakHashMap<Any, CallState>())
+        private val store = WeakIdentityStateStore<CallState>()
 
         fun put(param: Any, state: CallState) {
-            map[param] = state
+            store.put(param, state)
         }
 
-        fun take(param: Any): CallState? = map.remove(param)
+        fun take(param: Any): CallState? = store.take(param)
 
         fun clear(param: Any) {
-            val _ = map.remove(param)
+            store.clear(param)
         }
 
-        internal fun sizeForTest(): Int = map.size
+        internal fun sizeForTest(): Int = store.sizeForTest()
     }
 
     internal fun createMethodHook(
@@ -167,6 +166,11 @@ internal object LegacyXposedBridge {
             states.clear(param)
             breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
             throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            states.clear(param)
+            breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
+            throw e
         } catch (e: VirtualMachineError) {
             states.clear(param)
             breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
@@ -229,6 +233,10 @@ internal object LegacyXposedBridge {
             breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
             adapter.setThrowable(param, ht.hostCause)
         } catch (e: CancellationException) {
+            breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
             throw e
         } catch (e: VirtualMachineError) {

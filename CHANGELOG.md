@@ -1,5 +1,35 @@
 # 更新日志
 
+## 0.20.0 · 生产级可靠性架构加固、跨版本 Warm-Start 增量解析、R8 开箱消费与 BOM 统一版本对齐
+
+> **升级提示**：本版本保持 8 个公开库模块 **0 BREAKING ABI / 0 删除声明** 兼容；因内部修改了 `SymbolResolver` 与 `DexKit` 增量解析路径，下游模块如使用 `DexAdaptEngine.RESOLVER_DIGEST` 绑定缓存摘要需同步更新解析代码摘要；若消费方以旧版本内联调用 `SafeHook.InstallRecorder.installTransaction`，推荐随 v0.20.0 重新编译以获得非内联 `installIsolated` 隔离回滚实现。
+
+- **R8 消费规则与统一版本对齐（`DA20-01`、`DA20-18`、`DA20-20`）**：
+  - `dexadapt-hooks` JAR 内嵌 `META-INF/proguard/dexadapt-hooks.pro` 消费者规则，精准覆盖 5 组可选 Hook 框架（`de.robv.android.xposed.**`、`io.github.libxposed.api.**`、`com.highcapable.yukihookapi.**`、`com.highcapable.kavaref.**`、`com.github.kyuubiran.ezxhelper.**`），下游 Android Release 启用 R8 时无需手写任何 `-dontwarn` 即可开箱编译；同时为 `hooks/build.gradle.kts` `AarClasses` 补齐缺失 `classes.jar` 显式报错。
+  - 新增 `:bom`（`io.github.wzgrx.dexadapt:dexadapt-bom`，`java-platform`）对齐全部 8 个公开库模块版本约束且不拉入任何运行时依赖。
+  - 全面升级 `scripts/verify-maven-consumer.ps1` 与 `scripts/verify-maven-consumer.sh`：发布全部 9 个公开制品至隔离临时仓库，新增 `runtime` POM 全范围禁 `apksig`、POM-only（`mavenPom()` + `ignoreGradleMetadataRedirection()`）与 Gradle Metadata（`gradleMetadata()`）双路径消费矩阵、BOM 独立/对齐消费、全部负向元数据自检，以及真实 Android Release R8 零手写 `-dontwarn` 压缩构建与负向缺失类校验。
+- **全仓异常策略、崩溃黑匣子、SafeHook 与事务回滚加固（`DA20-02`、`DA20-03`、`DA20-04`、`DA20-05`）**：
+  - `:core` 新增统一异常边界工具 `SafeCatching`（`catchingNonFatal`、`catchingNonFatalOrNull`、`runDiagnosticCallback`），纯 JVM 零协程依赖；全仓统一传播 `VirtualMachineError`、`CancellationException` 与 `InterruptedException`（并自动恢复线程中断标志），杜绝扫描或调度中断被静默转为普通失败。
+  - `JavaCrashBlackboxHandler` 升级为单一 `@Volatile` `CrashDispatchState` 快照、最外层 `finally` 原异常链必转发（覆盖 `ThreadLocal`/状态初始化 OOM）、原异常为 `VirtualMachineError` 走最小路径跳过高分配记录、四态重入保护（`IDLE`/`RECORDING`/`FORWARDING`/`FALLBACK`）与有界代理链环检测。
+  - `SafeHook` 重构 `ChainCall` 四态机（保留合法 `null` 与 `VirtualMachineError` 终态、拒绝 `INVOKING` 重入），分离业务执行、单次探针结算与诊断隔离三阶段，彻底修复 `activeStack.push()` 异常或中断/取消导致的半开探针泄漏与诊断异常二次记账，无监听器热路径零 `HookEvidence`/值比较开销。
+  - `BindingTransaction` 将 `pause(true)` 纳入保护区、引入 `RollbackFailures.addSuppressedSafe` 防自抑制、回滚遇取消/中断继续独立清理并延迟传播原异常、遇 `VirtualMachineError` 紧急终止保持暂停态；`SafeHook.InstallRecorder` 新增非内联 `installIsolated` 提供单次调用独立回滚缓冲并消除跨线程误回滚。
+- **调度锁序、多进程状态一致性与统一表校验（`DA20-06`、`DA20-07`、`DA20-08`）**：
+  - `UpgradeCoordinator` 引入 `ScheduleState` 四态机（`IDLE`/`SCHEDULED`/`DRAINING`/`RESCHEDULE_REQUIRED`）与引用计数 `HostCommitQueue`，修复执行器拒绝后队列卡死、同步执行器递归溢出及跨包嵌套循环等待，并保证过时代际绝不确认或落盘覆写新代际；`AndroidHostAdapterCoordinator` 包锁同步改为引用计数释放。
+  - `:core` 新增 `BoundedStateFile`（进程内引用计数路径锁 + 跨进程 `.lock` 文件锁 + 崩溃路径有界等待）；`BootGuard` 与 `FeatureQuarantineStore` 全部改为先原子落盘成功再提交内存态，`BootGuard` 采用防碰撞摘要文件名（支持 v1 一次性只读迁移）与饱和计数，`FeatureQuarantineStore` 实施溢出安全截止时间与确定性体积裁剪。
+  - `:runtime` 新增统一入口 `SymbolTableValidator`（`requireConsistent` / `requireComplete` / `requireStaged`），贯通 `AdaptPolicy`、`UpgradeCoordinator`、`AndroidHostAdapterCoordinator` 与 `HostDexKitAdaptEngine`，从源头拦截标志冲突、集合交集、空白 ID、内部符号泄漏与身份漂移。
+- **跨版本 Warm-Start 增量解析与单会话分阶段管线（`DA20-09`、`DA20-10`、`DA20-11`）**：
+  - `:core` 新增 `CandidateLookup`、`ResolutionDependencyGraph`、`IncrementalResolutionPlan` 与 `WarmStart`，在当前版本完整候选空间内重新证明历史候选等价性并按 `O(V+E)` 依赖/原子组闭包计算差量补扫，经 10,000 种子差分测试证明与完整冷扫 100% 语义等价。
+  - `SymbolResolver` 引入单会话 `createCatalogSession` 消除跨目录配置污染，新增 `tableIncrementally(catalog, seed, priorityIds, onStage, onProgress)` 共享单次会话、按阶段延迟求解 `JointGroup`、输出独立不可变阶段快照并保持进度单调不归零。
+  - `:runtime` 新增 `WarmSeedProvider` 与 `StagedAdaptation.planIds`；`:android-runtime` 新增 `CatalogScanRunner` 与 `AndroidHostAdapterCoordinator.adaptIncrementally`；`:dexkit` 新增 `DexKitCandidateLookup` 与 `HostDexKitAdaptEngine.scanIncrementally`，全链路贯通单会话分阶段 + Warm-Start 且严格阻止阶段表进入完整表缓存。
+- **并发与资源边界治理（`DA20-12`、`DA20-13`、`DA20-14`、`DA20-15`）**：
+  - `InstalledDexIdentityCache` 采用 `SlotState(generation, entry)` 原子 CAS 发布，票据等待遇中断立即终止（绝不回落重型摘要），并增加单调截止时间与迭代上限。
+  - `:core` 新增 `BoundedFileReads` 流式预算读取；`:dexkit` 新增 `HostScanDispatcher`（有界队列 16、同身份合并、旧任务取代、取消释放引用、不关闭外部执行器），`HostDexKitAdaptEngine` 接入单调冷却与中断不记冷却。
+  - `MainThreadAnrWatchdog` 采用 `AtomicBoolean` 幂等触发、单调时长计算、中断退出恢复标志及捕获/发射前后生命周期代际复验。
+  - `:hooks` 新增 `WeakIdentityStateStore`（`ConcurrentHashMap` + `WeakIdentityKey` + `ReferenceQueue` 有界回收）替换 `LegacyXposedBridge` 与 `YukiHooks` 中的 `WeakHashMap`，消除值相等碰撞与热路径全局锁竞争。
+- **统一诊断脱敏、用户目录边界与确定性 Builder（`DA20-16`、`DA20-17`、`DA20-19`）**：
+  - `:runtime` 新增 `DiagnosticSanitizer` 与 `BoundedThrowableFormatter` 统一 `:runtime` / `:hooks` 全部脱敏规则并集（含线性受限路径段扫描器，完整覆盖 Windows/Unix 任意词数与连续空格用户目录且不跨行、幂等、脱敏失败永不回吐原文）及有界堆栈格式化（深度 8、单异常 64 帧、suppressed 总数 8、总字符 16 KiB、循环引用检测）。
+  - `DiagnosticSummary.Builder` 重构为显式/自动分槽无序合并、饱和纳秒累计、`build()` 统一单次脱敏与同优先级确定性裁决（经 10,000 种子随机乱序排列属性测试验证输出完全一致）。
+
 ## 0.19.0 · 验证体系、性能基准、诊断契约、持久化兼容矩阵与 CI 确定性全面升级
 
 - **DA-05（CI 确定性与 Android SDK 平台版本元组选择）**：

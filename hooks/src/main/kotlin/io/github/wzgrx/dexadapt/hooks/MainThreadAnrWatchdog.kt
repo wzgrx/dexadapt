@@ -58,11 +58,14 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
         ANR_CRITICAL,
     }
 
-    private class Probe(val sentAtMs: Long, val epoch: Long) {
+    private class Probe(val sentAtMs: Long, val sentAtNanos: Long, val epoch: Long) {
         val acked = AtomicBoolean(false)
-        var warnEmitted: Boolean = false
-        var criticalEmitted: Boolean = false
+        val warnEmitted = AtomicBoolean(false)
+        val criticalEmitted = AtomicBoolean(false)
     }
+
+    // 生产环境使用默认墙钟时以 System.nanoTime() 计算单调阻塞耗时，规避 NTP 回拨；测试注入假时钟时沿用 clockMs 差值
+    private val useMonotonicDuration: Boolean = clockMs == DEFAULT_CLOCK_MS
 
     private val lock = ReentrantLock()
     private val wakeCondition = lock.newCondition()
@@ -157,6 +160,10 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
                 } catch (_: CancellationException) {
                     // 取消信号转换为优雅退出，绝不流入线程未捕获异常处理器
                     break
+                } catch (_: InterruptedException) {
+                    // 单拍中断必须恢复中断标志并退出工作线程（DA20-14）
+                    Thread.currentThread().interrupt()
+                    break
                 } catch (_: Exception) {
                     // 单拍探测/诊断受控异常隔离，不中断看门狗主循环
                 } catch (_: LinkageError) {
@@ -210,6 +217,9 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             isDebuggerConnected()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
         } catch (_: Exception) {
             false
         } catch (_: LinkageError) {
@@ -221,13 +231,14 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
         }
 
         val now = clockMs()
+        val nowNanos = System.nanoTime()
         val current = pendingProbe.get()
         if (current != null && current.epoch != epoch) {
             val _ = pendingProbe.compareAndSet(current, null)
         }
         val activeProbe = current?.takeIf { it.epoch == epoch }
         if (activeProbe == null || activeProbe.acked.get()) {
-            val next = Probe(now, epoch)
+            val next = Probe(now, nowNanos, epoch)
             lock.lock()
             val installed = try {
                 if (!isEpochActive(epoch)) {
@@ -242,9 +253,17 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             if (!installed) return null
 
             val posted = try {
-                postToMainThread(Runnable { next.acked.set(true) })
+                postToMainThread(Runnable {
+                    if (lifecycleEpoch.get() == epoch) {
+                        next.acked.set(true)
+                    }
+                })
             } catch (e: CancellationException) {
                 val _ = pendingProbe.compareAndSet(next, null)
+                throw e
+            } catch (e: InterruptedException) {
+                val _ = pendingProbe.compareAndSet(next, null)
+                Thread.currentThread().interrupt()
                 throw e
             } catch (_: Exception) {
                 false
@@ -261,17 +280,32 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             return null
         }
 
-        val blockedMs = (now - activeProbe.sentAtMs).coerceAtLeast(0L)
-        if (blockedMs >= anrThresholdMs && !activeProbe.criticalEmitted) {
-            activeProbe.criticalEmitted = true
-            activeProbe.warnEmitted = true
+        val blockedMs = if (useMonotonicDuration) {
+            ((nowNanos - activeProbe.sentAtNanos) / 1_000_000L).coerceAtLeast(0L)
+        } else {
+            (now - activeProbe.sentAtMs).coerceAtLeast(0L)
+        }
+        if (blockedMs >= anrThresholdMs && activeProbe.criticalEmitted.compareAndSet(false, true)) {
+            activeProbe.warnEmitted.set(true)
             return captureAndEmit(Severity.ANR_CRITICAL, blockedMs, now, epoch, activeProbe)
         }
-        if (blockedMs >= warnThresholdMs && !activeProbe.warnEmitted) {
-            activeProbe.warnEmitted = true
+        if (blockedMs >= warnThresholdMs && activeProbe.warnEmitted.compareAndSet(false, true)) {
             return captureAndEmit(Severity.ANR_WARNING, blockedMs, now, epoch, activeProbe)
         }
         return null
+    }
+
+    private inline fun <T> safeAnrStep(default: T, block: () -> T): T = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw e
+    } catch (_: Exception) {
+        default
+    } catch (_: LinkageError) {
+        default
     }
 
     private fun captureAndEmit(
@@ -282,71 +316,27 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
         probe: Probe,
     ): AnrEvent? {
         if (!isEpochActive(expectedEpoch) || probe.acked.get()) return null
-        val mainThread = try {
-            mainThreadProvider()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } catch (_: LinkageError) {
-            null
-        }
-        val stackFrames = try {
-            mainThread?.stackTrace ?: emptyArray()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyArray()
-        } catch (_: LinkageError) {
-            emptyArray()
-        }
+        val mainThread = safeAnrStep(null) { mainThreadProvider() }
+        val stackFrames = safeAnrStep(emptyArray<StackTraceElement>()) { mainThread?.stackTrace ?: emptyArray() }
         val activeFrames = if (mainThread != null) {
-            try {
-                activeStack?.snapshot(mainThread).orEmpty()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            } catch (_: LinkageError) {
-                emptyList()
-            }
+            safeAnrStep(emptyList()) { activeStack?.snapshot(mainThread).orEmpty() }
         } else {
             emptyList()
         }
-        val stackText = try {
+        val stackText = safeAnrStep("") {
             DiagnosticRedact.redact(stackFrames.joinToString("\n") { "    at $it" }).take(16_384)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            ""
-        } catch (_: LinkageError) {
-            ""
         }
         val summary = "${severity.name}: main thread blocked ${durationMs}ms"
         val attr = if (moduleClassLoader != null) {
-            try {
+            safeAnrStep(null) {
                 CrashGuard.attributeStackTrace(
                     stackTrace = stackFrames,
                     moduleClassLoader = moduleClassLoader,
                     activeFrames = activeFrames,
-                    recentBreadcrumb = try {
-                        flightRecorder?.latestBreadcrumb()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    } catch (_: LinkageError) {
-                        null
-                    },
+                    recentBreadcrumb = safeAnrStep(null) { flightRecorder?.latestBreadcrumb() },
                     nowMs = nowMs,
                     summary = summary,
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            } catch (_: LinkageError) {
-                null
             }
         } else {
             null
@@ -359,27 +349,11 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
         if (severity == Severity.ANR_CRITICAL && attr != null && attr.shouldQuarantine && quarantineStore != null) {
             val fid = attr.featureId
             if (fid != null) {
-                quarantinedNow = try {
-                    quarantineStore.recordStrike(fid, summary, nowMs).quarantined
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
-                } catch (_: LinkageError) {
-                    false
-                }
+                quarantinedNow = safeAnrStep(false) { quarantineStore.recordStrike(fid, summary, nowMs).quarantined }
             }
         }
 
-        val recentBreadcrumbs = try {
-            flightRecorder?.snapshotBreadcrumbs().orEmpty()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyList()
-        } catch (_: LinkageError) {
-            emptyList()
-        }
+        val recentBreadcrumbs = safeAnrStep(emptyList()) { flightRecorder?.snapshotBreadcrumbs().orEmpty() }
         val snapshot = BlackBoxFlightRecorder.AnrSnapshot(
             timestampMs = nowMs,
             processName = processName,
@@ -393,15 +367,8 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             redactedMainStack = stackText,
             recentBreadcrumbs = recentBreadcrumbs,
         )
-        try {
-            flightRecorder?.appendAnrBlackboxSync(snapshot)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // 黑匣子写入异常不影响看门狗继续运行
-        } catch (_: LinkageError) {
-        }
-        try {
+        safeAnrStep(Unit) { flightRecorder?.appendAnrBlackboxSync(snapshot) }
+        safeAnrStep(Unit) {
             flightRecorder?.record(
                 level = if (severity == Severity.ANR_CRITICAL) BlackBoxFlightRecorder.Level.ANR else BlackBoxFlightRecorder.Level.WARN,
                 category = "anr_watchdog",
@@ -410,10 +377,6 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
                 message = summary,
                 syncFlush = severity == Severity.ANR_CRITICAL,
             )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        } catch (_: LinkageError) {
         }
 
         val event = AnrEvent(
@@ -425,14 +388,7 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             redactedMainStack = stackText,
         )
         if (!isEpochActive(expectedEpoch) || probe.acked.get()) return null
-        try {
-            onAnrCaptured?.invoke(event)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // 回调异常不影响看门狗主循环
-        } catch (_: LinkageError) {
-        }
+        safeAnrStep(Unit) { onAnrCaptured?.invoke(event) }
         return event
     }
 
@@ -442,6 +398,7 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
         const val DEFAULT_WARN_THRESHOLD_MS: Long = 2_500L
         const val DEFAULT_ANR_THRESHOLD_MS: Long = 4_500L
         const val DEFAULT_POLL_INTERVAL_MS: Long = 500L
+        private val DEFAULT_CLOCK_MS: () -> Long = System::currentTimeMillis
 
         private fun defaultDebuggerConnected(): Boolean {
             return try {

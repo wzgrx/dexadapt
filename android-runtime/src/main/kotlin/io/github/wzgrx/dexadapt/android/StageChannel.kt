@@ -94,6 +94,9 @@ object StageChannel {
                         onAttach(endpoint) { removeEntry(pkg, list, entry) }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
                     } catch (e: VirtualMachineError) {
                         throw e
                     } catch (_: Throwable) {
@@ -140,6 +143,9 @@ object StageChannel {
             try {
                 onDetach(endpoint)
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
                 throw e
             } catch (e: VirtualMachineError) {
                 throw e
@@ -266,6 +272,9 @@ object StageChannel {
                                         remove(pkg, target)
                                     }
                                 } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: InterruptedException) {
+                                    Thread.currentThread().interrupt()
                                     throw e
                                 } catch (e: VirtualMachineError) {
                                     throw e

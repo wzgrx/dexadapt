@@ -119,60 +119,131 @@ object BindingTransaction {
         val failed = ArrayList<String>()
         val uninstalledOld = ArrayList<Node>(hot.size)
         val installedNew = ArrayList<Node>(hot.size)
-        var tableReplaced = false
+        var paused = false
+        var tableReplaceAttempted = false
         var rollbackBroken = false
+        var ambiguousSideEffect = false
         // 默认保持暂停，仅在确认完整提交或彻底干净回滚后才允许在 finally 放行
         var resumeOnExit = false
-        pause(true)
 
-        fun rollbackAfterFailure(): Boolean {
-            // 1. 仅卸载本次新表下实际已经安装过的节点
+        fun rollbackAfterFailure(primary: Throwable?): Throwable? {
+            var deferredControl: Throwable? = null
+            var deferredFatal: Throwable? = null
+            var interruptedDuringRollback = false
+
+            fun recordControlError(err: Throwable) {
+                if (primary != null) {
+                    RollbackFailures.addSuppressedSafe(primary, err)
+                } else if (deferredControl == null) {
+                    deferredControl = err
+                } else {
+                    RollbackFailures.addSuppressedSafe(deferredControl, err)
+                }
+            }
+
+            fun recordFatalError(err: Throwable) {
+                if (primary != null) {
+                    RollbackFailures.addSuppressedSafe(primary, err)
+                } else if (deferredFatal == null) {
+                    deferredFatal = err
+                } else {
+                    RollbackFailures.addSuppressedSafe(deferredFatal, err)
+                }
+            }
+
+            // 1. 逆序卸载本次新表下实际已经安装过的节点：遇取消/中断/单节点异常不中止剩余清理
             for (node in installedNew.asReversed()) {
                 try {
                     node.uninstall()
-                } catch (e: CancellationException) {
+                } catch (vm: VirtualMachineError) {
                     rollbackBroken = true
-                    throw e
-                } catch (e: VirtualMachineError) {
+                    if (primary != null) RollbackFailures.addSuppressedSafe(vm, primary)
+                    throw vm
+                } catch (ie: InterruptedException) {
                     rollbackBroken = true
-                    throw e
+                    interruptedDuringRollback = true
+                    Thread.currentThread().interrupt()
+                    failed += "uninstall:${node.id}:${ie.javaClass.simpleName}"
+                    recordControlError(ie)
+                } catch (ce: CancellationException) {
+                    rollbackBroken = true
+                    failed += "uninstall:${node.id}:${ce.javaClass.simpleName}"
+                    recordControlError(ce)
+                } catch (e: Exception) {
+                    rollbackBroken = true
+                    failed += "uninstall:${node.id}:${e.javaClass.simpleName}"
+                    if (primary != null) RollbackFailures.addSuppressedSafe(primary, e)
                 } catch (t: Throwable) {
                     rollbackBroken = true
                     failed += "uninstall:${node.id}:${t.javaClass.simpleName}"
+                    recordFatalError(t)
                 }
             }
-            // 2. 仅当表已切换时才恢复旧表，且确认旧表恢复成功后再决定是否重装旧节点
-            var oldTableActive = !tableReplaced
-            if (tableReplaced) {
+
+            // 2. 只要尝试过切表即恢复旧表，确保旧表在可能发生部分副作用时回到确定旧态
+            var oldTableActive = !tableReplaceAttempted
+            if (tableReplaceAttempted) {
                 try {
                     replace(old)
                     oldTableActive = true
-                } catch (e: CancellationException) {
+                } catch (vm: VirtualMachineError) {
                     rollbackBroken = true
-                    throw e
-                } catch (e: VirtualMachineError) {
+                    if (primary != null) RollbackFailures.addSuppressedSafe(vm, primary)
+                    throw vm
+                } catch (ie: InterruptedException) {
                     rollbackBroken = true
-                    throw e
+                    oldTableActive = false
+                    interruptedDuringRollback = true
+                    Thread.currentThread().interrupt()
+                    failed += "restore-table:${ie.javaClass.simpleName}"
+                    recordControlError(ie)
+                } catch (ce: CancellationException) {
+                    rollbackBroken = true
+                    oldTableActive = false
+                    failed += "restore-table:${ce.javaClass.simpleName}"
+                    recordControlError(ce)
+                } catch (e: Exception) {
+                    rollbackBroken = true
+                    oldTableActive = false
+                    failed += "restore-table:${e.javaClass.simpleName}"
+                    if (primary != null) RollbackFailures.addSuppressedSafe(primary, e)
                 } catch (t: Throwable) {
                     rollbackBroken = true
                     oldTableActive = false
                     failed += "restore-table:${t.javaClass.simpleName}"
+                    recordFatalError(t)
                 }
             }
-            // 3. 只有旧表确认生效且新节点已干净卸载时，才按原顺序重装曾被卸载的旧节点
-            if (oldTableActive && !rollbackBroken) {
+
+            // 3. 只有旧表确认恢复且新节点已全部干净卸载时，才按原顺序重装曾被卸载的旧节点；
+            //    单个旧节点重装遇取消/中断/异常时继续尝试其余独立旧节点，但保持 rollbackBroken=true 禁止自动恢复运行。
+            val canRestoreOldNodes = oldTableActive && !rollbackBroken
+            if (canRestoreOldNodes) {
                 for (node in uninstalledOld.asReversed()) {
                     var restoreError: Throwable? = null
                     val ok = try {
                         node.install()
-                    } catch (e: CancellationException) {
+                    } catch (vm: VirtualMachineError) {
                         rollbackBroken = true
-                        throw e
-                    } catch (e: VirtualMachineError) {
-                        rollbackBroken = true
-                        throw e
+                        if (primary != null) RollbackFailures.addSuppressedSafe(vm, primary)
+                        throw vm
+                    } catch (ie: InterruptedException) {
+                        interruptedDuringRollback = true
+                        Thread.currentThread().interrupt()
+                        restoreError = ie
+                        recordControlError(ie)
+                        false
+                    } catch (ce: CancellationException) {
+                        restoreError = ce
+                        recordControlError(ce)
+                        false
+                    } catch (e: Exception) {
+                        restoreError = e
+                        if (primary != null) RollbackFailures.addSuppressedSafe(primary, e)
+                        false
                     } catch (t: Throwable) {
                         restoreError = t
+                        recordFatalError(t)
                         false
                     }
                     if (!ok) {
@@ -182,30 +253,46 @@ object BindingTransaction {
                         } else {
                             "restore:${node.id}"
                         }
-                        // 非普通 Exception（如 LinkageError）须保留原异常传播，同时 resumeOnExit 保持 false
-                        if (restoreError != null && restoreError !is Exception) {
-                            throw restoreError
-                        }
                     }
                 }
             } else if (!oldTableActive) {
                 rollbackBroken = true
                 failed += "rollback-failed:old-table-unrestored"
             }
+
+            if (ambiguousSideEffect) {
+                rollbackBroken = true
+            }
             if (rollbackBroken && failed.none(::isRollbackFailureEntry)) {
                 failed += "rollback-failed:incomplete"
             }
-            return !rollbackBroken
+            if (interruptedDuringRollback) {
+                Thread.currentThread().interrupt()
+            }
+            return deferredFatal ?: deferredControl
         }
 
+        var exitingThrowable: Throwable? = null
         try {
+            pause(true)
+            paused = true
+            var activePhase = "UNINSTALLING_OLD"
             try {
                 for (node in hot.asReversed()) {
-                    node.uninstall()
-                    uninstalledOld += node
+                    try {
+                        node.uninstall()
+                        uninstalledOld += node
+                    } catch (t: Throwable) {
+                        // 卸载旧节点期间抛错可能已产生部分副作用，禁止自动恢复运行
+                        ambiguousSideEffect = true
+                        failed += "uninstall:${node.id}:${t.javaClass.simpleName}"
+                        throw t
+                    }
                 }
+                activePhase = "REPLACING_TABLE"
+                tableReplaceAttempted = true
                 replace(next)
-                tableReplaced = true
+                activePhase = "INSTALLING_NEW"
                 for (node in hot) {
                     if (!node.install()) {
                         failed += node.id
@@ -213,48 +300,98 @@ object BindingTransaction {
                     }
                     installedNew += node
                 }
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (e: CancellationException) {
-                var cleanRollback = false
-                try {
-                    cleanRollback = rollbackAfterFailure()
-                } catch (rollbackErr: Throwable) {
-                    e.addSuppressed(rollbackErr)
+            } catch (vm: VirtualMachineError) {
+                // 严重 VM 错误立即走紧急终止路径，保持暂停态
+                exitingThrowable = vm
+                throw vm
+            } catch (ie: InterruptedException) {
+                Thread.currentThread().interrupt()
+                exitingThrowable = ie
+                val rollbackExtra = rollbackAfterFailure(primary = ie)
+                if (rollbackExtra is VirtualMachineError) {
+                    exitingThrowable = rollbackExtra
+                    throw rollbackExtra
                 }
-                if (cleanRollback) {
+                if (!rollbackBroken) {
                     resumeOnExit = true
                 }
-                throw e
+                Thread.currentThread().interrupt()
+                throw ie
+            } catch (ce: CancellationException) {
+                exitingThrowable = ce
+                val rollbackExtra = rollbackAfterFailure(primary = ce)
+                if (rollbackExtra is VirtualMachineError) {
+                    exitingThrowable = rollbackExtra
+                    throw rollbackExtra
+                }
+                if (!rollbackBroken) {
+                    resumeOnExit = true
+                }
+                throw ce
             } catch (e: Exception) {
-                if (failed.isEmpty()) failed += "binding:${e.javaClass.simpleName}"
-                val cleanRollback = rollbackAfterFailure()
-                if (cleanRollback) {
+                if (failed.isEmpty()) failed += "binding:$activePhase:${e.javaClass.simpleName}"
+                val rollbackExtra = rollbackAfterFailure(primary = null)
+                if (!rollbackBroken && rollbackExtra == null) {
                     resumeOnExit = true
+                }
+                if (rollbackExtra != null) {
+                    RollbackFailures.addSuppressedSafe(rollbackExtra, e)
+                    exitingThrowable = rollbackExtra
+                    throw rollbackExtra
                 }
                 return Result(false, failed = failed).apply {
                     rollbackFailedDirect = rollbackBroken
                 }
             } catch (t: Throwable) {
-                // 捕获 LinkageError 等其余非 VM 致命错误并执行完整回滚，绝不放行半成品绑定，清理后保留原异常传播
-                if (failed.isEmpty()) failed += "binding:${t.javaClass.simpleName}"
-                var cleanRollback = false
-                try {
-                    cleanRollback = rollbackAfterFailure()
-                } catch (rollbackErr: Throwable) {
-                    t.addSuppressed(rollbackErr)
+                // LinkageError 等非 VM 错误：先执行完整清理回滚，再原样传播原异常
+                if (failed.isEmpty()) failed += "binding:$activePhase:${t.javaClass.simpleName}"
+                exitingThrowable = t
+                val rollbackExtra = rollbackAfterFailure(primary = t)
+                if (rollbackExtra is VirtualMachineError) {
+                    exitingThrowable = rollbackExtra
+                    throw rollbackExtra
                 }
-                if (cleanRollback) {
+                if (!rollbackBroken) {
                     resumeOnExit = true
                 }
                 throw t
             }
-            live.filter { it.id in restart }.forEach { it.requireRestart() }
+            live.filter { it.id in restart }.forEach { node ->
+                try {
+                    node.requireRestart()
+                } catch (vm: VirtualMachineError) {
+                    exitingThrowable = vm
+                    throw vm
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    exitingThrowable = ie
+                    throw ie
+                } catch (t: Throwable) {
+                    exitingThrowable = t
+                    throw t
+                }
+            }
             resumeOnExit = true
             return Result(true, hot.mapTo(LinkedHashSet()) { it.id }, restart)
+        } catch (t: Throwable) {
+            if (exitingThrowable == null) {
+                exitingThrowable = t
+            }
+            throw t
         } finally {
-            if (resumeOnExit) {
-                pause(false)
+            if (paused && resumeOnExit) {
+                try {
+                    pause(false)
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (resumeErr: Throwable) {
+                    val primary = exitingThrowable
+                    if (primary != null) {
+                        RollbackFailures.addSuppressedSafe(primary, resumeErr)
+                    } else {
+                        throw resumeErr
+                    }
+                }
             }
         }
     }

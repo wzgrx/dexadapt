@@ -8,11 +8,10 @@ import io.github.wzgrx.dexadapt.AliasSymbol
 import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.hooks.ActiveHookStack
 import io.github.wzgrx.dexadapt.hooks.SafeHook
+import io.github.wzgrx.dexadapt.hooks.WeakIdentityStateStore
 import io.github.wzgrx.dexadapt.runtime.HookCircuitBreaker
 import io.github.wzgrx.dexadapt.runtime.SymbolHooks
 import java.lang.reflect.Executable
-import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.CancellationException
 
 /**
@@ -232,8 +231,9 @@ internal object YukiHookRunner {
             return
         }
         val featureId = gate.featureId ?: gate.symbolId
-        val stackToken = activeStack?.push(featureId, gate.symbolId) ?: -1
+        var stackToken = -1
         try {
+            stackToken = activeStack?.push(featureId, gate.symbolId) ?: -1
             if (before != null) {
                 if (autoSnapshot) {
                     hooks.linker.withSnapshot { before.invoke(param) }
@@ -243,30 +243,111 @@ internal object YukiHookRunner {
             }
             stateStore.putStateAny(param, YukiGateStateStore.CallState(YukiGateStateStore.MODE_OPEN, permit))
         } catch (_: SafeHook.SkipHook) {
-            stateStore.clearAny(param)
-            breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            try {
+                stateStore.clearAny(param)
+            } finally {
+                breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            }
         } catch (tt: SafeHook.ThrowToHost) {
-            stateStore.clearAny(param)
-            breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            try {
+                stateStore.clearAny(param)
+            } finally {
+                breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            }
             adapter.throwToApp(param, tt.target)
         } catch (ht: SafeHook.HostThrew) {
-            stateStore.clearAny(param)
-            breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            try {
+                stateStore.clearAny(param)
+            } finally {
+                breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            }
             adapter.throwToApp(param, ht.hostCause)
         } catch (e: CancellationException) {
-            stateStore.clearAny(param)
-            breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
+            clearAndReleaseProbe(param, stateStore, breaker, gate.breakerKey, permit, e)
+            throw e
+        } catch (e: InterruptedException) {
+            try {
+                clearAndReleaseProbe(param, stateStore, breaker, gate.breakerKey, permit, e)
+            } finally {
+                Thread.currentThread().interrupt()
+            }
             throw e
         } catch (e: VirtualMachineError) {
-            stateStore.clearAny(param)
-            breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
+            clearAndReleaseProbe(param, stateStore, breaker, gate.breakerKey, permit, e)
             throw e
         } catch (err: Throwable) {
-            stateStore.clearAny(param)
-            val _ = breaker?.recordFailure(gate.breakerKey, err, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            try {
+                stateStore.clearAny(param)
+            } catch (clearErr: Throwable) {
+                if (clearErr is VirtualMachineError) {
+                    try {
+                        breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
+                    } catch (_: Throwable) {
+                    }
+                    throw clearErr
+                }
+                if (clearErr is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            } finally {
+                val _ = breaker?.recordFailure(gate.breakerKey, err, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            }
             // 隔离模块异常，放行宿主原方法继续执行
         } finally {
-            activeStack?.pop(stackToken)
+            if (stackToken != -1) {
+                activeStack?.pop(stackToken)
+            }
+        }
+    }
+
+    /** 异常清理路径通过 `try/finally` 确保半开探针必然释放，且绝不因 `clearAny` 异常丢失原始控制流异常。 */
+    private fun clearAndReleaseProbe(
+        param: Any,
+        stateStore: YukiGateStateStore,
+        breaker: HookCircuitBreaker?,
+        breakerKey: String,
+        permit: HookCircuitBreaker.ExecutionPermit?,
+        primary: Throwable,
+    ) {
+        var clearErr: Throwable? = null
+        try {
+            stateStore.clearAny(param)
+        } catch (t: Throwable) {
+            clearErr = t
+        } finally {
+            try {
+                breaker?.releaseHalfOpenProbe(breakerKey, permit)
+            } catch (releaseErr: Throwable) {
+                if (releaseErr is VirtualMachineError && primary !is VirtualMachineError) {
+                    try {
+                        releaseErr.addSuppressed(primary)
+                    } catch (_: Throwable) {
+                    }
+                    throw releaseErr
+                }
+                if (releaseErr !== primary) {
+                    try {
+                        primary.addSuppressed(releaseErr)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        val err = clearErr
+        if (err != null) {
+            if (err is VirtualMachineError && primary !is VirtualMachineError) {
+                try {
+                    err.addSuppressed(primary)
+                } catch (_: Throwable) {
+                }
+                throw err
+            }
+            if (err !== primary) {
+                try {
+                    primary.addSuppressed(err)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -302,8 +383,9 @@ internal object YukiHookRunner {
         val breaker = hooks.circuitBreaker
         val permit = state.permit
         val featureId = gate.featureId ?: gate.symbolId
-        val stackToken = activeStack?.push(featureId, gate.symbolId) ?: -1
+        var stackToken = -1
         try {
+            stackToken = activeStack?.push(featureId, gate.symbolId) ?: -1
             if (after != null) {
                 if (autoSnapshot) {
                     hooks.linker.withSnapshot { after.invoke(param) }
@@ -323,6 +405,13 @@ internal object YukiHookRunner {
         } catch (e: CancellationException) {
             breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
             throw e
+        } catch (e: InterruptedException) {
+            try {
+                breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
+            } finally {
+                Thread.currentThread().interrupt()
+            }
+            throw e
         } catch (e: VirtualMachineError) {
             breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
             throw e
@@ -330,7 +419,9 @@ internal object YukiHookRunner {
             val _ = breaker?.recordFailure(gate.breakerKey, err, permit, gate.symbolId, gate.featureId, hooks.linker.table)
             // 隔离模块异常，保留宿主原结果/异常
         } finally {
-            activeStack?.pop(stackToken)
+            if (stackToken != -1) {
+                activeStack?.pop(stackToken)
+            }
         }
     }
 
@@ -402,6 +493,9 @@ internal object YukiHookRunner {
             )
         } catch (e: CancellationException) {
             throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
         } catch (e: VirtualMachineError) {
             throw e
         } catch (t: Throwable) {
@@ -412,38 +506,36 @@ internal object YukiHookRunner {
     }
 }
 
-/** 绑定到单次调用实例的无泄漏三态闸门存储器（避免 `ThreadLocal<ArrayDeque>` 在异常路径残留漂移）。 */
-internal class YukiGateStateStore {
+/** 绑定到单次调用实例的无泄漏引用身份三态闸门存储器（DA20-15：统一单一内部状态存储，去除 WeakHashMap 值相等隐患与双表不一致）。 */
+internal open class YukiGateStateStore {
     internal class CallState(
         val mode: Int,
         val permit: HookCircuitBreaker.ExecutionPermit?,
     )
 
-    private val fallback = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
-    private val states = Collections.synchronizedMap(WeakHashMap<Any, CallState>())
+    private val store = WeakIdentityStateStore<CallState>()
 
     internal fun putStateAny(param: Any, state: CallState) {
         if (param is HookParam) {
             putState(param, state)
         } else {
-            states[param] = state
+            store.put(param, state)
         }
     }
 
     internal fun takeStateAny(param: Any): CallState? =
-        if (param is HookParam) takeState(param) else states.remove(param)
+        if (param is HookParam) takeState(param) else store.take(param)
 
-    internal fun clearAny(param: Any) {
+    internal open fun clearAny(param: Any) {
         if (param is HookParam) {
             clear(param)
         } else {
-            val _ = states.remove(param)
-            val _ = fallback.remove(param)
+            store.clear(param)
         }
     }
 
     fun putState(param: HookParam, state: CallState) {
-        states[param] = state
+        store.put(param, state)
         if (state.permit == null) {
             val open = state.mode == MODE_OPEN
             try {
@@ -452,78 +544,110 @@ internal class YukiGateStateStore {
                 extra.putBoolean(YUKI_OPEN_PRESENT_KEY, true)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (e: VirtualMachineError) {
                 throw e
-            } catch (_: Throwable) {
-                // 非 Android 或 stub 环境自动以弱引用表作为唯一权威存储
+            } catch (_: Exception) {
+                // 非 Android 或 stub 环境自动以引用身份弱存储作为权威来源
+            } catch (_: LinkageError) {
             }
         }
     }
 
     fun takeState(param: HookParam): CallState? {
-        val fromMap = states.remove(param)
-        val fromBundle = try {
-            val extra = param.dataExtra
-            if (extra.getBoolean(YUKI_OPEN_PRESENT_KEY, false)) {
-                val value = extra.getBoolean(YUKI_OPEN_EXTRA_KEY, false)
-                extra.remove(YUKI_OPEN_EXTRA_KEY)
-                extra.remove(YUKI_OPEN_PRESENT_KEY)
-                value
-            } else {
-                null
+        val fromStore = store.take(param)
+        if (fromStore != null) {
+            // 携带 permit 时权威状态仅存引用存储，绝不访问 param.dataExtra 以免异常导致已取出探针永久遗失；
+            // 无 permit 时仅做尽力辅助清理，绝不丢失权威返回值。
+            if (fromStore.permit == null) {
+                clearBundleQuietly(param)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
+            return fromStore
+        }
+        val fromBundle = readAndClearBundleFlag(param)
+        return fromBundle?.let { CallState(if (it) MODE_OPEN else MODE_OBSERVING, null) }
+    }
+
+    internal open fun readAndClearBundleFlag(param: HookParam): Boolean? = try {
+        val extra = param.dataExtra
+        if (extra.getBoolean(YUKI_OPEN_PRESENT_KEY, false)) {
+            val value = extra.getBoolean(YUKI_OPEN_EXTRA_KEY, false)
+            extra.remove(YUKI_OPEN_EXTRA_KEY)
+            extra.remove(YUKI_OPEN_PRESENT_KEY)
+            value
+        } else {
             null
         }
-        if (fromMap != null) return fromMap
-        return fromBundle?.let { CallState(if (it) MODE_OPEN else MODE_OBSERVING, null) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Exception) {
+        null
+    } catch (_: LinkageError) {
+        null
+    }
+
+    internal open fun clearBundleQuietly(param: HookParam) {
+        try {
+            val extra = param.dataExtra
+            extra.remove(YUKI_OPEN_EXTRA_KEY)
+            extra.remove(YUKI_OPEN_PRESENT_KEY)
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: CancellationException) {
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {
+        }
     }
 
     fun put(param: HookParam, open: Boolean) {
         putState(param, CallState(if (open) MODE_OPEN else MODE_OBSERVING, null))
-        fallback[param] = open
     }
 
-    fun take(param: HookParam): Boolean? {
-        val st = takeState(param)
-        val fb = fallback.remove(param)
-        return st?.let { it.mode == MODE_OPEN } ?: fb
-    }
+    fun take(param: HookParam): Boolean? =
+        takeState(param)?.let { it.mode == MODE_OPEN }
 
     fun clear(param: HookParam) {
-        val _ = states.remove(param)
+        store.clear(param)
         try {
             val extra = param.dataExtra
             extra.remove(YUKI_OPEN_EXTRA_KEY)
             extra.remove(YUKI_OPEN_PRESENT_KEY)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
         } catch (e: VirtualMachineError) {
             throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // 忽略非 Android 环境 Bundle stub 异常
+        } catch (_: LinkageError) {
         }
-        val _ = fallback.remove(param)
     }
 
     /** 仅用于纯 JVM 单测验证无状态泄漏。 */
     internal fun putKeyForTest(key: Any, open: Boolean) {
-        fallback[key] = open
+        store.put(key, CallState(if (open) MODE_OPEN else MODE_OBSERVING, null))
     }
 
-    internal fun takeKeyForTest(key: Any): Boolean? = fallback.remove(key)
+    internal fun takeKeyForTest(key: Any): Boolean? = store.take(key)?.let { it.mode == MODE_OPEN }
 
     internal fun clearKeyForTest(key: Any) {
-        val _ = fallback.remove(key)
+        store.clear(key)
     }
 
-    internal fun fallbackSizeForTest(): Int = fallback.size
+    internal fun fallbackSizeForTest(): Int = store.sizeForTest()
 
-    internal fun stateSizeForTest(): Int = states.size
+    internal fun stateSizeForTest(): Int = store.sizeForTest()
 
     companion object {
         internal const val MODE_OBSERVING = 1

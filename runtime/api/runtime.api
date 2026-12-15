@@ -166,6 +166,13 @@ public final class io/github/wzgrx/dexadapt/runtime/ContractMonitor$Verdict : ja
 	public static fun values ()[Lio/github/wzgrx/dexadapt/runtime/ContractMonitor$Verdict;
 }
 
+public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSanitizer {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/DiagnosticSanitizer;
+	public final fun formatThrowable (Ljava/lang/Throwable;I)Ljava/lang/String;
+	public static synthetic fun formatThrowable$default (Lio/github/wzgrx/dexadapt/runtime/DiagnosticSanitizer;Ljava/lang/Throwable;IILjava/lang/Object;)Ljava/lang/String;
+	public final fun redact (Ljava/lang/String;IZ)Ljava/lang/String;
+}
+
 public final class io/github/wzgrx/dexadapt/runtime/DiagnosticSummary {
 	public static final field CURRENT_FORMAT_VERSION I
 	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/DiagnosticSummary$Companion;
@@ -1230,6 +1237,7 @@ public final class io/github/wzgrx/dexadapt/runtime/StageRegistration$Companion 
 public final class io/github/wzgrx/dexadapt/runtime/StagedAdaptation {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/StagedAdaptation;
 	public final fun plan (Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Set;)Ljava/util/List;
+	public final fun planIds (Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Set;)Ljava/util/List;
 	public final fun run (Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Request;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Checkpoint;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public static synthetic fun run$default (Lio/github/wzgrx/dexadapt/runtime/StagedAdaptation;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Request;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Checkpoint;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ScanTiming;Ljava/lang/String;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun scan (Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Request;Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Ljava/util/List;Lio/github/wzgrx/dexadapt/runtime/UpgradeCoordinator$Checkpoint;Lkotlin/jvm/functions/Function1;Ljava/lang/String;Lio/github/wzgrx/dexadapt/ScanTiming;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
@@ -1355,6 +1363,13 @@ public final class io/github/wzgrx/dexadapt/runtime/SymbolLinker$ReadSet {
 	public final fun getValue ()Ljava/lang/Object;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/SymbolTableValidator {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/SymbolTableValidator;
+	public final fun requireComplete (Lio/github/wzgrx/dexadapt/SymbolTable;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;)V
+	public final fun requireConsistent (Lio/github/wzgrx/dexadapt/SymbolTable;)V
+	public final fun requireStaged (Lio/github/wzgrx/dexadapt/SymbolTable;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;)V
 }
 
 public final class io/github/wzgrx/dexadapt/runtime/SymbolUnavailable : java/lang/Exception {
@@ -1510,5 +1525,9 @@ public final class io/github/wzgrx/dexadapt/runtime/VerifiedDigestTicket$Compani
 	public final fun parse (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/runtime/VerifiedDigestTicket;
 	public final fun pendingName (Ljava/lang/String;)Ljava/lang/String;
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/runtime/WarmSeedProvider {
+	public abstract fun findNearest (Ljava/lang/String;JLjava/lang/String;)Lio/github/wzgrx/dexadapt/SymbolTable;
 }
 

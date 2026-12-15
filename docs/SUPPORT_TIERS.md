@@ -1,12 +1,12 @@
 # DexAdapt 模块支持分层与跨版本兼容承诺
 
-本文档明确定义 DexAdapt 全部 **14 个 Gradle 模块** 的三级支持边界、二进制 ABI 守卫范围、持久化格式四态兼容策略以及版本升级与弃用承诺，供下游 Android / Xposed / LSPosed 宿主模块与离线工具链消费方作为集成依据。
+本文档明确定义 DexAdapt 全部 **15 个 Gradle 模块**（含 9 个公开 Maven 制品：8 个核心公共库 + 1 个 `dexadapt-bom` 平台对齐制品）的三级支持边界、二进制 ABI 守卫范围、持久化格式四态兼容策略以及版本升级与弃用承诺，供下游 Android / Xposed / LSPosed 宿主模块与离线工具链消费方作为集成依据。
 
 ---
 
-## 一、三级模块支持分层（全部 14 个模块）
+## 一、三级模块支持分层（全部 15 个模块）
 
-### Tier 1：核心公共库（8 个，启用 Kotlin 2.5.0 原生 JVM 二进制 ABI 守卫）
+### Tier 1：核心公共库与 BOM 平台（8 个 ABI 守卫库 + 1 个 BOM 平台）
 
 Tier 1 模块面向下游工程以 Maven 坐标稳定发布，统一开启 Kotlin 2.5.0 原生 `abiValidation`（`check` 自动执行 `checkKotlinAbi`，基线位于各模块 `api/` 目录）。次版本（`0.x`）内严格遵守二进制向后兼容原则，禁止静默删除、改签或收窄公开 API。
 
@@ -19,9 +19,10 @@ Tier 1 模块面向下游工程以 Maven 坐标稳定发布，统一开启 Kotli
 | `:dexlib` | `io.github.wzgrx.dexadapt:dexadapt-dexlib` | ✅ 已启用 | JVM 17（桌面/CI） | 基于 `smali-dexlib2` 的高精度内存索引与 `IndexCache` v5 两段式流式缓存 |
 | `:apk-lite` | `io.github.wzgrx.dexadapt:dexadapt-apk-lite` | ✅ 已启用 | JVM 17 / Android | 轻量 APK 清单摘要、`ApkSet`、`BinaryXml` 与 `ArscTable`；**硬约束：绝对不含 `com.android.tools.build:apksig`** |
 | `:apk` | `io.github.wzgrx.dexadapt:dexadapt-apk` | ✅ 已启用 | JVM 17（桌面/CI） | 完整 APK 档案与签名校验（依赖 `:apk-lite` + `apksig`）、ELF / PLT / ARM64 Xref / Flutter AOT 探查 |
-| `:hooks` | `io.github.wzgrx.dexadapt:dexadapt-hooks` | ✅ 已启用 | Android（需 `android.jar`） | libxposed API 102 / 传统 Xposed 82 / YukiHookAPI / EzXHelper / KavaRef 适配器（框架均 `compileOnly`） |
+| `:hooks` | `io.github.wzgrx.dexadapt:dexadapt-hooks` | ✅ 已启用 | Android（需 `android.jar`） | libxposed API 102 / 传统 Xposed 82 / YukiHookAPI / EzXHelper / KavaRef 适配器（框架均 `compileOnly`，内嵌 `META-INF/proguard/dexadapt-hooks.pro` R8 消费者规则） |
+| `:bom` | `io.github.wzgrx.dexadapt:dexadapt-bom` | BOM 约束守卫 | JVM 17 / Android | `java-platform` 版本对齐 BOM，精确约束上述 8 个公开库版本且零运行时依赖 |
 
-> 注：`:hooks` 与 `:android-runtime` 依赖编译期 Android SDK `android.jar`；在未安装 Android SDK 的纯桌面构建环境中自动跳过，其余 12 个模块完整构建。
+> 注：`:hooks` 与 `:android-runtime` 依赖编译期 Android SDK `android.jar`；在未安装 Android SDK 的纯桌面构建环境中自动跳过，其余 13 个模块完整构建。
 
 ### Tier 2：可选集成与分析库（4 个）
 
@@ -68,7 +69,7 @@ Tier 3 模块以独立命令行分发包、MCP JSON-RPC 服务与 JADX 插件 JA
 
 1. **增量演进零破坏**：向 `SymbolTable`、`Spec`、`AuditReport`、`MachineEnvelope` 新增字段时必须提供向后兼容默认值；未启用新特性时不污染旧版哈希指纹（如 `Catalog.fingerprint()`、`SymbolTable.toJson()`）。
 2. **弃用过渡窗口**：对已公布的公开 API 或线协议字段（例如 MCP 文件输出型工具中 `outputDirectory` 迁移至 `outputFile`）至少保留一个完整次版本的向后兼容别名与显式 `deprecated` 标注，再在后续版本移除。
-3. **传递依赖红线（`dexadapt-apk-lite` 零 `apksig`）**：每次发布前必须通过独立外部消费者工程验证发布产物（非复合构建直连源码）：
+3. **传递依赖红线、BOM 与真实 R8 消费验证**：每次发布前必须通过独立外部消费者工程验证全部 9 个正式发布制品（非复合构建直连源码）：
    - Windows PowerShell：`pwsh -File scripts/verify-maven-consumer.ps1`
    - Linux / macOS / Git Bash：`bash scripts/verify-maven-consumer.sh`
-   - 脚本会将 `:core`、`:runtime`、`:apk-lite`、`:apk` 发布至隔离临时 Maven 仓库（`build/tmp-consumer-maven`），在独立消费者工程中仅通过 Maven 坐标解析编译运行，并强制断言 `dexadapt-apk-lite` 的 POM、Gradle Module Metadata 及完整传递运行时类路径中**绝对不含 `com.android.tools.build:apksig`**。
+   - 脚本会将全部 9 个公开制品发布至隔离临时 Maven 仓库，分别以 **POM-only**（`mavenPom()` + `ignoreGradleMetadataRedirection()`）与 **Gradle Metadata**（`gradleMetadata()`）双路径独立验证 `apk`/`apk-lite`/`runtime`/`bom`，执行全套负向元数据自检，强制断言 `dexadapt-apk-lite` 与 `dexadapt-runtime` 的 POM / `.module` / 完整传递类路径零 `apksig`、`dexadapt-hooks` 零可选框架传递依赖，并在配备 Android SDK 环境中实跑开启 `isMinifyEnabled = true` 的真实 Android Release R8 消费者构建（零手写 `-dontwarn` 即通过，并附带负向缺失类校验）。

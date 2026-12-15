@@ -34,6 +34,7 @@ import org.junit.rules.TemporaryFolder
 import java.lang.reflect.Executable
 import java.lang.reflect.Proxy
 import java.util.Collections
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -417,5 +418,88 @@ class V018HooksBehaviorTest {
             assertTrue("最终第 2 代注册必须仍处于已注册态", controller.isRegistered)
             assertEquals(2L, controller.activeGeneration)
         }
+    }
+
+    @Test
+    fun `B1-P1-09 YukiGateStateStore and YukiHookRunner protect half-open permit across clearAny and bundle exceptions`() {
+        val mSym = MethodSymbol("t.echo", MethodQuery())
+        val table = SymbolTable(1L, "a".repeat(64), mapOf("t.echo" to Resolved.Method(Target::class.java.name, "echo", listOf("int"), "int")))
+        val linker = SymbolLinker(table, checkNotNull(Target::class.java.classLoader))
+        val now = AtomicLong(1_000L)
+        val breaker = HookCircuitBreaker(
+            policy = HookCircuitBreaker.BreakerPolicy(
+                maxConsecutiveFailures = 1,
+                cooldownMs = 1_000L,
+            ),
+            clockMs = now::get,
+        )
+        val hooks = SymbolHooks(linker, circuitBreaker = breaker)
+        val gate = hooks.gate(mSym, "feat.yuki.probe")
+
+        // 先触发一次失败进入 OPEN，再推进时钟进入 HALF_OPEN（仅允许 1 个半开探针在飞）
+        val failParam = FakeLegacyParam(Target(), listOf(1), res = 2)
+        val normalStore = YukiGateStateStore()
+        YukiHookRunner.runBeforeGeneric(hooks, gate, failParam, fakeYukiAdapter, true, null, {
+            throw IllegalStateException("trip-breaker")
+        }, normalStore)
+        assertTrue(breaker.isTripped(gate.breakerKey))
+        now.addAndGet(2_000L)
+
+        // 1. before 抛出 CancellationException 且 clearAny 也抛 CancellationException：
+        //    必须保留原始取消异常并在 finally 中释放半开探针，后续请求可重新获取探针
+        val throwingClearStore = object : YukiGateStateStore() {
+            override fun clearAny(param: Any) {
+                super.clearAny(param)
+                throw CancellationException("clear-bundle-cancelled")
+            }
+        }
+        val cancelledParam = FakeLegacyParam(Target(), listOf(2), res = 4)
+        val thrown = assertThrows(CancellationException::class.java) {
+            YukiHookRunner.runBeforeGeneric(hooks, gate, cancelledParam, fakeYukiAdapter, true, null, {
+                throw CancellationException("before-cancelled")
+            }, throwingClearStore)
+        }
+        assertEquals("before-cancelled", thrown.message)
+        assertTrue("次生清理异常应附加为 suppressed", thrown.suppressed.any { it.message == "clear-bundle-cancelled" })
+
+        // 验证半开探针已释放：新调用仍可获取半开许可并完整跑通 before -> after -> 恢复 CLOSED
+        val probeParam = FakeLegacyParam(Target(), listOf(3), res = 6)
+        val afterRan = AtomicInteger(0)
+        YukiHookRunner.runBeforeGeneric(hooks, gate, probeParam, fakeYukiAdapter, true, null, {}, normalStore)
+        YukiHookRunner.runAfterGeneric(hooks, gate, probeParam, fakeYukiAdapter, true, null, { afterRan.incrementAndGet() }, normalStore)
+        assertEquals("半开探针释放后，下一次探针必须正常放行并完成 after", 1, afterRan.get())
+        assertFalse("探针成功后熔断器必须恢复 CLOSED", breaker.isTripped(gate.breakerKey))
+
+        // 2. 验证 YukiGateStateStore.takeState 在 store 已命中含 permit 状态时，不因 readAndClearBundleFlag/clearBundleQuietly 异常而丢失探针
+        now.addAndGet(1_000L)
+        YukiHookRunner.runBeforeGeneric(hooks, gate, FakeLegacyParam(Target(), listOf(4), res = 8), fakeYukiAdapter, true, null, {
+            throw IllegalStateException("trip-again")
+        }, normalStore)
+        now.addAndGet(2_000L)
+        val halfOpenPermit = breaker.acquirePermit(gate.breakerKey, gate.symbolId, gate.featureId, table)
+        assertTrue(halfOpenPermit.allowed && halfOpenPermit.isHalfOpenProbe)
+        val bundleCalls = AtomicInteger(0)
+        val hostileBundleStore = object : YukiGateStateStore() {
+            override fun readAndClearBundleFlag(param: com.highcapable.yukihookapi.hook.param.HookParam): Boolean? {
+                bundleCalls.incrementAndGet()
+                throw CancellationException("bundle-read-boom")
+            }
+            override fun clearBundleQuietly(param: com.highcapable.yukihookapi.hook.param.HookParam) {
+                bundleCalls.incrementAndGet()
+                throw CancellationException("bundle-clear-boom")
+            }
+        }
+        // 通过无参构造或 unsafe 跳过构造？直接验证内部存储：当 HookParam 实例可用时，若 store 命中带 permit 状态直接交付且不触发 bundle
+        val ctor = com.highcapable.yukihookapi.hook.param.HookParam::class.java.declaredConstructors.firstOrNull { it.parameterCount == 0 }
+        if (ctor != null) {
+            ctor.isAccessible = true
+            val hp = ctor.newInstance() as com.highcapable.yukihookapi.hook.param.HookParam
+            hostileBundleStore.putState(hp, YukiGateStateStore.CallState(YukiGateStateStore.MODE_OPEN, halfOpenPermit))
+            val taken = hostileBundleStore.takeState(hp)
+            assertNotNull("携带 permit 的权威状态必须原样交付，不得因 dataExtra 异常遗失", taken)
+            assertEquals(halfOpenPermit, taken?.permit)
+            assertEquals("命中携带 permit 的 store 状态时不得访问 Bundle", 0, bundleCalls.get())
+        }
+        breaker.releaseHalfOpenProbe(gate.breakerKey, halfOpenPermit)
     }
 }

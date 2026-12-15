@@ -2,6 +2,7 @@ package io.github.wzgrx.dexadapt.runtime
 
 import io.github.wzgrx.dexadapt.DexAdaptEngine
 import io.github.wzgrx.dexadapt.ScanTiming
+import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -155,27 +156,40 @@ data class DiagnosticSummary(
 
     /**
      * 构造器：将多处零散运行时观测数据组装为一张关联 `runId` 的诊断摘要。
-     * 非线程安全，须在单次诊断构造线程内封闭使用；内部集合在采集阶段即强制有界裁剪。
+     * 非线程安全，须在单次诊断构造线程内封闭使用；所有字段采用显式/自动分槽合并与确定性排序，
+     * 消除调用顺序依赖与分批舍入漂移（DA20-19）。
      */
     class Builder(runId: String = UUID.randomUUID().toString()) {
         private val runIdValue: String = runId.ifBlank { UUID.randomUUID().toString() }
         private var stage: Stage = Stage.INIT
-        private var source: String = AdaptPolicy.Source.NONE.name
-        private var cacheMissReason: String = ""
+        private var explicitSource: String? = null
+        private var autoSource: String? = null
+        private var autoSourcePriority: Int = -1
+        private var explicitCacheMissReason: String? = null
+        private var autoCacheMissReason: String? = null
+        private var autoCacheMissPriority: Int = -1
         private var autoOutcome: RecoveryOutcome = RecoveryOutcome.PENDING
         private var explicitOutcome: RecoveryOutcome? = null
-        private var elapsedMs: Long = 0L
-        private var memorySummary: MemorySummary = MemorySummary()
+        private var explicitElapsedMs: Long? = null
+        private var autoTraceMaxNanos: Long = 0L
+        private var hasRecoveryTimeline: Boolean = false
+        private var autoTimingTotalNanos: Long = 0L
+        private var explicitMemory: MemorySummary? = null
+        private var autoMemory: MemorySummary? = null
         private var actionableHint: String = ""
         private var autoReason: String = ""
         private var autoReasonPriority: Int = -1
+        private var autoReasonSourcePriority: Int = -1
         private var explicitReason: String = ""
-        private var hostPackage: String = ""
-        private var hostVersionCode: Long = 0L
-        private var catalogFingerprint: String = ""
+        private var explicitHostPackage: String? = null
+        private var autoHostPackage: String = ""
+        private var explicitHostVersionCode: Long? = null
+        private var autoHostVersionCode: Long = 0L
+        private var explicitCatalogFingerprint: String? = null
+        private var autoCatalogFingerprint: String = ""
         private var engineVersion: String = DexAdaptEngine.VERSION
         private var traceSteps: List<TraceStepRecord> = emptyList()
-        private val timingPhasesMs = LinkedHashMap<String, Long>()
+        private val timingPhasesNanos = LinkedHashMap<String, Long>()
         private val contractVerdicts = LinkedHashMap<String, String>()
         private var bootMode: String = ""
         private var bootStrikes: Int = 0
@@ -194,11 +208,18 @@ data class DiagnosticSummary(
             }
         }
 
-        private fun mergeDegradedReason(reason: String, priority: Int) {
+        private fun mergeDegradedReason(reason: String, priority: Int, sourcePriority: Int = REASON_SOURCE_OTHER) {
             if (reason.isEmpty()) return
-            if (autoReason.isEmpty() || priority > autoReasonPriority) {
+            val shouldReplace = when {
+                autoReason.isEmpty() -> true
+                priority != autoReasonPriority -> priority > autoReasonPriority
+                sourcePriority != autoReasonSourcePriority -> sourcePriority > autoReasonSourcePriority
+                else -> reason < autoReason
+            }
+            if (shouldReplace) {
                 autoReason = reason
                 autoReasonPriority = priority
+                autoReasonSourcePriority = sourcePriority
             }
         }
 
@@ -207,17 +228,18 @@ data class DiagnosticSummary(
             candidateOutcome: RecoveryOutcome? = null,
             candidateReason: String = "",
             reasonPriority: Int = candidateOutcome?.let(::outcomePriority) ?: 0,
+            reasonSourcePriority: Int = REASON_SOURCE_OTHER,
         ) {
             if (candidateStage != null) mergeStage(candidateStage)
             if (candidateOutcome != null) mergeOutcome(candidateOutcome)
-            if (candidateReason.isNotEmpty()) mergeDegradedReason(candidateReason, reasonPriority)
+            if (candidateReason.isNotEmpty()) mergeDegradedReason(candidateReason, reasonPriority, reasonSourcePriority)
         }
 
         fun stage(value: Stage): Builder = apply { mergeStage(value) }
 
-        fun source(value: String): Builder = apply { source = value }
+        fun source(value: String): Builder = apply { explicitSource = value }
 
-        fun cacheMissReason(value: String): Builder = apply { cacheMissReason = value }
+        fun cacheMissReason(value: String): Builder = apply { explicitCacheMissReason = value }
 
         fun recoveryOutcome(value: RecoveryOutcome): Builder = apply {
             val current = explicitOutcome
@@ -226,11 +248,11 @@ data class DiagnosticSummary(
             }
         }
 
-        fun elapsedMs(value: Long): Builder = apply { elapsedMs = value.coerceAtLeast(0L) }
+        fun elapsedMs(value: Long): Builder = apply { explicitElapsedMs = value.coerceAtLeast(0L) }
 
-        fun memorySummary(value: MemorySummary): Builder = apply { memorySummary = value }
+        fun memorySummary(value: MemorySummary): Builder = apply { explicitMemory = value }
 
-        fun captureMemory(): Builder = apply { memorySummary = MemorySummary.capture() }
+        fun captureMemory(): Builder = apply { autoMemory = MemorySummary.capture() }
 
         fun actionableHint(value: String): Builder = apply { actionableHint = value }
 
@@ -241,26 +263,48 @@ data class DiagnosticSummary(
         }
 
         fun hostInfo(packageName: String, versionCode: Long, catalogFingerprint: String = ""): Builder = apply {
-            hostPackage = packageName
-            hostVersionCode = versionCode
+            explicitHostPackage = packageName
+            explicitHostVersionCode = versionCode
             if (catalogFingerprint.isNotEmpty()) {
-                this.catalogFingerprint = catalogFingerprint
+                explicitCatalogFingerprint = catalogFingerprint
             }
         }
 
         fun engineVersion(value: String): Builder = apply { engineVersion = value }
 
-        /** 关联 [AdaptPolicy.Choice] 选表结果与缓存未命中原因。 */
+        /** 关联 [AdaptPolicy.Choice] 选表结果与缓存未命中原因（按确定性来源优先级合并，与调用顺序无关）。 */
         fun withChoice(choice: AdaptPolicy.Choice, missReason: String = ""): Builder = apply {
-            source = choice.source.name
+            val srcPriority = choiceSourcePriority(choice.source)
+            val srcName = choice.source.name
+            val curAutoSrc = autoSource
+            if (curAutoSrc == null ||
+                srcPriority > autoSourcePriority ||
+                (srcPriority == autoSourcePriority && srcName < curAutoSrc)
+            ) {
+                autoSource = srcName
+                autoSourcePriority = srcPriority
+            }
             if (missReason.isNotEmpty()) {
-                cacheMissReason = missReason
+                val curMiss = autoCacheMissReason
+                if (curMiss == null ||
+                    srcPriority > autoCacheMissPriority ||
+                    (srcPriority == autoCacheMissPriority && missReason < curMiss)
+                ) {
+                    autoCacheMissReason = missReason
+                    autoCacheMissPriority = srcPriority
+                }
             }
             val table = choice.table
             if (table != null) {
-                if (hostPackage.isEmpty() && table.packageName.isNotEmpty()) hostPackage = table.packageName
-                if (hostVersionCode == 0L && table.versionCode != 0L) hostVersionCode = table.versionCode
-                if (catalogFingerprint.isEmpty() && table.catalog.isNotEmpty()) catalogFingerprint = table.catalog
+                if (table.packageName.isNotEmpty() && (autoHostPackage.isEmpty() || table.packageName < autoHostPackage)) {
+                    autoHostPackage = table.packageName
+                }
+                if (table.versionCode != 0L && (autoHostVersionCode == 0L || table.versionCode > autoHostVersionCode)) {
+                    autoHostVersionCode = table.versionCode
+                }
+                if (table.catalog.isNotEmpty() && (autoCatalogFingerprint.isEmpty() || table.catalog < autoCatalogFingerprint)) {
+                    autoCatalogFingerprint = table.catalog
+                }
             }
             if (choice.source == AdaptPolicy.Source.NONE) {
                 mergeState(candidateStage = Stage.CACHE_LOOKUP)
@@ -278,12 +322,13 @@ data class DiagnosticSummary(
             traceSteps = samples.take(MAX_TRACE_STEPS).map { s ->
                 TraceStepRecord(
                     step = s.step.name,
-                    sinceRequestMs = s.sinceRequestNanos / 1_000_000L,
+                    sinceRequestMs = s.sinceRequestNanos.coerceAtLeast(0L) / 1_000_000L,
                 )
             }
             val maxPositiveNanos = samples.maxOfOrNull { it.sinceRequestNanos.coerceAtLeast(0L) } ?: 0L
             if (maxPositiveNanos > 0L) {
-                elapsedMs = maxOf(elapsedMs, maxPositiveNanos / 1_000_000L)
+                hasRecoveryTimeline = true
+                autoTraceMaxNanos = maxOf(autoTraceMaxNanos, maxPositiveNanos)
             }
             val lastStep = samples.lastOrNull()?.step
             if (lastStep != null) {
@@ -304,33 +349,25 @@ data class DiagnosticSummary(
             }
         }
 
-        /** 关联 [ScanTiming.Sample] 样本集合：按阶段累计耗时（毫秒，采集期即强制有界）。 */
+        /** 关联 [ScanTiming.Sample] 样本集合：内部保留纳秒精度与饱和加法，在 `build()` 时统一确定性裁剪并换算毫秒。 */
         fun withScanTimingSamples(samples: Collection<ScanTiming.Sample>): Builder = apply {
-            var totalNanos = 0L
-            val accNanos = LinkedHashMap<String, Long>()
             for (s in samples) {
                 val delta = s.elapsedNanos.coerceAtLeast(0L)
-                totalNanos += delta
-                if (accNanos.containsKey(s.phase) || accNanos.size < MAX_TIMING_PHASES) {
-                    accNanos[s.phase] = (accNanos[s.phase] ?: 0L) + delta
+                autoTimingTotalNanos = saturatingAdd(autoTimingTotalNanos, delta)
+                val existing = timingPhasesNanos[s.phase]
+                if (existing != null) {
+                    timingPhasesNanos[s.phase] = saturatingAdd(existing, delta)
+                } else if (timingPhasesNanos.size < MAX_TIMING_PHASE_ACCUMULATOR) {
+                    timingPhasesNanos[s.phase] = delta
                 }
-            }
-            for ((phase, nanos) in accNanos) {
-                if (timingPhasesMs.containsKey(phase) || timingPhasesMs.size < MAX_TIMING_PHASES) {
-                    timingPhasesMs[phase] = (timingPhasesMs[phase] ?: 0L) + (nanos / 1_000_000L)
-                }
-            }
-            val totalMs = totalNanos / 1_000_000L
-            if (totalMs > elapsedMs) {
-                elapsedMs = totalMs
             }
         }
 
-        /** 关联 [ContractMonitor]：原子读取指定符号的契约判定与原因，采集期强制有界。 */
+        /** 关联 [ContractMonitor]：原子读取指定符号的契约判定与原因，按键名排序确保确定性。 */
         fun withContractMonitor(monitor: ContractMonitor, symbolIds: Collection<String>): Builder = apply {
             val violatedIds = ArrayList<String>()
             var observingCount = 0
-            for (id in symbolIds) {
+            for (id in symbolIds.sorted()) {
                 val (verdict, reasonOrNull) = monitor.verdictAndReason(id)
                 val reason = reasonOrNull.orEmpty()
                 val text = when (verdict) {
@@ -346,7 +383,7 @@ data class DiagnosticSummary(
                     }
                     ContractMonitor.Verdict.PASSED -> "PASSED"
                 }
-                if (contractVerdicts.containsKey(id) || contractVerdicts.size < MAX_CONTRACT_VERDICTS) {
+                if (contractVerdicts.containsKey(id) || contractVerdicts.size < MAX_CONTRACT_VERDICT_ACCUMULATOR) {
                     contractVerdicts[id] = text
                 }
             }
@@ -355,6 +392,7 @@ data class DiagnosticSummary(
                     candidateStage = Stage.DEGRADED,
                     candidateOutcome = RecoveryOutcome.DEGRADED,
                     candidateReason = "契约违反：${violatedIds.joinToString(",")}",
+                    reasonSourcePriority = REASON_SOURCE_CONTRACT,
                 )
             } else if (observingCount > 0) {
                 mergeState(candidateStage = Stage.OBSERVING)
@@ -372,11 +410,13 @@ data class DiagnosticSummary(
                     candidateStage = Stage.DEGRADED,
                     candidateOutcome = RecoveryOutcome.DEGRADED,
                     candidateReason = "热绑定失败并已回滚：${result.failed.take(5).joinToString(",")}",
+                    reasonSourcePriority = REASON_SOURCE_BINDING,
                 )
                 BindingTransaction.Status.ROLLBACK_FAILED -> mergeState(
                     candidateStage = Stage.FAILED,
                     candidateOutcome = RecoveryOutcome.ROLLBACK_FAILED,
                     candidateReason = "热绑定回滚失败，受影响功能已保持停用：${result.failed.take(5).joinToString(",")}",
+                    reasonSourcePriority = REASON_SOURCE_BINDING,
                 )
             }
         }
@@ -391,11 +431,13 @@ data class DiagnosticSummary(
                     candidateStage = Stage.DEGRADED,
                     candidateOutcome = RecoveryOutcome.BOOT_GUARD_TRIPPED,
                     candidateReason = "冷启连续异常已触发熔断（strikes=$bootStrikes, selfStrikes=$bootSelfStrikes）",
+                    reasonSourcePriority = REASON_SOURCE_BOOT,
                 )
             } else if (mode == "CONSERVATIVE") {
                 mergeDegradedReason(
                     reason = "冷启保护进入保守模式（strikes=$bootStrikes, selfStrikes=$bootSelfStrikes）",
                     priority = CONSERVATIVE_REASON_PRIORITY,
+                    sourcePriority = REASON_SOURCE_BOOT,
                 )
             }
         }
@@ -422,30 +464,51 @@ data class DiagnosticSummary(
                 explicitPriority >= autoReasonPriority -> explicitReason
                 else -> autoReason
             }
-            val resolvedHint = actionableHint.ifBlank { deriveActionableHint(finalOutcome, cacheMissReason, finalReason) }
+            val resolvedSource = explicitSource ?: autoSource ?: AdaptPolicy.Source.NONE.name
+            val resolvedCacheMiss = explicitCacheMissReason ?: autoCacheMissReason.orEmpty()
+            val resolvedElapsedMs = explicitElapsedMs ?: if (hasRecoveryTimeline) {
+                autoTraceMaxNanos / 1_000_000L
+            } else {
+                autoTimingTotalNanos / 1_000_000L
+            }
+            val resolvedMemory = explicitMemory ?: autoMemory ?: MemorySummary()
+            val resolvedHostPackage = explicitHostPackage ?: autoHostPackage
+            val resolvedHostVersion = explicitHostVersionCode ?: autoHostVersionCode
+            val resolvedCatalog = explicitCatalogFingerprint ?: autoCatalogFingerprint
+            val resolvedHint = actionableHint.ifBlank { deriveActionableHint(finalOutcome, resolvedCacheMiss, finalReason) }
+            // 按（耗时降序 -> 阶段名字典序升序）确定性裁剪至 MAX_TIMING_PHASES，再按键名升序输出稳定快照
+            val selectedPhases = timingPhasesNanos.entries
+                .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
+                .take(MAX_TIMING_PHASES)
+                .sortedBy { it.key }
+                .associateTo(LinkedHashMap()) { (phase, nanos) -> phase to (nanos / 1_000_000L) }
+            val selectedVerdicts = contractVerdicts.entries
+                .sortedBy { it.key }
+                .take(MAX_CONTRACT_VERDICTS)
+                .associateTo(LinkedHashMap()) { (k, v) -> k to v }
             return DiagnosticSummary(
                 formatVersion = CURRENT_FORMAT_VERSION,
                 runId = runIdValue,
                 stage = stage,
-                source = source,
-                cacheMissReason = cacheMissReason,
+                source = resolvedSource,
+                cacheMissReason = resolvedCacheMiss,
                 recoveryOutcome = finalOutcome,
-                elapsedMs = elapsedMs,
-                memorySummary = memorySummary,
+                elapsedMs = resolvedElapsedMs,
+                memorySummary = resolvedMemory,
                 actionableHint = resolvedHint,
                 degradedReason = finalReason,
-                hostPackage = hostPackage,
-                hostVersionCode = hostVersionCode,
-                catalogFingerprint = catalogFingerprint,
+                hostPackage = resolvedHostPackage,
+                hostVersionCode = resolvedHostVersion,
+                catalogFingerprint = resolvedCatalog,
                 engineVersion = engineVersion,
                 traceSteps = traceSteps,
-                timingPhasesMs = timingPhasesMs.toMap(),
-                contractVerdicts = contractVerdicts.toMap(),
+                timingPhasesMs = selectedPhases,
+                contractVerdicts = selectedVerdicts,
                 bootMode = bootMode,
                 bootStrikes = bootStrikes,
                 bootSelfStrikes = bootSelfStrikes,
                 recentBreadcrumbs = breadcrumbs.toList(),
-                redacted = true,
+                redacted = false,
             ).toRedacted()
         }
     }
@@ -456,10 +519,16 @@ data class DiagnosticSummary(
 
         private const val MAX_TRACE_STEPS: Int = 32
         private const val MAX_TIMING_PHASES: Int = 64
+        private const val MAX_TIMING_PHASE_ACCUMULATOR: Int = 512
         private const val MAX_CONTRACT_VERDICTS: Int = 256
+        private const val MAX_CONTRACT_VERDICT_ACCUMULATOR: Int = 1024
         private const val MAX_BREADCRUMBS: Int = 32
         private const val MAX_VIOLATED_REASON_IDS: Int = 5
         private const val CONSERVATIVE_REASON_PRIORITY: Int = 2
+        private const val REASON_SOURCE_OTHER: Int = 1
+        private const val REASON_SOURCE_CONTRACT: Int = 2
+        private const val REASON_SOURCE_BOOT: Int = 3
+        private const val REASON_SOURCE_BINDING: Int = 4
 
         private val COMPACT_JSON = Json {
             ignoreUnknownKeys = true
@@ -472,27 +541,17 @@ data class DiagnosticSummary(
             prettyPrint = true
         }
 
-        private const val QUOTED_LITERAL = """(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
-        private const val AUTH_PARAM = """[A-Za-z0-9._-]+\s*=\s*(?:$QUOTED_LITERAL|[^\s,]+)"""
-        private const val COOKIE_ITEM = """(?:[A-Za-z0-9._-]+\s*=\s*(?:$QUOTED_LITERAL|[^\s;]*)|$QUOTED_LITERAL|[^\s;]+)"""
-        private val ANSI_CSI_REGEX = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
-        private val AUTH_HEADER_REGEX = Regex(
-            """(?i)\b((?:proxy-)?authorization\s*[=:]\s*(?:(?:bearer|basic|digest|token|ntlm|negotiate|oauth|aws4-hmac-sha256|hoba|mutual|vapid|scram-sha-256|scram-sha-1)\s+)?)(?:$AUTH_PARAM(?:\s*[,;]\s*$AUTH_PARAM)*|$QUOTED_LITERAL|[^\s,;'"&]+)""",
-        )
-        private val BEARER_SCHEME_REGEX = Regex("""(?i)\b(bearer\s+)(?:$QUOTED_LITERAL|[^\s,;'"&]+)""")
-        private val BASIC_SCHEME_REGEX = Regex("""(?i)\b(basic\s+)(?:$QUOTED_LITERAL|[A-Za-z0-9+/=_-]{8,}|[^\s,;'"&]*:[^\s,;'"&]+)""")
-        private val COOKIE_HEADER_REGEX = Regex("""(?i)\b((?:set-)?cookie\s*[=:]\s*)($COOKIE_ITEM(?:\s*;\s*$COOKIE_ITEM)*)""")
-        private val SECRET_KV_REGEX = Regex(
-            """(?i)\b((?:access[_-]?|refresh[_-]?|auth[_-]?|id[_-]?)?token|api[_-]?key|secret(?:[_-]?key)?|password|passwd|session[_-]?id)(\s*[=:]\s*)(?:$QUOTED_LITERAL|[^\s,;'"&]+)""",
-        )
-        private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
-        private val WIN_USER_PATH_REGEX = Regex(
-            """(?i)[A-Z]:[\\/]Users[\\/](?:[^\s\\/:*?"<>|=;,']+(?: [^-\\/\s:*?"<>|=;,'][^\s\\/:*?"<>|=;,']*){0,3}(?=[\\/"',;)\]}]|\s*$)|[^\s\\/:*?"<>|=;,']+)""",
-        )
-        private val UNIX_USER_PATH_REGEX = Regex(
-            """/(?:home|Users)/(?:[^\s/:*?"<>|=;,\\']+(?: [^-/\s:*?"<>|=;,\\'][^\s/:*?"<>|=;,\\']*){0,3}(?=[/"',;)\]}]|\s*$)|[^\s/:*?"<>|=;,\\']+)""",
-        )
-        private val ANDROID_USER_PATH_REGEX = Regex("/data/(?:user|data)/\\d+/")
+        private fun choiceSourcePriority(source: AdaptPolicy.Source): Int = when (source) {
+            AdaptPolicy.Source.NONE -> 0
+            AdaptPolicy.Source.STALE_LOCAL -> 1
+            AdaptPolicy.Source.LOCAL -> 2
+            AdaptPolicy.Source.BUNDLED -> 3
+        }
+
+        private fun saturatingAdd(a: Long, b: Long): Long {
+            if (b <= 0L) return a
+            return if (Long.MAX_VALUE - a < b) Long.MAX_VALUE else a + b
+        }
 
         private fun stagePriority(stage: Stage): Int = when (stage) {
             Stage.INIT -> 0
@@ -517,19 +576,6 @@ data class DiagnosticSummary(
             RecoveryOutcome.ROLLBACK_FAILED -> 6
         }
 
-        private fun sanitizeControlChars(raw: String): String {
-            val noAnsi = ANSI_CSI_REGEX.replace(raw, "")
-            val sb = StringBuilder(noAnsi.length)
-            for (ch in noAnsi) {
-                when {
-                    ch == '\r' || ch == '\n' || ch == '\t' -> sb.append(' ')
-                    ch.isISOControl() -> Unit
-                    else -> sb.append(ch)
-                }
-            }
-            return sb.toString()
-        }
-
         /** 创建诊断摘要构造器。 */
         fun builder(runId: String = UUID.randomUUID().toString()): Builder = Builder(runId)
 
@@ -546,27 +592,11 @@ data class DiagnosticSummary(
         }
 
         /** 尝试解析诊断摘要；遇格式损坏或不支持的版本号返回 `null`。 */
-        fun parseIfSupported(json: String): DiagnosticSummary? = try {
-            fromJson(json)
-        } catch (_: Exception) {
-            null
-        }
+        fun parseIfSupported(json: String): DiagnosticSummary? = catchingNonFatalOrNull { fromJson(json) }
 
-        /** 脱敏单行文本：清除 ANSI 与全部 ISO 控制字符、脱敏复合认证头/多 Cookie 串/令牌/邮箱/含空格用户目录路径，并限制最大长度。 */
-        fun redactText(raw: String, maxLen: Int = 256): String {
-            if (raw.isEmpty() || maxLen <= 0) return ""
-            var s = sanitizeControlChars(raw)
-            s = AUTH_HEADER_REGEX.replace(s) { m -> "${m.groupValues[1]}<redacted>" }
-            s = BEARER_SCHEME_REGEX.replace(s) { m -> "${m.groupValues[1]}<redacted>" }
-            s = BASIC_SCHEME_REGEX.replace(s) { m -> "${m.groupValues[1]}<redacted>" }
-            s = COOKIE_HEADER_REGEX.replace(s) { m -> "${m.groupValues[1]}<redacted>" }
-            s = SECRET_KV_REGEX.replace(s) { m -> "${m.groupValues[1]}${m.groupValues[2]}<redacted>" }
-            s = EMAIL_REGEX.replace(s, "<email>")
-            s = WIN_USER_PATH_REGEX.replace(s, "<user-dir>")
-            s = UNIX_USER_PATH_REGEX.replace(s, "<user-dir>")
-            s = ANDROID_USER_PATH_REGEX.replace(s, "/data/user/<uId>/")
-            return if (s.length <= maxLen) s else s.take(maxLen)
-        }
+        /** 脱敏单行文本：委托至统一 [DiagnosticSanitizer] 并集脱敏引擎，并限制最大长度。 */
+        fun redactText(raw: String, maxLen: Int = 256): String =
+            DiagnosticSanitizer.redact(text = raw, maxChars = maxLen, preserveLineBreaks = false)
 
         /** 汇总多条诊断摘要的运行健康率、恢复率、降级与未知原因占比。 */
         fun aggregate(summaries: Collection<DiagnosticSummary>): AggregateMetrics {

@@ -180,6 +180,9 @@ class SymbolResolver internal constructor(
         Result.success(block())
     } catch (e: CancellationException) {
         throw e
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw e
     } catch (e: VirtualMachineError) {
         throw e
     } catch (e: Exception) {
@@ -245,29 +248,274 @@ class SymbolResolver internal constructor(
 
     fun lastDiagnostic(symbolId: String): ResolutionFunnel? = recordedDiagnostics[symbolId]
 
-    /** 直接解析整个 [Catalog]（自动装载其耦合原子组、多命中符号与联合求解子图）。 */
+    /** 创建单次目录解析隔离会话，杜绝同一解析器先后处理不同 Catalog 时的配置与缓存残留（DA20-10）。 */
+    private fun createCatalogSession(catalog: Catalog): SymbolResolver {
+        val session = SymbolResolver(
+            source = source,
+            versionCode = versionCode,
+            pinFor = pinFor,
+            skip = skip,
+            log = log,
+            build = build,
+            channel = channel,
+            strictCollisions = strictCollisions,
+        )
+        session.context = context
+        session.timing = timing
+        session.parallelism = parallelism
+        session.coupledGroups = catalog.coupledGroups
+        session.multiSymbols = catalog.multiSymbols
+        session.jointGroups = catalog.jointGroups
+        session.recordConfidenceScores = recordConfidenceScores
+        session.recordEngineEpoch = recordEngineEpoch
+        session.recordInlineCallers = recordInlineCallers
+        return session
+    }
+
+    /** 直接解析整个 [Catalog]（单会话隔离，自动装载其耦合原子组、多命中符号与联合求解子图）。 */
     fun table(
         catalog: Catalog,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SymbolTable = tableWithVerifiedEntries(catalog, emptyMap(), onProgress)
 
-    /** 完整目录增量解析入口：自动装载 [Catalog] 全部原语（耦合原子组、多命中符号、联合求解子图）并安全复用已验证单目标条目。 */
+    /** 完整目录增量解析入口：单会话隔离装载 [Catalog] 全部原语并安全复用已验证单目标条目。 */
     fun tableWithVerifiedEntries(
         catalog: Catalog,
         verifiedEntries: Map<String, Resolved>,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SymbolTable {
-        if (coupledGroups.isEmpty() && catalog.coupledGroups.isNotEmpty()) coupledGroups = catalog.coupledGroups
-        if (multiSymbols.isEmpty() && catalog.multiSymbols.isNotEmpty()) multiSymbols = catalog.multiSymbols
-        if (jointGroups.isEmpty() && catalog.jointGroups.isNotEmpty()) {
-            jointGroups = catalog.jointGroups
-            // 若此前调用过单个 resolve() 且首次引入联合求解组，清空已有单点缓存以避免复用到联合消歧前的旧歧义/阻塞结果
-            if (done.isNotEmpty()) {
-                done.clear()
-                recordedDiagnostics.clear()
+        val session = createCatalogSession(catalog)
+        val result = session.tableWithVerifiedEntries(catalog.symbols, verifiedEntries, onProgress)
+        recordedDiagnostics.clear()
+        recordedDiagnostics.putAll(session.recordedDiagnostics)
+        return result
+    }
+
+    /**
+     * 跨版本 Warm-Start 与单会话分阶段统一解析入口（DA20-09 / DA20-10）：
+     * - 仅将历史表 [seed] 视为候选提示，在当前版本完整候选空间内重新证明等价性后再接纳，
+     *   保证与完整冷扫 `table(catalog)` 100% 语义等价；
+     * - 通过 `O(V + E)` 依赖与原子组闭包计算差量补扫集合，已验证符号不再重复预取或重算；
+     * - 优先批与完整批共享同一次解析会话，联合求解组按阶段延迟执行，阶段快照独立不可变且进度单调不归零。
+     */
+    fun tableIncrementally(
+        catalog: Catalog,
+        seed: SymbolTable?,
+        priorityIds: Set<String>,
+        onStage: (SymbolTable) -> Unit,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): SymbolTable {
+        val session = createCatalogSession(catalog)
+        val result = session.runIncrementalSession(catalog, seed, priorityIds, onStage, onProgress)
+        recordedDiagnostics.clear()
+        recordedDiagnostics.putAll(session.recordedDiagnostics)
+        return result
+    }
+
+    private fun runIncrementalSession(
+        catalog: Catalog,
+        seed: SymbolTable?,
+        priorityIds: Set<String>,
+        onStage: (SymbolTable) -> Unit,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): SymbolTable {
+        context.checkCancelled()
+        val graph = ResolutionDependencyGraph.build(catalog)
+        val validation = WarmStart.validate(
+            catalog = catalog,
+            graph = graph,
+            seed = seed,
+            source = source,
+            timing = timing,
+            isSkipped = ::isSkipped,
+            hasPin = { s -> pinFor(s) != null },
+            verifySingleInCompleteSpace = { sym, candidate, verifiedSoFar ->
+                verifyCandidateInCompleteSpace(sym, candidate, verifiedSoFar)
+            },
+        )
+        // 清空验证阶段的临时状态，仅写入经过闭包冻结的已验证集合
+        done.clear()
+        recordedDiagnostics.clear()
+        for ((id, resolved) in validation.verifiedEntries) {
+            done[id] = Result.success(resolved)
+        }
+
+        val plan = IncrementalResolutionPlan.build(
+            catalog = catalog,
+            graph = graph,
+            priorityIds = priorityIds,
+            verifiedEntries = validation.verifiedEntries,
+            metrics = validation.metrics,
+        )
+
+        val allSymbols = catalog.symbols
+        val internalIds = allSymbols.filter { it.internal }.mapTo(HashSet()) { it.id }
+        val entries = sortedMapOf<String, Resolved>()
+        val multiOut = sortedMapOf<String, List<Resolved>>()
+        val missing = sortedMapOf<String, String>()
+        val diagOut = sortedMapOf<String, ResolutionFunnel>()
+        val absentList = ArrayList<String>()
+        for (s in allSymbols) {
+            if (isSkipped(s)) {
+                absentList += s.id
+                timing.record("symbol_absent", 0, symbol = s.id)
             }
         }
-        return tableWithVerifiedEntries(catalog.symbols, verifiedEntries, onProgress)
+        for (ms in catalog.multiSymbols) {
+            if (isSkippedMulti(ms)) {
+                absentList += ms.id
+                timing.record("symbol_absent", 0, symbol = ms.id)
+            }
+        }
+        val stageAbsentPublic = absentList.filterNot { it in internalIds }.distinct().sorted()
+        val totalProgress = allSymbols.size + catalog.multiSymbols.size
+        var completed = 0
+        val visitedSymbols = HashSet<String>()
+        val visitedMulti = HashSet<String>()
+
+        plan.stages.forEachIndexed { idx, slice ->
+            context.checkCancelled()
+            val pendingSymbols = slice.symbols.filter { visitedSymbols.add(it.id) }
+            val pendingMulti = slice.multiSymbols.filter { visitedMulti.add(it.id) }
+
+            // 仅预取本阶段未验证且未跳过的差量符号与本阶段多命中符号（已验证候选绝不重复预取）
+            val toPrefetchSymbols = pendingSymbols.filter { !isSkipped(it) && it.id !in validation.verifiedEntries }
+            val toPrefetchMulti = pendingMulti.filterNot(::isSkippedMulti)
+            val prefetchPlan = buildPrefetchPlan(toPrefetchSymbols, toPrefetchMulti)
+            if (!prefetchPlan.isEmpty) {
+                timing.measure("stage_strings_prefetch") {
+                    if (!source.prefetch(prefetchPlan)) {
+                        source.prefetchStrings(prefetchPlan.exactStrings + prefetchPlan.classExactStrings)
+                    }
+                }
+            }
+
+            // 按阶段延迟求解联合子图：优先批仅求解自身涉及的联合组，绝不提前触发非优先批联合求解
+            if (slice.jointGroups.isNotEmpty()) {
+                timing.measure("warm_joint_resolution") {
+                    solveJointGroupSubset(slice.jointGroups, allSymbols)
+                }
+            }
+
+            // 求解本阶段单目标符号（已验证符号直接命中 done，零重复求解）
+            timing.measure("warm_delta_scan") {
+                for (s in pendingSymbols) {
+                    context.checkCancelled()
+                    if (!isSkipped(s)) {
+                        resolve(s).fold(
+                            { entries[s.id] = it },
+                            { err ->
+                                missing[s.id] = err.message ?: err.toString()
+                                val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[s.id]
+                                if (funnel != null) diagOut[s.id] = funnel
+                            },
+                        )
+                    }
+                    onProgress(++completed, totalProgress)
+                }
+                for (ms in pendingMulti) {
+                    context.checkCancelled()
+                    if (!isSkippedMulti(ms)) {
+                        resolveMulti(ms).fold(
+                            { multiOut[ms.id] = it },
+                            { err ->
+                                missing[ms.id] = err.message ?: err.toString()
+                                val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[ms.id]
+                                if (funnel != null) diagOut[ms.id] = funnel
+                            },
+                        )
+                    }
+                    onProgress(++completed, totalProgress)
+                }
+            }
+            flushCacheCounts()
+
+            if (idx < plan.stages.lastIndex) {
+                // 构造完全独立不可变的阶段快照，确保后续求解绝不污染已交付的阶段表
+                val stageEntries = entries.toSortedMap()
+                val stageMulti = multiOut.entries.associateTo(sortedMapOf()) { (k, v) -> k to v.toList() }
+                val stageMissing = missing.toSortedMap()
+                val stageDiags = diagOut.toSortedMap()
+                val stageSymbols = allSymbols.filter { it.id in visitedSymbols }
+                val stageCollisions = enforceCollisions(stageSymbols, stageEntries, stageMissing, stageDiags, recordGlobally = false)
+                if (coupledGroups.isNotEmpty()) {
+                    enforceCoupledGroups(stageSymbols, absentList.toSet(), stageEntries, stageMissing, stageDiags, recordGlobally = false)
+                }
+                for (id in internalIds) {
+                    val _ = stageEntries.remove(id)
+                    val _ = stageMissing.remove(id)
+                    val _ = stageDiags.remove(id)
+                }
+                val stageTable = SymbolTable(
+                    versionCode = versionCode,
+                    dexSha256 = source.dexSha256,
+                    entries = stageEntries.toMap(),
+                    missing = stageMissing.toMap(),
+                    absent = stageAbsentPublic.toList(),
+                    partial = true,
+                    staged = true,
+                    collisions = stageCollisions.toList(),
+                    diagnostics = stageDiags.toMap(),
+                    multiEntries = stageMulti.toMap(),
+                    engineEpoch = if (recordEngineEpoch) DexAdaptEngine.RESOLVER_EPOCH else null,
+                )
+                timing.measure("warm_stage_delivery") {
+                    onStage(stageTable)
+                }
+            }
+        }
+
+        return timing.measure("warm_full_delivery") {
+            finishTable(
+                symbols = allSymbols,
+                absentList = absentList,
+                entries = entries,
+                missing = missing,
+                diagOut = diagOut,
+                onMultiProgress = {},
+                precomputedMulti = multiOut,
+            )
+        }
+    }
+
+    /**
+     * 在完整候选空间内重新验证单个历史候选：
+     * 仅对完整候选空间可 O(1) 枚举的查询（精确类名、有界所属类方法/字段）执行与标准解析完全一致的唯一性证明。
+     */
+    private fun verifyCandidateInCompleteSpace(
+        symbol: Symbol,
+        candidate: Resolved,
+        verifiedSoFar: Map<String, Resolved>,
+    ): Boolean {
+        done.clear()
+        recordedDiagnostics.clear()
+        for ((id, resolved) in verifiedSoFar) {
+            done[id] = Result.success(resolved)
+        }
+        return safeResolveCatch {
+            when (symbol) {
+                is ClassSymbol -> {
+                    val exactName = symbol.query.name ?: return@safeResolveCatch false
+                    if (candidate !is Resolved.Class || candidate.name != exactName) return@safeResolveCatch false
+                    val c = source.classByName(exactName) ?: return@safeResolveCatch false
+                    matches(c, symbol.query)
+                }
+                is MethodSymbol -> {
+                    if (candidate !is Resolved.Method) return@safeResolveCatch false
+                    val m = resolveMethod(symbol)
+                    Resolved.Method(m.owner, m.name, m.params, m.returns) == candidate
+                }
+                is FieldSymbol -> {
+                    if (candidate !is Resolved.Field) return@safeResolveCatch false
+                    val f = singleField(symbol, findFields(symbol.query))
+                    Resolved.Field(f.owner, f.name, f.type) == candidate
+                }
+                is AliasSymbol -> {
+                    val target = symbol.canonicalTarget() ?: return@safeResolveCatch false
+                    verifiedSoFar[target.id] == candidate
+                }
+            }
+        }.getOrDefault(false)
     }
 
     fun table(symbols: List<Symbol>, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): SymbolTable =
@@ -433,23 +681,26 @@ class SymbolResolver internal constructor(
         missing: MutableMap<String, String>,
         diagOut: MutableMap<String, ResolutionFunnel>,
         onMultiProgress: () -> Unit,
+        precomputedMulti: MutableMap<String, List<Resolved>>? = null,
     ): SymbolTable {
-        val multiOut = sortedMapOf<String, List<Resolved>>()
+        val multiOut = precomputedMulti ?: sortedMapOf()
 
-        // 3. 求解多命中符号（MultiClassSymbol / MultiMethodSymbol）
-        for (ms in multiSymbols) {
-            context.checkCancelled()
-            if (!isSkippedMulti(ms)) {
-                resolveMulti(ms).fold(
-                    { multiOut[ms.id] = it },
-                    { err ->
-                        missing[ms.id] = err.message ?: err.toString()
-                        val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[ms.id]
-                        if (funnel != null) diagOut[ms.id] = funnel
-                    },
-                )
+        // 3. 求解多命中符号（MultiClassSymbol / MultiMethodSymbol；若分阶段已预计算则不重复求解）
+        if (precomputedMulti == null) {
+            for (ms in multiSymbols) {
+                context.checkCancelled()
+                if (!isSkippedMulti(ms)) {
+                    resolveMulti(ms).fold(
+                        { multiOut[ms.id] = it },
+                        { err ->
+                            missing[ms.id] = err.message ?: err.toString()
+                            val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[ms.id]
+                            if (funnel != null) diagOut[ms.id] = funnel
+                        },
+                    )
+                }
+                onMultiProgress()
             }
-            onMultiProgress()
         }
 
         val initiallyResolved = entries.keys.toSet()
@@ -596,17 +847,13 @@ class SymbolResolver internal constructor(
         }
         val stageAbsentPublic = absentList.filterNot { it in internalIds }.distinct().sorted()
         val totalProgress = all.size + multiSymbols.size
-
-        // 先对联合求解组预取并完成求解，确保分阶段出表与全量 table() 具备一致的联合消歧语义
-        if (jointGroups.isNotEmpty()) {
-            val activeAll = all.filterNot(::isSkipped)
-            val plan = buildPrefetchPlan(activeAll, multiSymbols.filterNot(::isSkippedMulti))
-            timing.measure("stage_strings_prefetch") {
-                if (!source.prefetch(plan)) {
-                    source.prefetchStrings(plan.exactStrings + plan.classExactStrings)
-                }
+        val solvedJointIds = HashSet<String>()
+        val allById = all.associateBy { it.id }
+        val jointByMemberId = HashMap<String, MutableList<JointGroup>>()
+        for (jg in jointGroups) {
+            for (m in jg.members) {
+                jointByMemberId.getOrPut(m.id) { ArrayList() }.add(jg)
             }
-            solveJointGroups(all)
         }
 
         var count = 0
@@ -614,15 +861,59 @@ class SymbolResolver internal constructor(
         stages.forEachIndexed { i, stage ->
             context.checkCancelled()
             val pending = stage.filter { visited.add(it.id) }
-            if (jointGroups.isEmpty()) {
-                val plan = buildPrefetchPlan(pending.filterNot(::isSkipped), emptyList())
+            val pendingIds = pending.mapTo(HashSet()) { it.id }
+            val stageJoints = if (i == stages.lastIndex) {
+                jointGroups.filter { solvedJointIds.add(it.id) }
+            } else {
+                // 计算本阶段符号的传递前置依赖闭包（含经由普通符号或联合组传递触达的联合组成员），
+                // 确保任何依赖联合组成员的符号在单独解析前均先完成对应联合消歧
+                val closureIds = HashSet<String>(pendingIds)
+                val depQueue = ArrayDeque<Symbol>()
+                for (s in pending) depQueue.addLast(s)
+                while (depQueue.isNotEmpty()) {
+                    val cur = depQueue.removeFirst()
+                    for ((_, dep) in SymbolGraph.dependencies(cur)) {
+                        if (dep != null && closureIds.add(dep.id)) {
+                            depQueue.addLast(allById[dep.id] ?: dep)
+                        }
+                    }
+                    for (jg in jointByMemberId[cur.id].orEmpty()) {
+                        for (m in jg.members) {
+                            if (closureIds.add(m.id)) {
+                                depQueue.addLast(allById[m.id] ?: m)
+                            }
+                        }
+                    }
+                }
+                jointGroups.filter { jg -> jg.id !in solvedJointIds && jg.members.any { it.id in closureIds } }
+                    .onEach { solvedJointIds.add(it.id) }
+            }
+            // 按本阶段需要求解的符号与相关联合组做精准预取，不再把整个目录的联合组提前到首批之前（DA20-10 C）
+            val stagePrefetchSymbols = LinkedHashMap<String, Symbol>()
+            for (s in pending) {
+                if (!isSkipped(s)) stagePrefetchSymbols[s.id] = s
+            }
+            for (jg in stageJoints) {
+                for (m in jg.members) {
+                    if (!isSkipped(m)) stagePrefetchSymbols[m.id] = m
+                }
+            }
+            val plan = buildPrefetchPlan(
+                stagePrefetchSymbols.values.toList(),
+                if (i == stages.lastIndex) multiSymbols.filterNot(::isSkippedMulti) else emptyList(),
+            )
+            if (!plan.isEmpty) {
                 timing.measure("stage_strings_prefetch") {
                     if (!source.prefetch(plan)) {
                         source.prefetchStrings(plan.exactStrings + plan.classExactStrings)
                     }
                 }
             }
+            if (stageJoints.isNotEmpty()) {
+                solveJointGroupSubset(stageJoints, all)
+            }
             for (s in pending) {
+                context.checkCancelled()
                 if (!isSkipped(s)) {
                     resolve(s).fold(
                         { entries[s.id] = it },
@@ -654,13 +945,13 @@ class SymbolResolver internal constructor(
                     SymbolTable(
                         versionCode = versionCode,
                         dexSha256 = source.dexSha256,
-                        entries = stageEntries,
-                        missing = stageMissing,
-                        absent = stageAbsentPublic,
+                        entries = stageEntries.toMap(),
+                        missing = stageMissing.toMap(),
+                        absent = stageAbsentPublic.toList(),
                         partial = true,
                         staged = true,
-                        collisions = stageCollisions,
-                        diagnostics = stageDiags,
+                        collisions = stageCollisions.toList(),
+                        diagnostics = stageDiags.toMap(),
                         engineEpoch = if (recordEngineEpoch) DexAdaptEngine.RESOLVER_EPOCH else null,
                     ),
                 )
@@ -682,17 +973,22 @@ class SymbolResolver internal constructor(
      * 避免目录声明顺序影响解析正确性；仅在全组恰好存在唯一合法赋值时将结果写入 [done]。
      */
     private fun solveJointGroups(allSymbols: List<Symbol>) {
+        solveJointGroupSubset(jointGroups, allSymbols)
+    }
+
+    private fun solveJointGroupSubset(groups: List<JointGroup>, allSymbols: List<Symbol>) {
+        if (groups.isEmpty()) return
         val byId = allSymbols.associateBy { it.id }
-        val extDepsByGroup = IdentityHashMap<JointGroup, Set<String>>(jointGroups.size)
-        val memberIdsByGroup = IdentityHashMap<JointGroup, Set<String>>(jointGroups.size)
-        for (jg in jointGroups) {
+        val extDepsByGroup = IdentityHashMap<JointGroup, Set<String>>(groups.size)
+        val memberIdsByGroup = IdentityHashMap<JointGroup, Set<String>>(groups.size)
+        for (jg in groups) {
             val mIds = jg.members.mapTo(HashSet()) { it.id }
             memberIdsByGroup[jg] = mIds
             extDepsByGroup[jg] = transitiveExternalDependencies(jg, mIds, byId)
         }
 
         // 先按组 ID 确定性排序，再执行组间拓扑排序（与 Catalog.fingerprint 顺序一致）
-        val pending = jointGroups.sortedBy { it.id }.toMutableList()
+        val pending = groups.sortedBy { it.id }.toMutableList()
         while (pending.isNotEmpty()) {
             val next = pending.firstOrNull { group ->
                 val deps = extDepsByGroup[group].orEmpty()

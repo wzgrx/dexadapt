@@ -3,18 +3,18 @@ package io.github.wzgrx.dexadapt.dexkit
 import io.github.wzgrx.dexadapt.Catalog
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.io.AtomicFiles
-import io.github.wzgrx.dexadapt.isStagedPartial
+import io.github.wzgrx.dexadapt.io.BoundedFileReads
 import io.github.wzgrx.dexadapt.resolve.DexDigest
 import io.github.wzgrx.dexadapt.resolve.SymbolResolver
 import io.github.wzgrx.dexadapt.resolve.SymbolSource
 import io.github.wzgrx.dexadapt.resolve.forBuild
 import io.github.wzgrx.dexadapt.runtime.AdaptPolicy
 import io.github.wzgrx.dexadapt.runtime.HostCodeIdentity
+import io.github.wzgrx.dexadapt.runtime.SymbolTableValidator
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -39,12 +39,8 @@ object HostDexKitAdaptEngine {
 
     private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9._-]")
 
-    /** 延迟初始化的单线程串行执行器，防止宿主内多目标并发扫描触发 OOM。 */
-    private val defaultExecutor: ExecutorService by lazy {
-        Executors.newSingleThreadExecutor { task ->
-            Thread(task, DEFAULT_THREAD_NAME).apply { isDaemon = true }
-        }
-    }
+    /** 默认有界单线程调度器（容量 16，支持同身份合并、新身份淘汰旧排队任务与取消即释放强引用）。 */
+    internal val defaultDispatcher: HostScanDispatcher = HostScanDispatcher()
 
     /** 宿主内 DexKit 兜底扫描请求参数。 */
     data class Request(
@@ -85,7 +81,7 @@ object HostDexKitAdaptEngine {
         val persisted: Boolean,
     )
 
-    /** 读取并校验宿主私有缓存目录中的已验证完整符号表；不匹配或分阶段半成品返回 null。 */
+    /** 读取并校验宿主私有缓存目录中的已验证完整符号表（流式读取硬预算 + 统一结构/身份校验）；不匹配或分阶段半成品返回 null。 */
     fun readCachedVerified(
         cacheDir: File?,
         targetId: String,
@@ -95,21 +91,26 @@ object HostDexKitAdaptEngine {
         val file = cacheFile(cacheDir, targetId) ?: return null
         if (!isSafeRegularFile(file, MAX_CACHE_BYTES)) return null
         val table = try {
-            SymbolTable.fromJson(file.readText(Charsets.UTF_8))
+            SymbolTable.fromJson(BoundedFileReads.readUtf8(file, MAX_CACHE_BYTES))
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             return null
         }
-        if (table.isStagedPartial) return null
-        if (table.catalog != catalogFingerprint) return null
-        if (!hostCode.matches(table)) return null
-        return table
+        return try {
+            SymbolTableValidator.requireComplete(table, hostCode, catalogFingerprint)
+            table
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
 
-    /** 检查指定目标在当前宿主版本/DEX/目录指纹下是否仍处于失败退避冷却期。 */
+    /** 检查指定目标在当前宿主版本/DEX/目录指纹下是否仍处于失败退避冷却期（含流式上限与时钟回拨防永久锁死校验）。 */
     fun isInFailureCooldown(
         cacheDir: File?,
         targetId: String,
@@ -122,8 +123,11 @@ object HostDexKitAdaptEngine {
         val file = cooldownFile(cacheDir, targetId) ?: return false
         if (!isSafeRegularFile(file, MAX_COOLDOWN_BYTES)) return false
         val lines = try {
-            file.readLines(Charsets.UTF_8)
+            BoundedFileReads.readUtf8(file, MAX_COOLDOWN_BYTES).lines()
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (e: VirtualMachineError) {
             throw e
@@ -132,14 +136,18 @@ object HostDexKitAdaptEngine {
         }
         if (lines.size < 4) return false
         val failedAt = lines[0].toLongOrNull() ?: return false
+        if (failedAt < 0L) return false
         val storedVersion = lines[1].toLongOrNull() ?: return false
         val storedDex = lines[2]
         val storedCatalog = lines[3]
         if (storedVersion != hostCode.versionCode || storedDex != hostCode.dexSha256 || storedCatalog != catalogFingerprint) {
             return false
         }
+        // 时钟回拨（nowMs < failedAt）或溢出时绝不陷入永久冷却
+        if (nowMs < failedAt) return false
         val elapsed = nowMs - failedAt
-        return elapsed in 0L until cooldownMs
+        if (elapsed < 0L) return false
+        return elapsed < cooldownMs
     }
 
     /** 清理指定目标的失败退避冷却标记。 */
@@ -151,6 +159,9 @@ object HostDexKitAdaptEngine {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
@@ -158,10 +169,94 @@ object HostDexKitAdaptEngine {
     }
 
     /**
-     * 在单线程串行执行器上调度一次宿主内 DexKit 兜底适配，返回代际取消句柄（调用 `close()` 可立即阻断过期回调交付）。
-     * 若当前不活跃或仍处失败冷却期，立即回调 [onFailure] 并返回 null。
+     * 同步单会话分阶段与增量扫描入口（DA20-11）：
+     * - 仅打开数据源 1 次、创建解析器 1 次、执行单会话 `tableIncrementally` 1 次，并在 `finally` 释放资源 1 次；
+     * - 仅当数据源可证明当前代码身份（`source.dexSha256 == request.hostCode.dexSha256`）时启用 [DexKitCandidateLookup] 跨版本验证；
+     * - 持久化与远端交付归属外层协调器，本方法不重复落盘或写冷却。
+     */
+    fun scanIncrementally(
+        request: Request,
+        seed: SymbolTable?,
+        priorityIds: Set<String>,
+        onStage: (SymbolTable) -> Unit,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): SymbolTable {
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("增量扫描启动前检测到线程中断")
+        }
+        val nativeOk = request.ensureNativeLoaded()
+        check(nativeOk) { "native_load_failed" }
+        val opened = openBestScan(request) ?: error("scan_open_failed")
+        val (rawSource, closeable, _) = opened
+        var primaryError: Throwable? = null
+        try {
+            // 数据源取得后立即进入 try/finally 保护区，覆盖 dexSha256 身份读取、包装、解析与扫描全周期
+            val identityProven = rawSource.dexSha256 == request.hostCode.dexSha256
+            val effectiveSource: SymbolSource = if (identityProven) DexKitCandidateLookup(rawSource) else rawSource
+            val effectiveSeed = if (identityProven) seed else null
+            val resolver = SymbolResolver.forBuild(effectiveSource, request.versionCode, request.verifiedBuildTag)
+            return resolver.tableIncrementally(
+                catalog = request.catalog,
+                seed = effectiveSeed,
+                priorityIds = priorityIds,
+                onStage = onStage,
+                onProgress = onProgress,
+            )
+        } catch (t: Throwable) {
+            if (t is InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            primaryError = t
+            throw t
+        } finally {
+            try {
+                closeable.close()
+            } catch (closeErr: Throwable) {
+                if (closeErr is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                val primary = primaryError
+                if (primary == null) {
+                    when (closeErr) {
+                        is CancellationException,
+                        is InterruptedException,
+                        is VirtualMachineError -> throw closeErr
+                        is Exception,
+                        is LinkageError -> Unit
+                        else -> throw closeErr
+                    }
+                } else {
+                    if (closeErr is VirtualMachineError && primary !is VirtualMachineError) {
+                        try {
+                            closeErr.addSuppressed(primary)
+                        } catch (_: Throwable) {
+                        }
+                        throw closeErr
+                    }
+                    if (closeErr !== primary) {
+                        try {
+                            primary.addSuppressed(closeErr)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 在有界单线程串行执行器上调度一次宿主内 DexKit 兜底适配，返回代际取消句柄（调用 `close()` 可立即阻断过期回调交付并释放引用）。
+     * 若当前不活跃、仍处失败冷却期或队列已满，立即回调 [onFailure] 并返回 null。
      */
     fun scheduleFallback(
+        request: Request,
+        isActive: () -> Boolean,
+        onSuccess: (Result) -> Unit,
+        onFailure: (String) -> Unit = {},
+    ): AutoCloseable? = scheduleFallbackWithDispatcher(defaultDispatcher, request, isActive, onSuccess, onFailure)
+
+    internal fun scheduleFallbackWithDispatcher(
+        dispatcher: HostScanDispatcher,
         request: Request,
         isActive: () -> Boolean,
         onSuccess: (Result) -> Unit,
@@ -175,155 +270,85 @@ object HostDexKitAdaptEngine {
             onFailure("cooldown")
             return null
         }
-        val cancelled = AtomicBoolean(false)
-        val terminalDelivered = AtomicBoolean(false)
-        val exec = request.executor ?: defaultExecutor
-        // 扫描资源严格归属工作线程单一所有权：取消句柄仅设置取消标志，绝不与工作线程并发或重复 close() 原生 DexKit 资源
-        val handle = AutoCloseable {
-            cancelled.set(true)
-        }
-        try {
-            exec.execute {
-                try {
-                    executeFallback(request, cancelled, terminalDelivered, isActive, onSuccess, onFailure)
-                } catch (_: CancellationException) {
-                    // 取消异常在工作线程顶层优雅退出，绝不流入宿主未捕获异常处理器
-                } catch (_: Exception) {
-                    // 顶层受控异常隔离，防止工作线程未捕获异常击穿宿主进程
-                } catch (_: LinkageError) {
-                    // 宿主链接异常隔离
-                }
-                // 注意：绝不捕获 VirtualMachineError，保持 VM 致命错误传播语义
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            onFailure("executor_rejected:${e.javaClass.simpleName}")
-            return null
-        } catch (e: LinkageError) {
-            onFailure("executor_rejected:${e.javaClass.simpleName}")
-            return null
-        }
-        return handle
-    }
-
-    private fun safeIsActive(isActive: () -> Boolean): Boolean = try {
-        isActive()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        false
-    } catch (_: LinkageError) {
-        false
-    }
-
-    private fun deliverSuccessSafely(
-        terminalDelivered: AtomicBoolean,
-        cancelled: AtomicBoolean,
-        isActive: () -> Boolean,
-        result: Result,
-        onSuccess: (Result) -> Unit,
-    ) {
-        if (cancelled.get() || !safeIsActive(isActive)) return
-        if (!terminalDelivered.compareAndSet(false, true)) return
-        try {
-            onSuccess(result)
-        } catch (_: CancellationException) {
-            // 业务回调取消直接结束，绝不误判为 resolve_failed 或补发 onFailure
-        } catch (_: Exception) {
-            // 业务回调异常独立隔离：绝不写 10 分钟冷却、不重复回调 onFailure、不击穿工作线程 UCEH
-        } catch (_: LinkageError) {
-            // 业务回调链接错误隔离
+        return dispatcher.submit(
+            request = request,
+            isActive = isActive,
+            onSuccess = onSuccess,
+            onFailure = onFailure,
+        ) { req, managedTask ->
+            executeFallbackManaged(req, managedTask)
         }
     }
 
-    private fun deliverFailureSafely(
-        terminalDelivered: AtomicBoolean,
-        cancelled: AtomicBoolean,
-        isActive: () -> Boolean,
-        reason: String,
-        onFailure: (String) -> Unit,
-    ) {
-        if (cancelled.get() || !safeIsActive(isActive)) return
-        if (!terminalDelivered.compareAndSet(false, true)) return
-        try {
-            onFailure(reason)
-        } catch (_: CancellationException) {
-            // 失败回调取消安静退出
-        } catch (_: Exception) {
-            // 失败回调异常独立隔离，绝不击穿工作线程 UCEH
-        } catch (_: LinkageError) {
-            // 失败回调链接错误隔离
-        }
-    }
-
-    private fun executeFallback(
+    private fun executeFallbackManaged(
         request: Request,
-        cancelled: AtomicBoolean,
-        terminalDelivered: AtomicBoolean,
-        isActive: () -> Boolean,
-        onSuccess: (Result) -> Unit,
-        onFailure: (String) -> Unit,
+        task: HostScanDispatcher.ManagedTask,
     ) {
-        if (cancelled.get() || !safeIsActive(isActive)) return
+        fun stillActive(): Boolean = !Thread.currentThread().isInterrupted && task.hasAnyActiveListener()
+        if (!stillActive()) return
         val startedMs = request.clockMs()
+        val startedNanos = System.nanoTime()
 
-        // 1. 排队期间可能已有同代缓存落盘，先做一次快速命中检查（业务回调走独立受控边界）
+        // 1. 排队期间可能已有同代缓存落盘，先做一次快速命中检查
         readCachedVerified(request.cacheDir, request.targetId, request.hostCode, request.catalogFingerprint)?.let { cached ->
+            val elapsedMs = computeElapsedMs(request, startedMs, startedNanos)
             val result = Result(
                 table = cached,
                 source = "cache",
-                elapsedMs = (request.clockMs() - startedMs).coerceAtLeast(0L),
+                elapsedMs = elapsedMs,
                 persisted = true,
             )
-            deliverSuccessSafely(terminalDelivered, cancelled, isActive, result, onSuccess)
+            task.deliverSuccessToAll(result)
             return
         }
 
         // 2. 排队期间同目标前序任务可能刚失败并写入冷却，开始扫描前重新核查冷却期
         if (isInFailureCooldown(request.cacheDir, request.targetId, request.hostCode, request.catalogFingerprint, request.cooldownMs, request.clockMs())) {
-            deliverFailureSafely(terminalDelivered, cancelled, isActive, "cooldown", onFailure)
+            task.deliverFailureToAll("cooldown")
             return
         }
 
-        if (cancelled.get() || !safeIsActive(isActive)) return
+        if (!stillActive()) return
 
         // 3. 加载 libdexkit 原生库（通常接入 SafeNativeLibraryLoader）
         val nativeOk = try {
             request.ensureNativeLoaded()
         } catch (_: CancellationException) {
             return
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return
         } catch (e: Exception) {
-            if (!cancelled.get() && safeIsActive(isActive)) {
+            if (stillActive()) {
                 val reason = "native_load_exception:${e.javaClass.simpleName}"
                 recordFailureCooldown(request, reason)
-                deliverFailureSafely(terminalDelivered, cancelled, isActive, reason, onFailure)
+                task.deliverFailureToAll(reason)
             }
             return
         } catch (e: LinkageError) {
-            if (!cancelled.get() && safeIsActive(isActive)) {
+            if (stillActive()) {
                 val reason = "native_load_exception:${e.javaClass.simpleName}"
                 recordFailureCooldown(request, reason)
-                deliverFailureSafely(terminalDelivered, cancelled, isActive, reason, onFailure)
+                task.deliverFailureToAll(reason)
             }
             return
         }
         if (!nativeOk) {
-            if (!cancelled.get() && safeIsActive(isActive)) {
+            if (stillActive()) {
                 recordFailureCooldown(request, "native_load_failed")
-                deliverFailureSafely(terminalDelivered, cancelled, isActive, "native_load_failed", onFailure)
+                task.deliverFailureToAll("native_load_failed")
             }
             return
         }
 
-        if (cancelled.get() || !safeIsActive(isActive)) return
+        if (!stillActive()) return
 
         // 4. 优先扫描物理代码 APK，失败或无可读磁盘 DEX 时自动回退 ClassLoader 内存 DEX 扫描
         val opened = openBestScan(request)
         if (opened == null) {
-            if (!cancelled.get() && safeIsActive(isActive)) {
+            if (stillActive()) {
                 recordFailureCooldown(request, "scan_open_failed")
-                deliverFailureSafely(terminalDelivered, cancelled, isActive, "scan_open_failed", onFailure)
+                task.deliverFailureToAll("scan_open_failed")
             }
             return
         }
@@ -333,8 +358,12 @@ object HostDexKitAdaptEngine {
             if (resourceClosed.compareAndSet(false, true)) {
                 try {
                     closeable.close()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw e
                 } catch (_: Exception) {
-                    // 资源释放异常不影响扫描结果与宿主线程存活
                 } catch (_: LinkageError) {
                 }
             }
@@ -343,11 +372,11 @@ object HostDexKitAdaptEngine {
         var resolvedResult: Result? = null
         var failureReason: String? = null
         try {
-            if (cancelled.get() || !safeIsActive(isActive)) return
+            if (!stillActive()) return
             val rawTable = SymbolResolver.forBuild(source, request.versionCode, request.verifiedBuildTag)
                 .table(request.catalog)
-            if (cancelled.get() || !safeIsActive(isActive)) return
-            val elapsedMs = (request.clockMs() - startedMs).coerceAtLeast(0L)
+            if (!stillActive()) return
+            val elapsedMs = computeElapsedMs(request, startedMs, startedNanos)
             val nowMs = request.clockMs()
             // 严禁将全量扫完后的可选 missing 误标为 partial = true；明确写入 partial = false, staged = false
             val stamped = AdaptPolicy.stamp(
@@ -363,6 +392,7 @@ object HostDexKitAdaptEngine {
                 reason = request.reason,
                 now = nowMs,
             )
+            SymbolTableValidator.requireComplete(stamped, request.hostCode, request.catalogFingerprint)
             if (stamped.entries.isEmpty() && stamped.multiEntries.isEmpty()) {
                 failureReason = "empty_resolved_table"
             } else {
@@ -378,27 +408,34 @@ object HostDexKitAdaptEngine {
         } catch (_: CancellationException) {
             // 取消不写入失败冷却，也不触发 onFailure
             return
+        } catch (_: InterruptedException) {
+            // 中断恢复中断标志，不写入失败冷却
+            Thread.currentThread().interrupt()
+            return
         } catch (e: Exception) {
             failureReason = "resolve_failed:${e.javaClass.simpleName}"
         } catch (e: LinkageError) {
             failureReason = "resolve_failed:${e.javaClass.simpleName}"
         } finally {
-            // 唯一关闭点：仅工作线程在扫描完全结束后至多 close() 一次
             closeResourceOnce()
         }
 
-        // 5. 扫描与资源释放已彻底收口，以下在独立回调边界交付唯一终态（绝不把 onSuccess 异常误判为 resolve_failed）
-        if (cancelled.get() || !safeIsActive(isActive)) return
+        if (!stillActive()) return
         val ok = resolvedResult
         if (ok != null) {
-            deliverSuccessSafely(terminalDelivered, cancelled, isActive, ok, onSuccess)
+            task.deliverSuccessToAll(ok)
             return
         }
         val err = failureReason
         if (err != null) {
             recordFailureCooldown(request, err)
-            deliverFailureSafely(terminalDelivered, cancelled, isActive, err, onFailure)
+            task.deliverFailureToAll(err)
         }
+    }
+
+    private fun computeElapsedMs(request: Request, startedMs: Long, startedNanos: Long): Long {
+        val wallDelta = request.clockMs() - startedMs
+        return if (wallDelta > 0L) wallDelta else ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(0L)
     }
 
     private fun openBestScan(request: Request): Triple<SymbolSource, AutoCloseable, String>? {
@@ -415,6 +452,9 @@ object HostDexKitAdaptEngine {
                 return Triple(src, res, "apk")
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (_: Exception) {
                 // 物理 APK 扫描失败（如加固壳或只读限制），自动回退到 ClassLoader 内存 DEX 扫描
             } catch (_: LinkageError) {
@@ -425,6 +465,9 @@ object HostDexKitAdaptEngine {
             val (src, res) = request.openClassLoaderScan(request.hostClassLoader, request.config)
             Triple(src, res, "classloader_memory")
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (_: Exception) {
             null
@@ -442,6 +485,9 @@ object HostDexKitAdaptEngine {
             request.onPermissions?.invoke(file)
             true
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (e: VirtualMachineError) {
             throw e
@@ -466,6 +512,9 @@ object HostDexKitAdaptEngine {
             AtomicFiles.writeText(file, payload, fsync = true)
             request.onPermissions?.invoke(file)
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (e: VirtualMachineError) {
             throw e

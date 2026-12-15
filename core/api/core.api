@@ -1721,6 +1721,12 @@ public final class io/github/wzgrx/dexadapt/codegen/Accessors$Options {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/github/wzgrx/dexadapt/common/SafeCatchingKt {
+	public static final fun catchingNonFatal (Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+	public static final fun catchingNonFatalOrNull (Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+	public static final fun runDiagnosticCallback (Lkotlin/jvm/functions/Function0;)V
+}
+
 public final class io/github/wzgrx/dexadapt/io/AtomicFiles {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/io/AtomicFiles;
 	public final fun moveReplace (Ljava/io/File;Ljava/io/File;)V
@@ -1733,6 +1739,25 @@ public final class io/github/wzgrx/dexadapt/io/AtomicFiles {
 	public final fun writeText (Ljava/nio/file/Path;Ljava/lang/String;Ljava/nio/charset/Charset;Z)V
 	public static synthetic fun writeText$default (Lio/github/wzgrx/dexadapt/io/AtomicFiles;Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;ZILjava/lang/Object;)V
 	public static synthetic fun writeText$default (Lio/github/wzgrx/dexadapt/io/AtomicFiles;Ljava/nio/file/Path;Ljava/lang/String;Ljava/nio/charset/Charset;ZILjava/lang/Object;)V
+}
+
+public final class io/github/wzgrx/dexadapt/io/BoundedFileReads {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/io/BoundedFileReads;
+	public final fun readBytes (Ljava/io/File;J)[B
+	public final fun readUtf8 (Ljava/io/File;J)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/io/BoundedFileReads$FileSizeLimitExceededException : java/io/IOException {
+	public fun <init> (Ljava/io/File;J)V
+	public final fun getFile ()Ljava/io/File;
+	public final fun getMaxBytes ()J
+}
+
+public final class io/github/wzgrx/dexadapt/io/BoundedStateFile {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/io/BoundedStateFile;
+	public final fun withFileLock (Ljava/io/File;JLkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+	public static synthetic fun withFileLock$default (Lio/github/wzgrx/dexadapt/io/BoundedStateFile;Ljava/io/File;JLkotlin/jvm/functions/Function0;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun withFileLockUntil (Ljava/io/File;JLkotlin/jvm/functions/Function0;)Ljava/lang/Object;
 }
 
 public final class io/github/wzgrx/dexadapt/matrix/Build {
@@ -1877,6 +1902,10 @@ public final synthetic class io/github/wzgrx/dexadapt/resolve/CandidateDiff$$ser
 
 public final class io/github/wzgrx/dexadapt/resolve/CandidateDiff$Companion {
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/resolve/CandidateLookup {
+	public abstract fun contains (Lio/github/wzgrx/dexadapt/Resolved;)Ljava/lang/Boolean;
 }
 
 public abstract interface class io/github/wzgrx/dexadapt/resolve/ClassView {
@@ -2315,6 +2344,7 @@ public final class io/github/wzgrx/dexadapt/resolve/SymbolResolver {
 	public static synthetic fun table$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun tableInStages (Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public static synthetic fun tableInStages$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun tableIncrementally (Lio/github/wzgrx/dexadapt/Catalog;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun tableWithVerifiedEntries (Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Map;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun tableWithVerifiedEntries (Ljava/util/List;Ljava/util/Map;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public static synthetic fun tableWithVerifiedEntries$default (Lio/github/wzgrx/dexadapt/resolve/SymbolResolver;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Map;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/SymbolTable;

@@ -109,8 +109,11 @@ object AdaptPolicy {
      */
     fun chooseVerified(identity: HostCodeIdentity?, local: SymbolTable?, bundled: SymbolTable?, catalog: String): Choice {
         if (identity == null) return Choice(null, Source.NONE, true)
-        val localReady = local != null && !local.isStagedPartial && local.catalog == catalog && identity.matches(local)
+        val localReady = local != null && !local.isStagedPartial &&
+            SymbolTableValidator.isConsistent(local) &&
+            local.catalog == catalog && identity.matches(local)
         val bundledReady = bundled != null && !bundled.isStagedPartial &&
+            SymbolTableValidator.isConsistent(bundled) &&
             (bundled.catalog.isEmpty() || bundled.catalog == catalog) && identity.matches(bundled)
         if (localReady) {
             if (bundledReady && local.generator != SharedTables.GENERATOR && equivalentDelivery(local, bundled)) {

@@ -6,6 +6,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -68,18 +71,21 @@ class AstraHardeningRuntimeTest {
         val key = "legacy::sym"
 
         // 线程 A 在 CLOSED 期 allowExecution()
-        var staleAllowed = false
+        val staleAllowed = AtomicBoolean(false)
+        val acquiredInThreadA = CountDownLatch(1)
+        val allowThreadAFinish = CountDownLatch(1)
         val tA = Thread {
-            staleAllowed = breaker.allowExecution(key)
+            staleAllowed.set(breaker.allowExecution(key))
+            acquiredInThreadA.countDown()
             // 等待主线程将熔断器推进到 HALF_OPEN 后，线程 A 迟到调用 recordSuccess()
-            Thread.sleep(80L)
+            val _ = allowThreadAFinish.await(5, TimeUnit.SECONDS)
             breaker.recordSuccess(key)
         }
         // 先建立 slot（记录一次非触发状态或让 tA 先拿 permit 后主线程打穿）
         breaker.recordSuccess(key)
         tA.start()
-        Thread.sleep(20L)
-        assertTrue(staleAllowed)
+        assertTrue(acquiredInThreadA.await(5, TimeUnit.SECONDS))
+        assertTrue(staleAllowed.get())
 
         // 主线程触发熔断并进入 HALF_OPEN 探针
         val _ = breaker.recordFailure(key, RuntimeException("boom"))
@@ -88,6 +94,7 @@ class AstraHardeningRuntimeTest {
         assertTrue(breaker.allowExecution(key))
         assertEquals(HookCircuitBreaker.BreakerState.HALF_OPEN, breaker.state(key))
 
+        allowThreadAFinish.countDown()
         tA.join(2_000L)
         // tA 迟到的 recordSuccess 不应误关 HALF_OPEN
         assertEquals(HookCircuitBreaker.BreakerState.HALF_OPEN, breaker.state(key))

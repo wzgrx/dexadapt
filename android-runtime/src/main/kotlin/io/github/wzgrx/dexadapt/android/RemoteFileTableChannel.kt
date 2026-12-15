@@ -172,6 +172,24 @@ class RemoteFileTableChannel(
     fun deleteFiles(names: Collection<String>): List<String> =
         names.filter { isSafeFileName(it) && safeDelete(it) }
 
+    /**
+     * 仅当远端目标文件当前仍是本轮写入的分阶段半成品表（`isStagedPartial == true` 且匹配 [expectedRecoveryToken]）时
+     * 在作用域锁内原子删除，防止并发提交的新完整表被过期阶段收尾误删。
+     */
+    internal fun deleteStagedIfMatches(
+        identity: HostCodeIdentity,
+        channel: String = "",
+        expectedRecoveryToken: String?,
+    ): Boolean = withScopeLock(identity.packageName, channel) {
+        val fileName = fileNameFor(identity.packageName, identity.versionCode, channel)
+        val existing = readRaw(fileName) ?: return@withScopeLock false
+        if (!existing.isStagedPartial) return@withScopeLock false
+        if (!expectedRecoveryToken.isNullOrEmpty() && existing.recoveryToken != expectedRecoveryToken) {
+            return@withScopeLock false
+        }
+        safeDelete(fileName)
+    }
+
     private fun safeDelete(name: String): Boolean = try {
         backend.delete(name)
     } catch (e: CancellationException) {

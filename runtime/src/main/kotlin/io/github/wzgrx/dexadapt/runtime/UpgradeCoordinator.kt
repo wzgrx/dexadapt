@@ -1,9 +1,8 @@
 package io.github.wzgrx.dexadapt.runtime
 
 import io.github.wzgrx.dexadapt.SymbolTable
-import io.github.wzgrx.dexadapt.isStagedPartial
+import io.github.wzgrx.dexadapt.common.runDiagnosticCallback
 import java.util.concurrent.CancellationException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 
 /** 一个模块进程持有一个实例；启动广播、宿主首次打开和持久任务都投递到同一入口。 */
@@ -59,18 +58,17 @@ class UpgradeCoordinator(
             (request.trigger == Trigger.MANUAL_SCAN) == (other.trigger == Trigger.MANUAL_SCAN)
     }
 
+    private enum class ScheduleState { IDLE, SCHEDULED, DRAINING, RESCHEDULE_REQUIRED }
+
     private val lock = Any()
-    // 按宿主包名隔离的提交串行锁（严格锁序：hostCommitLock -> lock），确保换代与提交原子互斥且外部回调不占全局队列锁
-    private val hostCommitLocks = ConcurrentHashMap<String, Any>()
+    // 按宿主包名隔离的单所有者提交队列（外部 install/save 回调全程脱离全局队列锁；submit/onEvent 不获取提交锁，消除循环等待）
+    internal val commitQueue = HostCommitQueue()
     private val hostGenerations = HashMap<String, Long>()
     private val pending = LinkedHashMap<String, Work>()
     private var active: Work? = null
-    private var scheduled = false
+    private var scheduleState: ScheduleState = ScheduleState.IDLE
     private var nextEvent = 0L
     private val latestEvent = HashMap<String, Long>()
-
-    private fun commitLockFor(packageName: String): Any =
-        hostCommitLocks.computeIfAbsent(packageName) { Any() }
 
     private fun nextGenerationLocked(packageName: String): Long {
         val next = (hostGenerations[packageName] ?: 0L) + 1L
@@ -85,19 +83,17 @@ class UpgradeCoordinator(
         val event = synchronized(lock) { (++nextEvent).also { latestEvent[packageName] = it } }
         val identity = currentIdentity(packageName)
         require(identity == null || identity.packageName == packageName)
-        val enqueue = synchronized(commitLockFor(packageName)) {
-            synchronized(lock) {
-                if (latestEvent[packageName] != event) return false
-                latestEvent.remove(packageName)
-                if (identity == null) {
-                    val _ = nextGenerationLocked(packageName)
-                    active?.takeIf { it.request.identity.packageName == packageName }?.cancelled = true
-                    pending.remove(packageName)
-                    return false
-                }
-                trace.mark(RecoveryTrace.Step.IDENTITY_VERIFIED)
-                enqueueLocked(Request(identity, catalog, enabled, trigger), started, trace)
+        val enqueue = synchronized(lock) {
+            if (latestEvent[packageName] != event) return false
+            latestEvent.remove(packageName)
+            if (identity == null) {
+                val _ = nextGenerationLocked(packageName)
+                active?.takeIf { it.request.identity.packageName == packageName }?.cancelled = true
+                pending.remove(packageName)
+                return false
             }
+            trace.mark(RecoveryTrace.Step.IDENTITY_VERIFIED)
+            enqueueLocked(Request(identity, catalog, enabled, trigger), started, trace)
         }
         return dispatch(enqueue)
     }
@@ -105,17 +101,15 @@ class UpgradeCoordinator(
     /** 返回 false 表示已有等价任务；扫描在 executor 上运行。 */
     fun submit(request: Request): Boolean {
         val pkg = request.identity.packageName
-        val enqueue = synchronized(commitLockFor(pkg)) {
-            synchronized(lock) {
-                latestEvent.remove(pkg)
-                val started = nanoTime()
-                enqueueLocked(request, started, RecoveryTrace(nanoTime, started))
-            }
+        val enqueue = synchronized(lock) {
+            latestEvent.remove(pkg)
+            val started = nanoTime()
+            enqueueLocked(request, started, RecoveryTrace(nanoTime, started))
         }
         return dispatch(enqueue)
     }
 
-    private enum class Enqueue { DUPLICATE, QUEUED, SCHEDULE }
+    private enum class Enqueue { DUPLICATE, DUPLICATE_RESTART, QUEUED, SCHEDULE }
 
     private fun enqueueLocked(request: Request, started: Long, trace: RecoveryTrace): Enqueue {
         // 防止调用方在任务排队期间修改可变集合。
@@ -123,42 +117,60 @@ class UpgradeCoordinator(
         val pkg = snapshot.identity.packageName
         val queued = pending[pkg]
         val running = active?.takeIf { it.request.identity.packageName == pkg }
-        if (queued?.matches(snapshot) == true || queued == null && running?.matches(snapshot) == true) {
-            if (!scheduled && pending.isNotEmpty()) {
-                scheduled = true
-                return Enqueue.SCHEDULE
+        if (queued?.matches(snapshot) == true || (queued == null && running?.matches(snapshot) == true)) {
+            if ((scheduleState == ScheduleState.IDLE || scheduleState == ScheduleState.RESCHEDULE_REQUIRED) && pending.isNotEmpty()) {
+                scheduleState = ScheduleState.SCHEDULED
+                return Enqueue.DUPLICATE_RESTART
             }
             return Enqueue.DUPLICATE
         }
         running?.cancelled = true
         val gen = nextGenerationLocked(pkg)
         pending[pkg] = Work(snapshot, started, trace, gen)
-        if (scheduled) return Enqueue.QUEUED
-        scheduled = true
+        if (scheduleState == ScheduleState.SCHEDULED || scheduleState == ScheduleState.DRAINING) {
+            return Enqueue.QUEUED
+        }
+        scheduleState = ScheduleState.SCHEDULED
         return Enqueue.SCHEDULE
     }
 
     private fun dispatch(enqueue: Enqueue): Boolean {
-        if (enqueue == Enqueue.SCHEDULE) {
+        if (enqueue == Enqueue.SCHEDULE || enqueue == Enqueue.DUPLICATE_RESTART) {
+            var taskStarted = false
             try {
-                executor.execute(::drain)
+                executor.execute {
+                    taskStarted = true
+                    drain()
+                }
             } catch (t: Throwable) {
-                synchronized(lock) { scheduled = false }
+                if (!taskStarted) {
+                    // 仅在执行器拒绝任务、drain 从未开始时回收调度权并保留 pending 以便后续重试
+                    synchronized(lock) {
+                        if (scheduleState == ScheduleState.SCHEDULED) {
+                            scheduleState = if (pending.isNotEmpty()) ScheduleState.RESCHEDULE_REQUIRED else ScheduleState.IDLE
+                        }
+                    }
+                }
                 throw t
             }
         }
-        return enqueue != Enqueue.DUPLICATE
+        return enqueue == Enqueue.QUEUED || enqueue == Enqueue.SCHEDULE
     }
 
     private fun drain() {
+        synchronized(lock) {
+            if (scheduleState == ScheduleState.DRAINING) return
+            scheduleState = ScheduleState.DRAINING
+        }
         var normalExit = false
+        var fatalVmError = false
         try {
             while (true) {
                 val work = synchronized(lock) {
                     val first = pending.entries.firstOrNull()
                     if (first == null) {
                         active = null
-                        scheduled = false
+                        scheduleState = ScheduleState.IDLE
                         normalExit = true
                         return
                     }
@@ -167,34 +179,52 @@ class UpgradeCoordinator(
                 work.trace.mark(RecoveryTrace.Step.WORK_STARTED)
                 val report = execute(work)
                 synchronized(lock) { if (active === work) active = null }
-                // 诊断回调不应让后续扫描停住（严禁吞噬取消与严重 VM 错误）。
-                try {
-                    observe(report)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
-                } catch (_: Exception) {
-                    // 结果已经提交；诊断由调用方单独保存。
-                }
+                // 诊断回调仅隔离普通非致命异常；取消、中断与严重 VM 错误均严格传播（DA20-02）
+                runDiagnosticCallback { observe(report) }
             }
+        } catch (vm: VirtualMachineError) {
+            fatalVmError = true
+            throw vm
         } finally {
             if (!normalExit) {
                 val needReschedule = synchronized(lock) {
                     active = null
-                    if (pending.isNotEmpty()) {
-                        scheduled = true
+                    if (pending.isNotEmpty() && !fatalVmError) {
+                        scheduleState = ScheduleState.SCHEDULED
                         true
+                    } else if (pending.isNotEmpty()) {
+                        scheduleState = ScheduleState.RESCHEDULE_REQUIRED
+                        false
                     } else {
-                        scheduled = false
+                        scheduleState = ScheduleState.IDLE
                         false
                     }
                 }
                 if (needReschedule) {
+                    var restarted = false
                     try {
-                        executor.execute(::drain)
-                    } catch (_: Throwable) {
-                        synchronized(lock) { scheduled = false }
+                        executor.execute {
+                            restarted = true
+                            drain()
+                        }
+                    } catch (vm: VirtualMachineError) {
+                        synchronized(lock) {
+                            if (!restarted) scheduleState = ScheduleState.RESCHEDULE_REQUIRED
+                        }
+                        throw vm
+                    } catch (_: Exception) {
+                        // 执行器拒绝接续排空：保留 pending 并置 RESCHEDULE_REQUIRED 供下次提交重启
+                        synchronized(lock) {
+                            if (!restarted && scheduleState == ScheduleState.SCHEDULED) {
+                                scheduleState = if (pending.isNotEmpty()) ScheduleState.RESCHEDULE_REQUIRED else ScheduleState.IDLE
+                            }
+                        }
+                    } catch (_: LinkageError) {
+                        synchronized(lock) {
+                            if (!restarted && scheduleState == ScheduleState.SCHEDULED) {
+                                scheduleState = if (pending.isNotEmpty()) ScheduleState.RESCHEDULE_REQUIRED else ScheduleState.IDLE
+                            }
+                        }
                     }
                 }
             }
@@ -203,35 +233,47 @@ class UpgradeCoordinator(
 
     private fun execute(work: Work): Report {
         val request = work.request
-        fun report(outcome: Outcome, error: String? = null) =
-            Report(request, outcome, work.firstRestore, nanoTime() - work.started, error, work.trace.snapshot())
+        fun report(outcome: Outcome, error: String? = null) = Report(
+            request = request,
+            outcome = outcome,
+            firstRestoreNanos = work.firstRestore,
+            elapsedNanos = nanoTime() - work.started,
+            error = error?.let { DiagnosticSanitizer.redact(it, maxChars = 256, preserveLineBreaks = false) },
+            timing = work.trace.snapshot(),
+        )
 
         val pkg = request.identity.packageName
         fun checkStillActive() {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("适配任务被中断")
+            }
             synchronized(lock) {
-                if (work.cancelled || hostGenerations[pkg] != work.generation || Thread.currentThread().isInterrupted) {
+                if (work.cancelled || hostGenerations[pkg] != work.generation) {
                     throw Cancelled()
                 }
             }
         }
-        // 昂贵的身份检查不占队列锁；核对后再在按宿主划分的提交锁内做单调代际校验提交，禁止新事件插到验收和提交之间。
+        // 昂贵的身份检查不占队列锁；核对后再进入每宿主单一提交所有者完成代际校验、安装与条件落盘。
         fun current() {
-            synchronized(lock) {
-                if (work.cancelled || hostGenerations[pkg] != work.generation) throw Cancelled()
-            }
+            checkStillActive()
             if (currentIdentity(pkg) != request.identity) throw Cancelled()
+            // currentIdentity 回调可能同步触发同包换代，返回后必须再次复验代际与中断态
+            checkStillActive()
         }
         fun deliver(table: SymbolTable, complete: Boolean, save: Boolean, observation: Boolean = true) {
-            require(request.identity.matches(table) && table.catalog == request.catalog && table.isStagedPartial != complete) {
-                "扫描表身份或阶段无效"
+            if (complete) {
+                SymbolTableValidator.requireComplete(table, request.identity, request.catalog)
+            } else {
+                SymbolTableValidator.requireStaged(table, request.identity, request.catalog)
             }
-            require(table.entries.keys.none { it in table.absent || it in table.missing }) { "扫描表状态冲突" }
             work.trace.mark(if (complete) RecoveryTrace.Step.TABLE_READY else RecoveryTrace.Step.PRIORITY_READY)
             current()
-            // 按宿主串行化提交与换代：外部 install 回调与磁盘落盘全程脱离全局队列锁，同时杜绝已取代任务发布或落盘旧表
-            synchronized(commitLockFor(pkg)) {
+            commitQueue.withCommitOwnership(pkg) {
                 val (hot, restart) = synchronized(lock) {
-                    if (work.cancelled || hostGenerations[pkg] != work.generation || Thread.currentThread().isInterrupted) {
+                    if (Thread.currentThread().isInterrupted) {
+                        throw InterruptedException("提交前检测到线程中断")
+                    }
+                    if (work.cancelled || hostGenerations[pkg] != work.generation) {
                         throw Cancelled()
                     }
                     val ready = request.enabled.filter { feature ->
@@ -242,18 +284,24 @@ class UpgradeCoordinator(
                     h to r
                 }
                 if (complete || hot.isNotEmpty()) {
+                    if (currentIdentity(pkg) != request.identity) throw Cancelled()
+                    // 防止 currentIdentity 回调同步提交新代际（如目录指纹或功能集变化但 DEX 身份不变）后仍安装旧表
+                    checkStillActive()
                     val acknowledged = install(Publication(request, table, hot, restart, observation))
                     work.trace.mark(RecoveryTrace.Step.TABLE_DELIVERED)
                     require(hot.containsAll(acknowledged)) { "消费方确认了未提交的功能" }
                     synchronized(lock) {
-                        work.acknowledged += acknowledged
-                        if (acknowledged.isNotEmpty() && work.firstRestore == null) {
-                            work.firstRestore = work.trace.mark(RecoveryTrace.Step.HOST_BOUND)
+                        // 过期代际严禁向新代际写入确认态
+                        if (!work.cancelled && hostGenerations[pkg] == work.generation) {
+                            work.acknowledged += acknowledged
+                            if (acknowledged.isNotEmpty() && work.firstRestore == null) {
+                                work.firstRestore = work.trace.mark(RecoveryTrace.Step.HOST_BOUND)
+                            }
                         }
                     }
                 }
                 if (save) {
-                    // install 可能同步投递下一次升级；这时不再提交上一轮表。
+                    // install 可能同步投递下一次升级；这时不再持久化上一轮表。
                     checkStillActive()
                     if (currentIdentity(pkg) != request.identity) throw Cancelled()
                     checkStillActive()
@@ -276,14 +324,13 @@ class UpgradeCoordinator(
             }
             val existing = choice?.table
             if (existing != null) {
-                // 内置表可不带 catalog；交付时绑定本次请求的目录。
+                // 内置表可不带 catalog；交付时先确认身份与结构一致再绑定本次请求的目录。
                 deliver(existing.copy(catalog = request.catalog), complete = true, save = false, observation = choice.observe)
                 report(Outcome.REUSED)
             } else {
                 work.trace.mark(RecoveryTrace.Step.SCAN_STARTED)
                 val full = scan(request, Checkpoint {
-                    synchronized(lock) { if (work.cancelled) throw Cancelled() }
-                    if (Thread.currentThread().isInterrupted) throw InterruptedException("扫描中断")
+                    checkStillActive()
                 }) { partial -> deliver(partial, complete = false, save = false) }
                 deliver(full, complete = true, save = true)
                 report(Outcome.SCANNED)
@@ -291,6 +338,9 @@ class UpgradeCoordinator(
         } catch (_: Cancelled) {
             report(Outcome.SUPERSEDED)
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (e: VirtualMachineError) {
             throw e

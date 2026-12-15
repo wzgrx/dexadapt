@@ -15,7 +15,8 @@ abstract class AarClasses : TransformAction<TransformParameters.None> {
     override fun transform(outputs: TransformOutputs) {
         val aar = input.get().asFile
         ZipFile(aar).use { zip ->
-            val entry = zip.getEntry("classes.jar") ?: return
+            val entry = zip.getEntry("classes.jar")
+                ?: throw GradleException("AAR 产物缺少 classes.jar：${aar.name}")
             val out = outputs.file(aar.nameWithoutExtension + ".jar")
             zip.getInputStream(entry).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
         }

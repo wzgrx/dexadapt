@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.hooks
 
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.common.runDiagnosticCallback
 import io.github.wzgrx.dexadapt.runtime.HookCircuitBreaker
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
@@ -80,12 +81,14 @@ object SafeHook {
             bridgeTarget: Any?,
         ) : this(thisObject, args, null, bridge, bridgeTarget)
 
-        private var invoked = false
+        private enum class CallState { NEW, INVOKING, RETURNED, THREW }
+
+        private var callState: CallState = CallState.NEW
         private var cachedResult: Any? = null
         private var cachedError: Throwable? = null
         private var changedFlag = false
 
-        val proceeded: Boolean get() = invoked
+        val proceeded: Boolean get() = callState != CallState.NEW
         val changed: Boolean get() = changedFlag
 
         /** 显式标记本次 Hook 已对宿主行为/参数/状态产生了实际改变。 */
@@ -104,12 +107,14 @@ object SafeHook {
             invokeOnce(newThis, newArgs, mutatedArgs = newThis !== thisObject || newArgs != null)
 
         private fun invokeOnce(targetThis: Any?, targetArgs: Array<Any?>?, mutatedArgs: Boolean): Any? {
-            if (invoked) {
-                cachedError?.let { throw HostThrew(it) }
-                return cachedResult
+            when (callState) {
+                CallState.RETURNED -> return cachedResult
+                CallState.THREW -> throw HostThrew(cachedError ?: IllegalStateException("宿主异常终态缺失"))
+                CallState.INVOKING -> throw IllegalStateException("ChainCall 禁止在原方法执行期间重入")
+                CallState.NEW -> Unit
             }
             if (mutatedArgs) changedFlag = true
-            invoked = true
+            callState = CallState.INVOKING
             return try {
                 val out = if (bridge != null) {
                     bridge.invokeHost(bridgeTarget, targetThis, targetArgs)
@@ -118,34 +123,34 @@ object SafeHook {
                     fn(targetThis, targetArgs)
                 }
                 cachedResult = out
+                callState = CallState.RETURNED
                 out
-            } catch (e: CancellationException) {
-                cachedError = e
-                throw HostThrew(e)
             } catch (e: VirtualMachineError) {
+                cachedError = e
+                callState = CallState.THREW
                 throw e
             } catch (t: Throwable) {
                 cachedError = t
+                callState = CallState.THREW
                 throw HostThrew(t)
             }
         }
 
         /** 若尚未调用原方法则立即调用；若此前已调用则返回缓存结果或原样重抛宿主异常。 */
-        internal fun fallbackOriginal(): Any? {
-            if (!invoked) {
-                return try {
-                    invokeOnce(thisObject, null, mutatedArgs = false)
-                } catch (ht: HostThrew) {
-                    throw ht.hostCause
-                }
+        internal fun fallbackOriginal(): Any? = when (callState) {
+            CallState.NEW -> try {
+                invokeOnce(thisObject, null, mutatedArgs = false)
+            } catch (ht: HostThrew) {
+                throw ht.hostCause
             }
-            cachedError?.let { throw it }
-            return cachedResult
+            CallState.RETURNED -> cachedResult
+            CallState.THREW -> throw cachedError ?: IllegalStateException("宿主异常终态缺失")
+            CallState.INVOKING -> throw IllegalStateException("ChainCall 处于未完成的原方法调用状态")
         }
 
         /** 暴露已缓存的原方法结果（仅在 [proceeded] 且未抛异常时有效）。 */
         internal val originalResultIfCompleted: Any? get() = cachedResult
-        internal val hasOriginalError: Boolean get() = cachedError != null
+        internal val hasOriginalError: Boolean get() = callState == CallState.THREW
 
         companion object {
             /**
@@ -252,60 +257,177 @@ object SafeHook {
             record { handle.close() }
         }
 
-        /** 在事务块内执行安装，捕获非 VM 异常或取消时自动完整逆序回滚全部已安装句柄并保留原异常。 */
-        inline fun <T> installTransaction(block: InstallRecorder.() -> T): T {
-            val mark = size
+        /**
+         * 隔离事务安装入口（DA20-05，非 inline）：
+         * - 为本次调用分配独立事务缓冲区，多线程并发共享同一 recorder 时绝不跨事务误卸其他线程句柄；
+         * - 嵌套事务成功后并入父事务，最外层提交时一次性发布到当前 recorder；
+         * - 任一步失败或遇取消/中断时仅逆序卸载本事务句柄，完整保留原异常与中断标志且不自抑制。
+         */
+        fun <T> installIsolated(block: InstallRecorder.() -> T): T {
+            val child = InstallRecorder()
+            var committed = false
             return try {
-                block()
-            } catch (e: CancellationException) {
-                try {
-                    rollbackTo(mark)
-                } catch (cancelDuringRollback: CancellationException) {
-                    e.addSuppressed(cancelDuringRollback)
+                val result = child.block()
+                val batch = child.drainHandles()
+                if (batch.isNotEmpty()) {
+                    synchronized(lock) {
+                        handles.addAll(batch)
+                    }
                 }
-                throw e
+                committed = true
+                result
             } catch (e: VirtualMachineError) {
                 throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                if (!committed) {
+                    child.rollbackWithPrimary(e)
+                }
+                throw e
+            } catch (e: CancellationException) {
+                if (!committed) {
+                    child.rollbackWithPrimary(e)
+                }
+                throw e
             } catch (t: Throwable) {
-                try {
-                    rollbackTo(mark)
-                } catch (cancelDuringRollback: CancellationException) {
-                    t.addSuppressed(cancelDuringRollback)
+                if (!committed) {
+                    child.rollbackWithPrimary(t)
                 }
                 throw t
             }
         }
 
-        /** 逆序回滚到 [mark] 标记点：遇到单个回调抛出 [CancellationException] 时延迟重抛，确保剩余句柄 100% 完成卸载。 */
+        /** 在事务块内执行安装，捕获非 VM 异常、取消或中断时自动完整逆序回滚全部已安装句柄并保留原异常。 */
+        inline fun <T> installTransaction(block: InstallRecorder.() -> T): T {
+            val mark = size
+            return try {
+                block()
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                try {
+                    rollbackTo(mark)
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (secondary: Throwable) {
+                    if (secondary !== e) {
+                        e.addSuppressed(secondary)
+                    }
+                }
+                throw e
+            } catch (e: CancellationException) {
+                try {
+                    rollbackTo(mark)
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (secondary: Throwable) {
+                    if (secondary !== e) {
+                        e.addSuppressed(secondary)
+                    }
+                }
+                throw e
+            } catch (t: Throwable) {
+                try {
+                    rollbackTo(mark)
+                } catch (vm: VirtualMachineError) {
+                    throw vm
+                } catch (secondary: Throwable) {
+                    if (secondary !== t) {
+                        t.addSuppressed(secondary)
+                    }
+                }
+                throw t
+            }
+        }
+
+        /** 逆序回滚到 [mark] 标记点：遇到单个回调抛出取消/中断时记录并延迟传播，确保剩余独立句柄 100% 完成卸载。 */
         fun rollbackTo(mark: Int) {
             val toRun = synchronized(lock) {
-                if (mark >= handles.size) return
-                val slice = handles.subList(mark, handles.size).toList()
-                handles.subList(mark, handles.size).clear()
+                val safeMark = mark.coerceAtLeast(0)
+                if (safeMark >= handles.size) return
+                val slice = handles.subList(safeMark, handles.size).toList()
+                handles.subList(safeMark, handles.size).clear()
                 slice
             }
-            var firstCancellation: CancellationException? = null
-            for (unhook in toRun.asReversed()) {
-                try {
-                    unhook()
-                } catch (e: CancellationException) {
-                    if (firstCancellation == null) {
-                        firstCancellation = e
-                    } else {
-                        firstCancellation.addSuppressed(e)
-                    }
-                } catch (e: VirtualMachineError) {
-                    throw e
-                } catch (_: Throwable) {
-                    // 回滚期间单条卸载异常不阻断其余句柄释放
-                }
+            val deferred = executeReverseCleanups(toRun, primary = null)
+            if (deferred != null) {
+                throw deferred
             }
-            firstCancellation?.let { throw it }
         }
 
         /** 逆序卸载全部已记录句柄。 */
         fun uninstallAll() {
             rollbackTo(0)
+        }
+
+        private fun drainHandles(): List<() -> Unit> = synchronized(lock) {
+            if (handles.isEmpty()) return emptyList()
+            val copy = handles.toList()
+            handles.clear()
+            copy
+        }
+
+        private fun rollbackWithPrimary(primary: Throwable) {
+            val toRun = drainHandles()
+            if (toRun.isEmpty()) return
+            val deferred = executeReverseCleanups(toRun, primary = primary)
+            if (deferred is VirtualMachineError) {
+                throw deferred
+            }
+        }
+
+        private fun executeReverseCleanups(toRun: List<() -> Unit>, primary: Throwable?): Throwable? {
+            var deferredControl: Throwable? = null
+            var interrupted = false
+            for (unhook in toRun.asReversed()) {
+                try {
+                    unhook()
+                } catch (vm: VirtualMachineError) {
+                    // 回滚期遇严重 VM 错误立即优先传播
+                    if (primary != null && primary !== vm) {
+                        attachSuppressedSafe(vm, primary)
+                    }
+                    throw vm
+                } catch (ie: InterruptedException) {
+                    interrupted = true
+                    Thread.currentThread().interrupt()
+                    if (primary != null) {
+                        attachSuppressedSafe(primary, ie)
+                    } else if (deferredControl == null) {
+                        deferredControl = ie
+                    } else {
+                        attachSuppressedSafe(deferredControl, ie)
+                    }
+                } catch (ce: CancellationException) {
+                    if (primary != null) {
+                        attachSuppressedSafe(primary, ce)
+                    } else if (deferredControl == null) {
+                        deferredControl = ce
+                    } else {
+                        attachSuppressedSafe(deferredControl, ce)
+                    }
+                } catch (t: Throwable) {
+                    if (primary != null) {
+                        attachSuppressedSafe(primary, t)
+                    } else if (deferredControl != null) {
+                        attachSuppressedSafe(deferredControl, t)
+                    }
+                    // 普通单条卸载异常不阻断剩余独立句柄释放
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt()
+            }
+            return deferredControl
+        }
+
+        private fun attachSuppressedSafe(target: Throwable, secondary: Throwable) {
+            if (target === secondary) return
+            try {
+                target.addSuppressed(secondary)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -324,11 +446,18 @@ object SafeHook {
         }
     }
 
+    private const val PERMIT_NONE = 0
+    private const val PERMIT_ACQUIRED = 1
+    private const val PERMIT_SUCCEEDED = 2
+    private const val PERMIT_FAILED = 3
+    private const val PERMIT_RELEASED = 4
+
     /**
-     * 安全执行一次 Hook 回调：
-     * - 自动接入 [breaker]（`:runtime` 生产级熔断器）、可选局部 [circuit] 与 [activeStack]；
-     * - 严格区分宿主异常（[HostThrew]）与模块回调异常：宿主异常原样透传、绝不计入熔断；
-     * - 模块回调抛异常后自动记录熔断状态、通知 [onError] / [onEvidence]，并安全退回宿主原方法执行。
+     * 安全执行一次 Hook 回调（DA20-04 硬化）：
+     * - 业务执行、熔断器结算、诊断回调三阶段严格分离：成功提交后诊断异常绝不触发二次记账；
+     * - 半开探针获取后立即进入保护区，任何退出路径（含 `activeStack.push` 失败、中断、取消、VM 错误）必恰好结算或归还一次；
+     * - 模块中断（[InterruptedException]）释放探针、恢复中断位并传播，不记入模块故障；
+     * - 热路径零额外分配：`breaker == null` 不构造 key，`onEvidence == null` 不分配 [HookEvidence] 与值比较。
      */
     fun execute(
         featureId: String,
@@ -342,84 +471,190 @@ object SafeHook {
         onError: ((Throwable) -> Unit)? = null,
         body: (ChainCall) -> Any?,
     ): Any? {
-        val breakerKey = HookCircuitBreaker.keyOf(symbolId, featureId)
         if (circuit?.isOpen == true) {
             return call.fallbackOriginal()
         }
+        val breakerKey = if (breaker != null) HookCircuitBreaker.keyOf(symbolId, featureId) else ""
         val permit = breaker?.acquirePermit(breakerKey, symbolId, featureId, table)
         if (permit != null && !permit.allowed) {
             return call.fallbackOriginal()
         }
 
-        val token = activeStack?.push(featureId, symbolId) ?: -1
-        return try {
-            val out = body(call)
+        var permitState = if (permit != null) PERMIT_ACQUIRED else PERMIT_NONE
+        var stackPushed = false
+        var stackToken = -1
+
+        fun settleSuccess() {
             circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
-            val mutated = call.changed ||
-                !call.proceeded ||
-                (!call.hasOriginalError && !sameHookValue(call.originalResultIfCompleted, out))
-            emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = mutated))
-            out
-        } catch (ht: HostThrew) {
-            // 宿主原方法自己抛出的异常：绝不记作模块故障，原样重抛给宿主调用方
-            circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
-            throw ht.hostCause
-        } catch (tt: ThrowToHost) {
-            circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
-            emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = true))
-            throw tt.target
-        } catch (_: SkipHook) {
-            circuit?.recordSuccess()
-            breaker?.recordSuccess(breakerKey, permit, symbolId, featureId, table)
-            emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = call.changed))
-            call.fallbackOriginal()
-        } catch (e: CancellationException) {
-            breaker?.releaseHalfOpenProbe(breakerKey, permit)
-            throw e
-        } catch (e: VirtualMachineError) {
-            breaker?.releaseHalfOpenProbe(breakerKey, permit)
-            throw e
-        } catch (err: Throwable) {
+            if (permitState == PERMIT_ACQUIRED && breaker != null) {
+                permitState = PERMIT_SUCCEEDED
+                breaker.recordSuccess(breakerKey, permit, symbolId, featureId, table)
+            }
+        }
+
+        fun settleFailure(err: Throwable): Boolean {
             val circuitTripped = circuit?.recordFailure() == true
-            val breakerState = breaker?.recordFailure(breakerKey, err, permit, symbolId, featureId, table)
-            val tripped = circuitTripped || breakerState == HookCircuitBreaker.BreakerState.OPEN
+            val breakerState = if (permitState == PERMIT_ACQUIRED && breaker != null) {
+                permitState = PERMIT_FAILED
+                breaker.recordFailure(breakerKey, err, permit, symbolId, featureId, table)
+            } else {
+                null
+            }
+            return circuitTripped || breakerState == HookCircuitBreaker.BreakerState.OPEN
+        }
+
+        fun releasePermitIfPending() {
+            if (permitState == PERMIT_ACQUIRED && breaker != null) {
+                permitState = PERMIT_RELEASED
+                breaker.releaseHalfOpenProbe(breakerKey, permit)
+            }
+        }
+
+        fun popActiveStack(primaryError: Throwable?) {
+            if (!stackPushed) return
+            stackPushed = false
+            try {
+                activeStack?.pop(stackToken)
+            } catch (vm: VirtualMachineError) {
+                throw vm
+            } catch (popErr: Throwable) {
+                if (primaryError != null) {
+                    if (primaryError !== popErr) {
+                        try {
+                            primaryError.addSuppressed(popErr)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                } else {
+                    throw popErr
+                }
+            }
+        }
+
+        var primaryThrowable: Throwable? = null
+        try {
+            if (activeStack != null) {
+                stackToken = activeStack.push(featureId, symbolId)
+                stackPushed = true
+            }
+
+            // 阶段 1：仅包裹业务 body 执行，绝不把诊断回调放在此 try 块中导致二次记账
+            var bodyCompleted = false
+            var bodyOut: Any? = null
+            var hostException: Throwable? = null
+            var throwToHostTarget: Throwable? = null
+            var skipped = false
+            var moduleError: Throwable? = null
+            try {
+                bodyOut = body(call)
+                bodyCompleted = true
+            } catch (ht: HostThrew) {
+                hostException = ht.hostCause
+            } catch (tt: ThrowToHost) {
+                throwToHostTarget = tt.target
+            } catch (_: SkipHook) {
+                skipped = true
+            } catch (e: CancellationException) {
+                primaryThrowable = e
+                releasePermitIfPending()
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                primaryThrowable = e
+                releasePermitIfPending()
+                throw e
+            } catch (e: VirtualMachineError) {
+                primaryThrowable = e
+                releasePermitIfPending()
+                throw e
+            } catch (err: Throwable) {
+                moduleError = err
+            }
+
+            // 阶段 2 + 阶段 3：严格先结算熔断器，再独立发送诊断，最后返回/传播结果
+            if (bodyCompleted) {
+                settleSuccess()
+                if (onEvidence != null) {
+                    val mutated = call.changed ||
+                        !call.proceeded ||
+                        (!call.hasOriginalError && !sameHookValue(call.originalResultIfCompleted, bodyOut))
+                    emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = mutated))
+                }
+                return bodyOut
+            }
+            if (hostException != null) {
+                // 宿主原方法自己抛出的异常：绝不记作模块故障，原样重抛给宿主调用方
+                settleSuccess()
+                primaryThrowable = hostException
+                throw hostException
+            }
+            if (throwToHostTarget != null) {
+                settleSuccess()
+                if (onEvidence != null) {
+                    emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = true))
+                }
+                primaryThrowable = throwToHostTarget
+                throw throwToHostTarget
+            }
+            if (skipped) {
+                settleSuccess()
+                if (onEvidence != null) {
+                    emitEvidence(onEvidence, HookEvidence(featureId, symbolId, invoked = true, changed = call.changed))
+                }
+                return try {
+                    call.fallbackOriginal()
+                } catch (t: Throwable) {
+                    primaryThrowable = t
+                    throw t
+                }
+            }
+            val err = moduleError ?: IllegalStateException("SafeHook 内部状态异常")
+            val tripped = settleFailure(err)
             safeNotifyError(onError, err)
-            emitEvidence(
-                onEvidence,
-                HookEvidence(featureId, symbolId, invoked = true, changed = call.changed, tripped = tripped, errorClass = err.javaClass.name),
-            )
-            call.fallbackOriginal()
+            if (onEvidence != null) {
+                emitEvidence(
+                    onEvidence,
+                    HookEvidence(featureId, symbolId, invoked = true, changed = call.changed, tripped = tripped, errorClass = err.javaClass.name),
+                )
+            }
+            return try {
+                call.fallbackOriginal()
+            } catch (t: Throwable) {
+                primaryThrowable = t
+                throw t
+            }
+        } catch (t: Throwable) {
+            if (primaryThrowable == null) {
+                primaryThrowable = t
+            }
+            throw t
         } finally {
-            activeStack?.pop(token)
+            // 兜底保证：若在 push / settle 之前因任何异常退出，已获取的半开探针必归还一次
+            try {
+                releasePermitIfPending()
+            } catch (vm: VirtualMachineError) {
+                throw vm
+            } catch (relErr: Throwable) {
+                val primary = primaryThrowable
+                if (primary != null && primary !== relErr) {
+                    try {
+                        primary.addSuppressed(relErr)
+                    } catch (_: Throwable) {
+                    }
+                }
+            } finally {
+                popActiveStack(primaryThrowable)
+            }
         }
     }
 
     private fun emitEvidence(cb: ((HookEvidence) -> Unit)?, evidence: HookEvidence) {
         if (cb == null) return
-        try {
-            cb(evidence)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            // 遥测异常不影响主路径
-        }
+        runDiagnosticCallback { cb(evidence) }
     }
 
     private fun safeNotifyError(cb: ((Throwable) -> Unit)?, error: Throwable) {
         if (cb == null) return
-        try {
-            cb(error)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            // 日志回调异常不影响降级放行
-        }
+        runDiagnosticCallback { cb(error) }
     }
 }

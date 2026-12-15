@@ -6,6 +6,7 @@ import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.internal
 import io.github.wzgrx.dexadapt.isStagedPartial
 import io.github.wzgrx.dexadapt.runtime.DirectoryAdaptationStore
 import io.github.wzgrx.dexadapt.runtime.HostCodeIdentity
@@ -452,7 +453,12 @@ class AstraHardeningAndroidRuntimeTest {
             val coordinator = AndroidHostAdapterCoordinator(idCache, store, remoteChannel = remote, stagePublisher = pub)
 
             val out = coordinator.adapt(spec, inst, mode = AndroidHostAdapterCoordinator.Mode.CHECK) { _, id, _, _ ->
-                SymbolTable(id.versionCode, id.dexSha256, entries = mapOf("s.a" to Resolved.Class("p.A")))
+                SymbolTable(
+                    versionCode = id.versionCode,
+                    dexSha256 = id.dexSha256,
+                    entries = mapOf("s.a" to Resolved.Class("p.A")),
+                    missing = mapOf("s.b" to "optional missing"),
+                )
             }
             assertEquals(UpgradeCoordinator.Outcome.SCANNED, out.status)
             assertFalse(out.publishedRemote)
@@ -573,5 +579,252 @@ class AstraHardeningAndroidRuntimeTest {
             assertEquals("取消恢复完整表后应发布 partial=false 退出优先批态", listOf(true, false), notices.map { it.partial })
             assertTrue(progress.any { it.stage == "staged_cancelled" })
         }
+    }
+
+    @Test
+    fun stagedAbort_fallbackRestoreFails_removesStagedRemote() {
+        val apk = createApkWithLibsAndDex("host_r05_restore_fail.apk")
+        val symA = ClassSymbol("s.a", ClassQuery(strings = listOf("a")))
+        val symB = ClassSymbol("s.b", ClassQuery(strings = listOf("b")))
+        val catalog = Catalog(listOf(symA, symB))
+        val fp = catalog.fingerprint()
+        val inst = HostVersion.installation(versionCode = 301L, files = listOf(apk), lastUpdateTime = 1235L)
+        val idCache = InstalledDexIdentityCache(snapshot = { inst })
+        val store = DirectoryAdaptationStore(temp.newFolder("store_r05_restore_fail"))
+        val identity = checkNotNull(idCache.current("com.demo.r05a"))
+
+        // 预先落盘已验证完整回退表 F
+        val fallbackComplete = SymbolTable(
+            packageName = "com.demo.r05a",
+            versionCode = identity.versionCode,
+            dexSha256 = identity.dexSha256,
+            catalog = fp,
+            entries = mapOf("s.a" to Resolved.Class("p.OldA"), "s.b" to Resolved.Class("p.OldB")),
+            partial = false,
+            staged = false,
+            recoveryToken = "tok-fallback",
+        )
+        store.save(identity, fallbackComplete)
+
+        val remoteFiles = LinkedHashMap<String, String>()
+        val writeCount = AtomicInteger(0)
+        val remote = RemoteFileTableChannel(
+            object : RemoteFileTableChannel.Backend {
+                override fun listFiles(): List<String> = remoteFiles.keys.toList()
+                override fun readText(name: String): String? = remoteFiles[name]
+                override fun writeText(name: String, text: String): Boolean {
+                    // 第 1 次写入（优先批 partial）成功，第 2 次写入（回退恢复完整表）失败
+                    if (writeCount.incrementAndGet() == 1) {
+                        remoteFiles[name] = text
+                        return true
+                    }
+                    return false
+                }
+                override fun delete(name: String): Boolean = remoteFiles.remove(name) != null
+            },
+        )
+        val spec = AndroidHostAdapterCoordinator.TargetSpec(
+            targetId = "r05a",
+            packageName = "com.demo.r05a",
+            catalog = catalog,
+            catalogFingerprint = fp,
+            moduleVersion = "1.0.0",
+            prioritySymbols = setOf("s.a"),
+        )
+        val coordinator = AndroidHostAdapterCoordinator(idCache, store, remoteChannel = remote)
+
+        // FORCE 重扫：优先批写入远端成功，全量返回目录覆盖不完整触发 finalizeStagedAbort，且回退表恢复远端失败
+        val out = coordinator.adapt(spec, inst, mode = AndroidHostAdapterCoordinator.Mode.FORCE) { _, id, syms, _ ->
+            if (syms.size == 1) {
+                SymbolTable(id.versionCode, id.dexSha256, entries = mapOf("s.a" to Resolved.Class("p.StagedA")))
+            } else {
+                // 遗漏 s.b，触发 requireCatalogCoverage 失败
+                SymbolTable(id.versionCode, id.dexSha256, entries = mapOf("s.a" to Resolved.Class("p.FullA")))
+            }
+        }
+        assertEquals(UpgradeCoordinator.Outcome.FAILED, out.status)
+        assertTrue("存在回退表但远端恢复失败时，必须删除本轮遗留的远端阶段半成品表", remoteFiles.isEmpty())
+    }
+
+    @Test
+    fun stagedAbort_fallbackNoticeFails_clearsLatestPartial() {
+        val apk = createApkWithLibsAndDex("host_r05_notice_fail.apk")
+        val symA = ClassSymbol("s.a", ClassQuery(strings = listOf("a")))
+        val symB = ClassSymbol("s.b", ClassQuery(strings = listOf("b")))
+        val catalog = Catalog(listOf(symA, symB))
+        val fp = catalog.fingerprint()
+        val inst = HostVersion.installation(versionCode = 302L, files = listOf(apk), lastUpdateTime = 1236L)
+        val idCache = InstalledDexIdentityCache(snapshot = { inst })
+        val store = DirectoryAdaptationStore(temp.newFolder("store_r05_notice_fail"))
+        val identity = checkNotNull(idCache.current("com.demo.r05b"))
+
+        val fallbackComplete = SymbolTable(
+            packageName = "com.demo.r05b",
+            versionCode = identity.versionCode,
+            dexSha256 = identity.dexSha256,
+            catalog = fp,
+            entries = mapOf("s.a" to Resolved.Class("p.OldA"), "s.b" to Resolved.Class("p.OldB")),
+            partial = false,
+            staged = false,
+            recoveryToken = "tok-fallback",
+        )
+        store.save(identity, fallbackComplete)
+
+        val remoteFiles = LinkedHashMap<String, String>()
+        val remote = RemoteFileTableChannel(
+            object : RemoteFileTableChannel.Backend {
+                override fun listFiles(): List<String> = remoteFiles.keys.toList()
+                override fun readText(name: String): String? = remoteFiles[name]
+                override fun writeText(name: String, text: String): Boolean {
+                    remoteFiles[name] = text
+                    return true
+                }
+                override fun delete(name: String): Boolean = remoteFiles.remove(name) != null
+            },
+        )
+        fun createFakeBinder(): IBinder = Proxy.newProxyInstance(
+            IBinder::class.java.classLoader,
+            arrayOf(IBinder::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "unlinkToDeath", "transact" -> true
+                else -> null
+            }
+        } as IBinder
+
+        val rejectPublish = AtomicBoolean(false)
+        val notices = ArrayList<StageNotice>()
+        val pub = StageChannel.Publisher(
+            executor = Executor { task ->
+                if (rejectPublish.get()) throw RejectedExecutionException("stage-bus-down")
+                task.run()
+            },
+            maxTargetsPerPackage = 4,
+            endpointFactory = ::createFakeBinder,
+            sendNotice = { _, payload ->
+                StageNotice.parse(payload)?.let(notices::add)
+                true
+            },
+        )
+        val _ = pub.subscribe("com.demo.r05b", createFakeBinder())
+        val spec = AndroidHostAdapterCoordinator.TargetSpec(
+            targetId = "r05b",
+            packageName = "com.demo.r05b",
+            catalog = catalog,
+            catalogFingerprint = fp,
+            moduleVersion = "1.0.0",
+            prioritySymbols = setOf("s.a"),
+        )
+        val coordinator = AndroidHostAdapterCoordinator(idCache, store, remote, pub)
+
+        val out = coordinator.adapt(spec, inst, mode = AndroidHostAdapterCoordinator.Mode.FORCE) { _, id, syms, _ ->
+            if (syms.size == 1) {
+                SymbolTable(id.versionCode, id.dexSha256, entries = mapOf("s.a" to Resolved.Class("p.StagedA")))
+            } else {
+                // 优先批发布成功后让阶段总线失效，全量失败时回退通知 partial=false 将失败
+                rejectPublish.set(true)
+                throw IllegalStateException("full-scan-boom")
+            }
+        }
+        assertEquals(UpgradeCoordinator.Outcome.FAILED, out.status)
+        assertEquals(listOf(true), notices.map { it.partial })
+
+        // 恢复总线后新订阅者绝不可再收到残留的 partial=true 提示
+        notices.clear()
+        rejectPublish.set(false)
+        val _ = pub.subscribe("com.demo.r05b", createFakeBinder())
+        assertTrue("publishStageQuietly 失败后必须清理残留 partial 通知状态: $notices", notices.isEmpty())
+    }
+
+    @Test
+    fun stagedAbort_concurrentCompleteCommit_preservesNewComplete() {
+        val apk = createApkWithLibsAndDex("host_r05_concurrent.apk")
+        val symA = ClassSymbol("s.a", ClassQuery(strings = listOf("a")))
+        val symB = ClassSymbol("s.b", ClassQuery(strings = listOf("b")))
+        val catalog = Catalog(listOf(symA, symB))
+        val fp = catalog.fingerprint()
+        val inst = HostVersion.installation(versionCode = 303L, files = listOf(apk), lastUpdateTime = 1237L)
+        val idCache = InstalledDexIdentityCache(snapshot = { inst })
+        val store = DirectoryAdaptationStore(temp.newFolder("store_r05_concurrent"))
+        val identity = checkNotNull(idCache.current("com.demo.r05c"))
+
+        val remoteFiles = LinkedHashMap<String, String>()
+        val remote = RemoteFileTableChannel(
+            object : RemoteFileTableChannel.Backend {
+                override fun listFiles(): List<String> = remoteFiles.keys.toList()
+                override fun readText(name: String): String? = remoteFiles[name]
+                override fun writeText(name: String, text: String): Boolean {
+                    remoteFiles[name] = text
+                    return true
+                }
+                override fun delete(name: String): Boolean = remoteFiles.remove(name) != null
+            },
+        )
+        val spec = AndroidHostAdapterCoordinator.TargetSpec(
+            targetId = "r05c",
+            packageName = "com.demo.r05c",
+            catalog = catalog,
+            catalogFingerprint = fp,
+            moduleVersion = "1.0.0",
+            prioritySymbols = setOf("s.a"),
+        )
+        val coordinator = AndroidHostAdapterCoordinator(idCache, store, remoteChannel = remote)
+
+        val out = coordinator.adapt(spec, inst, mode = AndroidHostAdapterCoordinator.Mode.CHECK) { _, id, syms, _ ->
+            if (syms.size == 1) {
+                SymbolTable(id.versionCode, id.dexSha256, entries = mapOf("s.a" to Resolved.Class("p.StagedA")))
+            } else {
+                // 模拟另一个提交者在本轮清理之前已经将同身份的新完整表写入远端
+                val concurrentComplete = SymbolTable(
+                    packageName = "com.demo.r05c",
+                    versionCode = id.versionCode,
+                    dexSha256 = id.dexSha256,
+                    catalog = fp,
+                    entries = mapOf("s.a" to Resolved.Class("p.PeerA"), "s.b" to Resolved.Class("p.PeerB")),
+                    partial = false,
+                    staged = false,
+                    recoveryToken = "tok-peer-complete",
+                )
+                val syncRes = remote.syncTable(id, concurrentComplete)
+                assertTrue(syncRes.written)
+                throw IllegalStateException("local-full-scan-failed")
+            }
+        }
+        assertEquals(UpgradeCoordinator.Outcome.FAILED, out.status)
+        val preserved = remote.readVerifiedTable(identity, fp, allowStagedPartial = false)
+        assertNotNull("阶段中止条件清理绝不可误删并发提交者刚写入的完整远端表", preserved)
+        assertEquals("tok-peer-complete", preserved?.recoveryToken)
+        assertEquals(Resolved.Class("p.PeerB"), preserved?.entries?.get("s.b"))
+    }
+
+    @Test
+    fun internalSymbolInMultiEntries_rejectedByCatalogCoverage() {
+        val apk = createApkWithLibsAndDex("host_internal_multi.apk")
+        val internalSym = ClassSymbol("s.internal", ClassQuery(strings = listOf("i"))).internal()
+        val publicSym = ClassSymbol("s.pub", ClassQuery(strings = listOf("p")))
+        val catalog = Catalog(listOf(internalSym, publicSym))
+        val fp = catalog.fingerprint()
+        val inst = HostVersion.installation(versionCode = 304L, files = listOf(apk), lastUpdateTime = 1238L)
+        val idCache = InstalledDexIdentityCache(snapshot = { inst })
+        val store = DirectoryAdaptationStore(temp.newFolder("store_internal_multi"))
+        val coordinator = AndroidHostAdapterCoordinator(idCache, store)
+        val spec = AndroidHostAdapterCoordinator.TargetSpec(
+            targetId = "internal-multi",
+            packageName = "com.demo.internal",
+            catalog = catalog,
+            catalogFingerprint = fp,
+            moduleVersion = "1.0.0",
+        )
+
+        val out = coordinator.adapt(spec, inst, mode = AndroidHostAdapterCoordinator.Mode.CHECK) { _, id, _, _ ->
+            SymbolTable(
+                versionCode = id.versionCode,
+                dexSha256 = id.dexSha256,
+                entries = mapOf("s.pub" to Resolved.Class("p.Pub")),
+                multiEntries = mapOf("s.internal" to listOf(Resolved.Class("p.Secret"))),
+            )
+        }
+        assertEquals("内部单目标符号误入 multiEntries 必须被目录覆盖校验拦截", UpgradeCoordinator.Outcome.FAILED, out.status)
+        assertTrue(out.error?.contains("s.internal") == true)
     }
 }

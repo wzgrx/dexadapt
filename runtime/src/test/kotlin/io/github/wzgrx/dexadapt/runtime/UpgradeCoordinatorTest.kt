@@ -76,8 +76,22 @@ class UpgradeCoordinatorTest {
             table(request.identity)
         }, { it.ready }, reports::add)
         fun send(trigger: Trigger) = q.onEvent(identity.packageName, "catalog", enabled, trigger)
-        send(Trigger.HOST_FIRST_OPEN)
-        assertEquals(Outcome.FAILED, reports.last().outcome)
+        // v0.20.0 (DA20-02/DA20-06)：中断必须恢复中断位并直接传播，不得被吞噬为普通 FAILED，且阶段半成品绝不落盘
+        var interruptedPropagated = false
+        var flagRestored = false
+        val worker = Thread({
+            try {
+                send(Trigger.HOST_FIRST_OPEN)
+            } catch (_: InterruptedException) {
+                interruptedPropagated = true
+                flagRestored = Thread.currentThread().isInterrupted
+            }
+        }, "uc-interrupt-test")
+        worker.start()
+        worker.join(5_000L)
+        assertTrue(interruptedPropagated)
+        assertTrue(flagRestored)
+        assertTrue(reports.isEmpty())
         assertNull(store.local(old, "catalog"))
         interrupt = false
         send(Trigger.RETRY)
