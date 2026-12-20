@@ -1,0 +1,332 @@
+package io.github.wzgrx.dexadapt.hooks.stealth
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ContentResolver
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
+import io.github.wzgrx.dexadapt.common.runDiagnosticCallback
+import io.github.wzgrx.dexadapt.runtime.stealth.AdSdkSensorClassifier
+import io.github.wzgrx.dexadapt.runtime.stealth.EnvironmentConcealmentPolicy
+import io.github.wzgrx.dexadapt.runtime.stealth.StackTraceSanitizer
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.util.Locale
+import java.util.concurrent.CancellationException
+
+/**
+ * 面向宿主进程的轻量反检测与摇一摇广告传感器拦截挂载器（框架无关，通过调用方注入钩子原语挂载）：
+ * - 调用方传入自身的受控钩子安装函数（如 `FeatureScope::hook` 或 `SafeHook`），保持与模块既有熔断器、证据账本和开关热读 100% 统一；
+ * - **全链路最外层重入守卫**：在读取任何动态 `Policy` 回调之前先进入线程局部守卫，即便动态策略内部触发了 `Settings`、调用栈或传感器查询，也绝不会递归栈溢出；
+ * - 定向无障碍包名隐藏与总开关状态保持严格自洽，不影响正常辅助功能（如 TalkBack）向宿主提供合法状态。
+ */
+object StealthHookInstaller {
+    /** 框架无关的钩子调用上下文抽象。 */
+    interface HookInvocation {
+        val thisObject: Any?
+        val args: List<Any?>
+        fun proceed(): Any?
+    }
+
+    /** 挂载策略配置（全部回调均支持运行期动态热读设置）。 */
+    class Policy(
+        val sanitizer: StackTraceSanitizer,
+        val sanitizeStackTraces: () -> Boolean = { false },
+        val hideAccessibility: () -> Boolean = { false },
+        val hideDeveloperAndAdb: () -> Boolean = { false },
+        val blockAdShakeSensors: () -> Boolean = { false },
+        val strictBlockAllMotionSensors: () -> Boolean = { false },
+        val extraAdSensorPrefixes: Set<String> = emptySet(),
+        val exemptSensorPrefixes: Set<String> = emptySet(),
+        val hiddenAccessibilityPackages: Set<String> = emptySet(),
+        val onEvent: (kind: String) -> Unit = {},
+    )
+
+    private inline fun <T> nonReentrant(
+        guard: ThreadLocal<Boolean>,
+        fallback: () -> T,
+        block: () -> T,
+    ): T {
+        if (guard.get() == true) return fallback()
+        guard.set(true)
+        return try {
+            block()
+        } finally {
+            guard.remove()
+        }
+    }
+
+    internal inline fun <T> catchingReflectiveOrNull(block: () -> T): T? = try {
+        block()
+    } catch (ite: InvocationTargetException) {
+        when (val cause = ite.targetException ?: ite) {
+            is CancellationException -> throw cause
+            is InterruptedException -> {
+                Thread.currentThread().interrupt()
+                throw cause
+            }
+            is Error -> throw cause
+            else -> null
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (ie: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw ie
+    } catch (err: Error) {
+        throw err
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun filterAccessibilityList(
+        rawList: List<*>,
+        normalizedHiddenPkgs: Set<String>,
+    ): List<*> = rawList.filterNot { item ->
+        val info = item as? AccessibilityServiceInfo
+        val pkg = info?.id?.substringBefore('/')?.trim()?.lowercase(Locale.ROOT)
+            ?: info?.resolveInfo?.serviceInfo?.packageName?.trim()?.lowercase(Locale.ROOT)
+        pkg != null && pkg in normalizedHiddenPkgs
+    }
+
+    /**
+     * 按 [policy] 挂载全部已解析的系统边界钩子，返回成功挂载的方法数量。
+     */
+    fun install(
+        policy: Policy,
+        hookMethod: (target: Method, handler: (HookInvocation) -> Any?) -> Unit,
+    ): Int {
+        val inGuard = ThreadLocal<Boolean>()
+        val normalizedHiddenA11yPkgs = policy.hiddenAccessibilityPackages
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        var installedCount = 0
+
+        fun tryHook(method: Method?, handler: (HookInvocation) -> Any?) {
+            if (method == null || Modifier.isAbstract(method.modifiers)) return
+            val ok = catchingNonFatalOrNull {
+                hookMethod(method, handler)
+                true
+            } == true
+            if (ok) installedCount++
+        }
+
+        // 1. Throwable.getStackTrace / Thread.getStackTrace 调用栈框架与模块帧清洗（最外层进入 nonReentrant）
+        tryHook(catchingNonFatalOrNull { Throwable::class.java.getDeclaredMethod("getStackTrace") }) { call ->
+            nonReentrant(inGuard, { call.proceed() }) {
+                val raw = call.proceed()
+                if (raw !is Array<*> || !policy.sanitizeStackTraces()) return@nonReentrant raw
+                @Suppress("UNCHECKED_CAST")
+                val frames = raw as? Array<StackTraceElement> ?: return@nonReentrant raw
+                val cleaned = policy.sanitizer.sanitizeStackTrace(frames)
+                if (cleaned !== frames) {
+                    runDiagnosticCallback { policy.onEvent("stack_trace") }
+                }
+                cleaned
+            }
+        }
+
+        tryHook(catchingNonFatalOrNull { Thread::class.java.getDeclaredMethod("getStackTrace") }) { call ->
+            nonReentrant(inGuard, { call.proceed() }) {
+                val raw = call.proceed()
+                if (raw !is Array<*> || !policy.sanitizeStackTraces()) return@nonReentrant raw
+                @Suppress("UNCHECKED_CAST")
+                val frames = raw as? Array<StackTraceElement> ?: return@nonReentrant raw
+                val cleaned = policy.sanitizer.sanitizeStackTrace(frames)
+                if (cleaned !== frames) {
+                    runDiagnosticCallback { policy.onEvent("thread_stack_trace") }
+                }
+                cleaned
+            }
+        }
+
+        // 2. SensorManager.registerListener 摇一摇 / 扭一扭广告传感器精准拦截
+        val sensorMethods = catchingNonFatalOrNull {
+            SensorManager::class.java.declaredMethods.filter { m ->
+                m.name == "registerListener" &&
+                    m.returnType == java.lang.Boolean.TYPE &&
+                    !Modifier.isStatic(m.modifiers) &&
+                    m.parameterTypes.any { it == Sensor::class.java }
+            }
+        }.orEmpty()
+        for (m in sensorMethods) {
+            val sensorIdx = m.parameterTypes.indexOfFirst { it == Sensor::class.java }
+            tryHook(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    if (!policy.blockAdShakeSensors()) return@nonReentrant call.proceed()
+                    val sensor = call.args.getOrNull(sensorIdx) as? Sensor ?: return@nonReentrant call.proceed()
+                    if (!AdSdkSensorClassifier.isMotionSensor(sensor.type)) return@nonReentrant call.proceed()
+                    val listenerName = call.args.firstOrNull()?.javaClass?.name
+                    val frames = Thread.currentThread().stackTrace
+                    val blocked = AdSdkSensorClassifier.shouldBlockRegistration(
+                        sensorType = sensor.type,
+                        callerFrames = frames,
+                        listenerClassName = listenerName,
+                        strictBlockAllMotion = policy.strictBlockAllMotionSensors(),
+                        extraAdPrefixes = policy.extraAdSensorPrefixes,
+                        exemptPrefixes = policy.exemptSensorPrefixes,
+                    )
+                    if (blocked) {
+                        runDiagnosticCallback { policy.onEvent("shake_sensor:${sensor.type}") }
+                        false
+                    } else {
+                        call.proceed()
+                    }
+                }
+            }
+        }
+
+        // 3. AccessibilityManager 无障碍状态与启用服务列表隐藏（定向隐藏时仅在过滤后无剩余服务才将 isEnabled 伪装为 false）
+        val getEnabledListMethod = catchingNonFatalOrNull {
+            AccessibilityManager::class.java.getDeclaredMethod("getEnabledAccessibilityServiceList", Integer.TYPE)
+        }
+        tryHook(catchingNonFatalOrNull { AccessibilityManager::class.java.getDeclaredMethod("isEnabled") }) { call ->
+            nonReentrant(inGuard, { call.proceed() }) {
+                if (!policy.hideAccessibility()) return@nonReentrant call.proceed()
+                if (normalizedHiddenA11yPkgs.isEmpty()) {
+                    runDiagnosticCallback { policy.onEvent("a11y:isEnabled") }
+                    false
+                } else {
+                    val realEnabled = call.proceed() as? Boolean ?: return@nonReentrant false
+                    if (!realEnabled) return@nonReentrant false
+                    val mgr = call.thisObject
+                    val remaining = catchingReflectiveOrNull {
+                        val raw = if (mgr != null && getEnabledListMethod != null) {
+                            getEnabledListMethod.invoke(mgr, AccessibilityServiceInfo.FEEDBACK_ALL_MASK) as? List<*>
+                        } else {
+                            null
+                        }
+                        raw?.let { filterAccessibilityList(it, normalizedHiddenA11yPkgs) }
+                    }
+                    if (remaining != null && remaining.isEmpty()) {
+                        runDiagnosticCallback { policy.onEvent("a11y:isEnabled_filtered_empty") }
+                        false
+                    } else {
+                        realEnabled
+                    }
+                }
+            }
+        }
+        tryHook(catchingNonFatalOrNull { AccessibilityManager::class.java.getDeclaredMethod("isTouchExplorationEnabled") }) { call ->
+            nonReentrant(inGuard, { call.proceed() }) {
+                if (!policy.hideAccessibility() || normalizedHiddenA11yPkgs.isNotEmpty()) return@nonReentrant call.proceed()
+                runDiagnosticCallback { policy.onEvent("a11y:isTouchExplorationEnabled") }
+                false
+            }
+        }
+        tryHook(getEnabledListMethod) { call ->
+            nonReentrant(inGuard, { call.proceed() }) {
+                if (!policy.hideAccessibility()) return@nonReentrant call.proceed()
+                if (normalizedHiddenA11yPkgs.isEmpty()) {
+                    runDiagnosticCallback { policy.onEvent("a11y:enabled_list") }
+                    emptyList<Any>()
+                } else {
+                    val rawList = call.proceed() as? List<*> ?: return@nonReentrant emptyList<Any>()
+                    val filtered = filterAccessibilityList(rawList, normalizedHiddenA11yPkgs)
+                    if (filtered.size != rawList.size) {
+                        runDiagnosticCallback { policy.onEvent("a11y:enabled_list_filtered") }
+                    }
+                    filtered
+                }
+            }
+        }
+
+        // 4. Settings.Secure / Settings.Global 无障碍与开发者/ADB 调试开关隐藏
+        for (settingsCls in listOf(Settings.Secure::class.java, Settings.Global::class.java)) {
+            val getStrMethod = catchingNonFatalOrNull {
+                settingsCls.getDeclaredMethod("getString", ContentResolver::class.java, String::class.java)
+            }
+            tryHook(getStrMethod) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    val hideDev = policy.hideDeveloperAndAdb()
+                    val hideA11y = policy.hideAccessibility()
+                    if (!hideDev && !hideA11y) return@nonReentrant call.proceed()
+                    val key = call.args.getOrNull(1) as? String ?: return@nonReentrant call.proceed()
+                    val needOriginal = hideA11y &&
+                        key == EnvironmentConcealmentPolicy.KEY_ENABLED_ACCESSIBILITY_SERVICES &&
+                        normalizedHiddenA11yPkgs.isNotEmpty()
+                    val orig = if (needOriginal) call.proceed() as? String else null
+                    val rawEnabledServices = if (hideA11y &&
+                        key == EnvironmentConcealmentPolicy.KEY_ACCESSIBILITY_ENABLED &&
+                        normalizedHiddenA11yPkgs.isNotEmpty()
+                    ) {
+                        catchingNonFatalOrNull {
+                            Settings.Secure.getString(
+                                call.args.getOrNull(0) as? ContentResolver,
+                                EnvironmentConcealmentPolicy.KEY_ENABLED_ACCESSIBILITY_SERVICES,
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    val spoofed = EnvironmentConcealmentPolicy.spoofSettingsString(
+                        key = key,
+                        original = orig,
+                        hideDeveloperAndAdb = hideDev,
+                        hideAccessibility = hideA11y,
+                        hiddenAccessibilityPackages = normalizedHiddenA11yPkgs,
+                        remainingEnabledServicesRaw = rawEnabledServices,
+                    )
+                    if (spoofed != null) {
+                        runDiagnosticCallback { policy.onEvent("settings_str:$key") }
+                        spoofed
+                    } else if (needOriginal) {
+                        orig
+                    } else {
+                        call.proceed()
+                    }
+                }
+            }
+
+            for (intMethod in listOf(
+                catchingNonFatalOrNull {
+                    settingsCls.getDeclaredMethod("getInt", ContentResolver::class.java, String::class.java)
+                },
+                catchingNonFatalOrNull {
+                    settingsCls.getDeclaredMethod("getInt", ContentResolver::class.java, String::class.java, Integer.TYPE)
+                },
+            )) {
+                tryHook(intMethod) { call ->
+                    nonReentrant(inGuard, { call.proceed() }) {
+                        val hideDev = policy.hideDeveloperAndAdb()
+                        val hideA11y = policy.hideAccessibility()
+                        if (!hideDev && !hideA11y) return@nonReentrant call.proceed()
+                        val key = call.args.getOrNull(1) as? String ?: return@nonReentrant call.proceed()
+                        val rawEnabledServices = if (hideA11y &&
+                            key == EnvironmentConcealmentPolicy.KEY_ACCESSIBILITY_ENABLED &&
+                            normalizedHiddenA11yPkgs.isNotEmpty()
+                        ) {
+                            catchingNonFatalOrNull {
+                                Settings.Secure.getString(
+                                    call.args.getOrNull(0) as? ContentResolver,
+                                    EnvironmentConcealmentPolicy.KEY_ENABLED_ACCESSIBILITY_SERVICES,
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                        val spoofed = EnvironmentConcealmentPolicy.spoofSettingsInt(
+                            key = key,
+                            hideDeveloperAndAdb = hideDev,
+                            hideAccessibility = hideA11y,
+                            hiddenAccessibilityPackages = normalizedHiddenA11yPkgs,
+                            remainingEnabledServicesRaw = rawEnabledServices,
+                        )
+                        if (spoofed != null) {
+                            runDiagnosticCallback { policy.onEvent("settings_int:$key") }
+                            spoofed
+                        } else {
+                            call.proceed()
+                        }
+                    }
+                }
+            }
+        }
+
+        return installedCount
+    }
+}

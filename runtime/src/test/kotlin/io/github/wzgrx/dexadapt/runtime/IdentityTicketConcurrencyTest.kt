@@ -22,6 +22,17 @@ class IdentityTicketConcurrencyTest {
         val _ = setLastModified(System.currentTimeMillis() - 10_000L)
     }
 
+    private fun extractPendingStamp(name: String): String? =
+        name.takeIf { it.startsWith("identity-pending-v1-") && it.endsWith(".json") }
+            ?.removePrefix("identity-pending-v1-")
+            ?.removeSuffix(".json")
+
+    private fun isCompletedTicketName(name: String): Boolean =
+        name.startsWith("identity-ticket-v1-") && name.endsWith(".json")
+
+    private fun supportsReusableTickets(cache: InstalledDexIdentityCache, pkg: String): Boolean =
+        cache.ticketName(pkg) != null
+
     @Test
     fun interruptBeforeDigest_noRead() {
         val dir = Files.createTempDirectory("da20-12-pre").toFile()
@@ -80,9 +91,9 @@ class IdentityTicketConcurrencyTest {
                 },
             ).withPackageTickets(
                 read = { _, name ->
-                    if (name.endsWith(".pending")) {
+                    val stamp = extractPendingStamp(name)
+                    if (stamp != null) {
                         readEntered.countDown()
-                        val stamp = name.removePrefix("ticket-").removeSuffix(".pending")
                         DigestReadLease(stamp, System.nanoTime() + 2_500_000_000L).toJson()
                     } else {
                         null
@@ -105,8 +116,13 @@ class IdentityTicketConcurrencyTest {
                 }
             }, "id-wait-int")
             worker.start()
-            // 若在无 POSIX ctime 的 Windows 上不走 ticket 等待，则直接中断；有 ctime 时在等待期间中断
-            if (readEntered.await(500, TimeUnit.MILLISECONDS)) {
+            // 通过生产代码 ticketName() 精确判断当前文件系统与 APK 是否满足复用票据条件
+            val ticketReusable = supportsReusableTickets(cache, "com.pkg.wait")
+            val waited = readEntered.await(1_000, TimeUnit.MILLISECONDS)
+            if (ticketReusable) {
+                assertTrue("满足可复用票据条件时必须进入 pending 票据读取路径", waited)
+            }
+            if (waited) {
                 worker.interrupt()
                 worker.join(5_000L)
                 failure.get()?.let { throw it }
@@ -139,7 +155,7 @@ class IdentityTicketConcurrencyTest {
                 },
             ).withPackageTicketsChecked(
                 publish = { _, name, _ ->
-                    if (!name.endsWith(".pending")) publishedCount.incrementAndGet()
+                    if (isCompletedTicketName(name)) publishedCount.incrementAndGet()
                     true
                 },
             )
@@ -157,15 +173,17 @@ class IdentityTicketConcurrencyTest {
         try {
             val apk = tempApk(dir)
             val frozenNow = 1_000_000_000L
+            val pendingReads = AtomicInteger(0)
             val cache = InstalledDexIdentityCache(
                 snapshot = { InstalledDexIdentityCache.Installation(10L, 100L, listOf(apk)) },
                 directory = File(dir, "cache"),
                 digest = { sha1 },
             ).withPackageTickets(
                 read = { _, name ->
-                    if (name.endsWith(".pending")) {
-                        val stamp = name.removePrefix("ticket-").removeSuffix(".pending")
-                        // 静止时钟下租约始终未到期，必须受本地单调预算/最大迭代次数约束在 4 秒内结束
+                    val stamp = extractPendingStamp(name)
+                    if (stamp != null) {
+                        pendingReads.incrementAndGet()
+                        // 静止时钟下租约始终未到期，必须受本地单调预算/最大迭代次数约束在有界时间内结束
                         DigestReadLease(stamp, frozenNow + 2_000_000_000L).toJson()
                     } else {
                         null
@@ -177,7 +195,11 @@ class IdentityTicketConcurrencyTest {
             val res = cache.current("com.pkg.frozen")
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
             assertEquals(sha1, res?.dexSha256)
-            assertTrue("静止时钟等待必须有界终止（实际 ${elapsedMs}ms）", elapsedMs < 5_000L)
+            if (supportsReusableTickets(cache, "com.pkg.frozen")) {
+                assertEquals("满足可复用票据条件时必须实际触发 pending 租约等待路径", 1, pendingReads.get())
+                assertTrue("实际进入静止时钟租约等待应耗时 >= 1500ms（实际 ${elapsedMs}ms）", elapsedMs >= 1_500L)
+            }
+            assertTrue("静止时钟等待必须有界终止（实际 ${elapsedMs}ms）", elapsedMs < 8_000L)
         } finally {
             dir.deleteRecursively()
         }
@@ -195,8 +217,8 @@ class IdentityTicketConcurrencyTest {
                 digest = { sha1 },
             ).withPackageTickets(
                 read = { _, name ->
-                    if (name.endsWith(".pending")) {
-                        val stamp = name.removePrefix("ticket-").removeSuffix(".pending")
+                    val stamp = extractPendingStamp(name)
+                    if (stamp != null) {
                         DigestReadLease(stamp, now - 1L).toJson()
                     } else {
                         null

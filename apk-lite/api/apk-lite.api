@@ -23,6 +23,168 @@ public final class io/github/wzgrx/dexadapt/apk/ApkSet$Companion {
 	public static synthetic fun open$default (Lio/github/wzgrx/dexadapt/apk/ApkSet$Companion;Ljava/io/File;Ljava/io/File;ZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/ApkSet;
 }
 
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner {
+	public static final field DEFAULT_MAX_SO_BYTES I
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner;
+	public static final field SYM_ISOLATE_DATA Ljava/lang/String;
+	public static final field SYM_ISOLATE_INSTRUCTIONS Ljava/lang/String;
+	public static final field SYM_VM_DATA Ljava/lang/String;
+	public static final field SYM_VM_INSTRUCTIONS Ljava/lang/String;
+	public final fun scanApkFiles (Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanApkFiles (Ljava/util/List;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanApkFiles (Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanApkFiles (Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanApkFiles (Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanApkFiles (Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;I)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public static synthetic fun scanApkFiles$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanElfBytes ([B)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanElfBytes ([BLjava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanElfBytes ([BLjava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanElfBytes ([BLjava/lang/String;Ljava/lang/String;Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public final fun scanElfBytes ([BLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public static synthetic fun scanElfBytes$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner;[BLjava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$AotPatternQuery {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;IIIZI)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;IIIZIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;
+	public final fun component4 ()I
+	public final fun component5 ()I
+	public final fun component6 ()I
+	public final fun component7 ()Z
+	public final fun component8 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;IIIZI)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$AotPatternQuery;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$AotPatternQuery;Ljava/lang/String;Ljava/lang/String;Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;IIIZIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$AotPatternQuery;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getExpectedInsnMask ()I
+	public final fun getExpectedInsnValue ()I
+	public final fun getId ()Ljava/lang/String;
+	public final fun getMaxBacktrackInsns ()I
+	public final fun getPattern ()Ljava/lang/String;
+	public final fun getResolveFunctionEntry ()Z
+	public final fun getScope ()Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;
+	public final fun getTargetByteDelta ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution {
+	public abstract fun getId ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Ambiguous : io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution {
+	public fun <init> (Ljava/lang/String;ILjava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;ILjava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Ambiguous;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Ambiguous;Ljava/lang/String;ILjava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Ambiguous;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCandidateCount ()I
+	public fun getId ()Ljava/lang/String;
+	public final fun getStage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Missing : io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Missing;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Missing;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Missing;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getId ()Ljava/lang/String;
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Unique : io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution {
+	public fun <init> (Ljava/lang/String;JJILjava/lang/Long;Ljava/lang/Long;)V
+	public synthetic fun <init> (Ljava/lang/String;JJILjava/lang/Long;Ljava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun component4 ()I
+	public final fun component5 ()Ljava/lang/Long;
+	public final fun component6 ()Ljava/lang/Long;
+	public final fun copy (Ljava/lang/String;JJILjava/lang/Long;Ljava/lang/Long;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Unique;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Unique;Ljava/lang/String;JJILjava/lang/Long;Ljava/lang/Long;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Unique;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFileOffset ()J
+	public final fun getFunctionEntryFileOffset ()Ljava/lang/Long;
+	public final fun getFunctionEntryVaddr ()Ljava/lang/Long;
+	public fun getId ()Ljava/lang/String;
+	public final fun getInsnWord ()I
+	public final fun getVaddr ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$RodataStringXrefQuery {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZI)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Z
+	public final fun component5 ()Z
+	public final fun component6 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZZZI)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$RodataStringXrefQuery;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$RodataStringXrefQuery;Ljava/lang/String;Ljava/lang/String;ZZZIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$RodataStringXrefQuery;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFollowUniqueBlCaller ()Z
+	public final fun getId ()Ljava/lang/String;
+	public final fun getMaxBacktrackInsns ()I
+	public final fun getRequireNullTerminated ()Z
+	public final fun getResolveFunctionEntry ()Z
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;ZZ)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/util/Map;
+	public final fun component7 ()Ljava/util/Map;
+	public final fun component8 ()Z
+	public final fun component9 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;ZZ)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;ZZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanReport;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAbi ()Ljava/lang/String;
+	public final fun getDartFeatures ()Ljava/lang/String;
+	public final fun getDartSnapshotHash ()Ljava/lang/String;
+	public final fun getExports ()Ljava/util/Map;
+	public final fun getHasValidIsolateInstructions ()Z
+	public final fun getResults ()Ljava/util/Map;
+	public final fun getSoName ()Ljava/lang/String;
+	public final fun getSymbolTableTruncated ()Z
+	public fun hashCode ()I
+	public final fun isArm64Elf ()Z
+	public final fun isValidFlutterAot ()Z
+	public fun toString ()Ljava/lang/String;
+	public final fun uniqueOrNull (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$Resolution$Unique;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope : java/lang/Enum {
+	public static final field DART_ISOLATE_INSTRUCTIONS Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;
+	public static final field EXECUTABLE_SEGMENTS Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;
+	public static fun values ()[Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;
+}
+
 public final class io/github/wzgrx/dexadapt/apk/ArscTable {
 	public static final field Companion Lio/github/wzgrx/dexadapt/apk/ArscTable$Companion;
 	public static final field DEFAULT_MAX_BYTES I

@@ -1,12 +1,12 @@
 # DexAdapt · Android / LSPosed 通用版本适配工具链与运行时库
 
-[![Release](https://img.shields.io/badge/release-v0.21.0-0B6E69)](https://github.com/wzgrx/dexadapt/releases/tag/v0.21.0)
+[![Release](https://img.shields.io/badge/release-v0.22.0-0B6E69)](https://github.com/wzgrx/dexadapt/releases/tag/v0.22.0)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF)](#开发与本地门禁)
 [![ABI](https://img.shields.io/badge/Kotlin%20ABI-8%2F8%20%E9%9B%B6%E7%A0%B4%E5%9D%8F-2EA043)](docs/SUPPORT_TIERS.md)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20102-A95728)](#在模块里接入)
 [![Modules](https://img.shields.io/badge/modules-15%20(%E5%90%AB%20BOM)-2088FF)](#15-个模块与分级总览)
 
-> 当前版本 **[v0.21.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.21.0)** · 完整版本历史见 [CHANGELOG.md](CHANGELOG.md) · 支持分级与格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)。
+> 当前版本 **[v0.22.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.22.0)** · 完整版本历史见 [CHANGELOG.md](CHANGELOG.md) · 支持分级与格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)。
 
 **DexAdapt** 是面向 Android / LSPosed / Xposed 模块的**通用版本适配工具链、双引擎符号解析器与宿主防崩运行时库**。  
 不写脆弱的混淆类名，改用稳定的语义与结构特征描述 Hook 点——**唯一命中才绑定，多命中、零命中绝不瞎猜**：电脑端离线生成内置表并分析版本差异，用户手机上宿主升级后本机热适配无缝接管，无需等模块发版。
@@ -22,12 +22,12 @@ flowchart LR
 
 ---
 
-## v0.21.0 核心亮点
+## v0.22.0 核心亮点
 
-- **libxposed API 102** 默认使用 `PASSTHROUGH`，让宿主收到原方法异常和 `SafeHook.ThrowToHost` 指定的异常。仍可在 `configure` 中选择 `PROTECTIVE`。
-- **黑匣子** 可用 `storageReport()` 查询各日志的占用量。按需调用 `clearFlightLogs()`、`clearCrashBlackbox()`、`clearAnrBlackbox()` 或 `clearAll()`。
-- **DexKit** 提供 `uniqueOrNull()`、`nonSyntheticUniqueOrNull()` 和 `rankedFirstOrNull(comparator)`。要让排序结果独立于 DEX 顺序，请用完整签名等唯一字段打破平局。
-- **ARM64** 原生探查支持查询直接分支和函数入口。缺少函数符号时，根据栈帧序言推断的入口仅供参考。
+- **后台静默升级预适配**：`AutoAdaptCoordinator` 与 `PackageUpgradePreAdapter` 下沉至 `:runtime` / `:android-runtime`，模块进程存活期间收到宿主安装/升级广播即通过 `goAsync()` 异步窗口或下游持久化调度器按单飞策略预生成符号表，并结合模块启动/前台补偿巡检、连续广播合并、失败自愈与马甲换包动态映射形成完整闭环。
+- **Flutter Dart AOT 轻量特征码定位**：`:apk-lite`（零 `apksig` 依赖）新增 `Arm64AotSignatureScanner`，支持掩码指令特征码与 `.rodata` → `ADRP+ADD/LDR` → 函数序言 → `BL` 调用链唯一锚定，多重命中或缺失严格 fail-closed。
+- **反检测与摇一摇广告传感器护盾**：新增零正则 128 槽 ASCII 分桶 `StackTraceSanitizer`、`AdSdkSensorClassifier`（覆盖 2026 主流商业广告 SDK 摇一摇/扭一扭传感器识别与业务豁免）、`EnvironmentConcealmentPolicy` 与 `StealthHookInstaller`。
+- **API 102 与黑匣子基座**：libxposed API 102 默认 `PASSTHROUGH` 异常透传，`BlackBoxFlightRecorder` 提供日志容量统计与分类清理，DexKit 提供确定性 `uniqueOrNull()` / `nonSyntheticUniqueOrNull()`。
 
 8 个公开库保留既有签名，解析器摘要保持不变。BOM 继续统一管理版本，接入方式见[在模块里接入](#在模块里接入)。
 
@@ -92,7 +92,7 @@ flowchart LR
 ```kotlin
 // settings.gradle.kts（如需源码复合构建，可追加 includeBuild("../dexadapt")）
 dependencies {
-    implementation(platform("io.github.wzgrx.dexadapt:dexadapt-bom:0.21.0"))
+    implementation(platform("io.github.wzgrx.dexadapt:dexadapt-bom:0.22.0"))
     implementation("io.github.wzgrx.dexadapt:dexadapt-core")
     implementation("io.github.wzgrx.dexadapt:dexadapt-runtime")
     implementation("io.github.wzgrx.dexadapt:dexadapt-android-runtime")

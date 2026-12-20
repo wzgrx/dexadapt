@@ -1,5 +1,14 @@
 # 更新日志
 
+## 0.22.0 · 后台静默升级预适配、Flutter Dart AOT 特征码定位与宿主反检测护盾
+
+8 个公开库保留全部既有签名（零破坏增量扩展）。`RESOLVER_DIGEST` 的 8 个核心输入文件保持不变，升级无需因解析摘要变化重建既有内置符号表。
+
+- **DA22-01（后台静默升级预适配下沉）** `:runtime` 新增 `AutoAdaptCoordinator`（按目标键单飞隔离、运行中连续升级广播合并保留最新续检、失败自愈释放槽位、同步执行器线程局部蹦床防栈溢出）；`:android-runtime` 新增 `PackageUpgradePreAdapter`（监听 `ACTION_PACKAGE_REPLACED` / `ACTION_PACKAGE_ADDED`，API 33+ `RECEIVER_NOT_EXPORTED`，自动跳过 `EXTRA_REPLACING=true` 中间广播并支持马甲换包动态包名映射）。
+- **DA22-02（Flutter Dart AOT 轻量特征码与字符串交叉引用定位）** `:apk-lite`（零 `apksig` 依赖，由 `:apk` 与 `:android-runtime` 自动透传暴露）新增 `Arm64AotSignatureScanner`，直接从 APK / Split APK 或内存 ELF64 提取 Dart AOT `snapshot_hash`，支持掩码指令特征码（`AotPatternQuery`）与 `.rodata` → `ADRP+ADD/LDR` → 函数序言回溯 → `BL` 调用点（`RodataStringXrefQuery`）双重定位，多重命中或缺失一律 fail-closed（`Unique` / `Missing` / `Ambiguous`）。
+- **DA22-03（宿主反检测与摇一摇广告传感器防护基座）** `:runtime` 新增 `StackTraceSanitizer`（128 槽 ASCII 分桶零正则调用栈/包名/`/proc` 映射清洗，严格豁免系统与宿主命名空间）、`AdSdkSensorClassifier`（覆盖 2026 主流三方与宿主商业广告 SDK 的摇一摇/扭一扭运动传感器注册识别与业务豁免）与 `EnvironmentConcealmentPolicy`（无障碍与开发者/USB 调试开关隐藏策略）；`:hooks` 新增框架无关 `StealthHookInstaller` 一键挂载器。
+- **DA22-04** 库与 BOM 同步升级至 0.22.0，更新 ABI 快照与 JUnit 4 完整回归单测。
+
 ## 0.21.0 · 宿主异常透传、黑匣子管理与 ARM64 定位
 
 8 个公开库保留全部既有签名。`RESOLVER_DIGEST` 的 8 个输入文件保持不变，升级无需因解析摘要变化重建符号表。

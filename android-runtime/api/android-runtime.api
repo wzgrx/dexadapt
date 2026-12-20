@@ -319,6 +319,35 @@ public final class io/github/wzgrx/dexadapt/android/IsolatedScanPolicy$Admission
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/github/wzgrx/dexadapt/android/PackageUpgradePreAdapter : java/io/Closeable {
+	public static final field Companion Lio/github/wzgrx/dexadapt/android/PackageUpgradePreAdapter$Companion;
+	public fun <init> (Landroid/content/Context;Lio/github/wzgrx/dexadapt/runtime/AutoAdaptCoordinator;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;)V
+	public synthetic fun <init> (Landroid/content/Context;Lio/github/wzgrx/dexadapt/runtime/AutoAdaptCoordinator;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Landroid/content/Context;Lio/github/wzgrx/dexadapt/runtime/AutoAdaptCoordinator;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;)V
+	public fun <init> (Landroid/content/Context;Lio/github/wzgrx/dexadapt/runtime/AutoAdaptCoordinator;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;)V
+	public fun <init> (Landroid/content/Context;Lio/github/wzgrx/dexadapt/runtime/AutoAdaptCoordinator;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;)V
+	public fun <init> (Landroid/content/Context;Ljava/util/concurrent/Executor;Ljava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;)V
+	public synthetic fun <init> (Landroid/content/Context;Ljava/util/concurrent/Executor;Ljava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Landroid/content/Context;Ljava/util/concurrent/Executor;Ljava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;)V
+	public fun <init> (Landroid/content/Context;Ljava/util/concurrent/Executor;Ljava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;)V
+	public fun <init> (Landroid/content/Context;Ljava/util/concurrent/Executor;Ljava/util/Set;Lkotlin/jvm/functions/Function3;)V
+	public fun close ()V
+	public final fun isRegistered ()Z
+	public final fun onBroadcastReceived (Ljava/lang/String;Ljava/lang/String;Z)Z
+	public final fun start ()Z
+	public final fun start (Ljava/lang/Iterable;)Z
+	public final fun start (Ljava/lang/Iterable;Ljava/lang/String;)Z
+	public static synthetic fun start$default (Lio/github/wzgrx/dexadapt/android/PackageUpgradePreAdapter;Ljava/lang/Iterable;Ljava/lang/String;ILjava/lang/Object;)Z
+	public final fun triggerTarget (Ljava/lang/String;)Z
+	public final fun triggerTarget (Ljava/lang/String;Ljava/lang/String;)Z
+	public final fun triggerTarget (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z
+	public static synthetic fun triggerTarget$default (Lio/github/wzgrx/dexadapt/android/PackageUpgradePreAdapter;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/android/PackageUpgradePreAdapter$Companion {
+	public final fun shouldHandleBroadcast (Ljava/lang/String;Ljava/lang/String;Z)Z
+}
+
 public final class io/github/wzgrx/dexadapt/android/PreFlightScanner {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/android/PreFlightScanner;
 	public static final field MAX_APKS I

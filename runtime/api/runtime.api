@@ -89,6 +89,18 @@ public abstract interface class io/github/wzgrx/dexadapt/runtime/AdaptationStore
 	public abstract fun save (Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Lio/github/wzgrx/dexadapt/SymbolTable;)V
 }
 
+public final class io/github/wzgrx/dexadapt/runtime/AutoAdaptCoordinator : java/io/Closeable {
+	public fun <init> (Ljava/util/concurrent/Executor;)V
+	public fun <init> (Ljava/util/concurrent/Executor;Lkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Ljava/util/concurrent/Executor;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getActiveTargetCount ()I
+	public final fun isClosed ()Z
+	public final fun pendingReplayKeys ()Ljava/util/Set;
+	public final fun submit (Ljava/lang/String;Lkotlin/jvm/functions/Function0;)Z
+	public final fun submit (Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)Z
+}
+
 public final class io/github/wzgrx/dexadapt/runtime/BindingTransaction {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/BindingTransaction;
 	public final fun apply (Lio/github/wzgrx/dexadapt/SymbolTable;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lio/github/wzgrx/dexadapt/runtime/BindingTransaction$Result;
@@ -1529,5 +1541,78 @@ public final class io/github/wzgrx/dexadapt/runtime/VerifiedDigestTicket$Compani
 
 public abstract interface class io/github/wzgrx/dexadapt/runtime/WarmSeedProvider {
 	public abstract fun findNearest (Ljava/lang/String;JLjava/lang/String;)Lio/github/wzgrx/dexadapt/SymbolTable;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier;
+	public static final field TYPE_ACCELEROMETER I
+	public static final field TYPE_ACCELEROMETER_UNCALIBRATED I
+	public static final field TYPE_GAME_ROTATION_VECTOR I
+	public static final field TYPE_GRAVITY I
+	public static final field TYPE_GYROSCOPE I
+	public static final field TYPE_GYROSCOPE_UNCALIBRATED I
+	public static final field TYPE_LINEAR_ACCELERATION I
+	public static final field TYPE_MAGNETIC_FIELD I
+	public static final field TYPE_ORIENTATION I
+	public static final field TYPE_ROTATION_VECTOR I
+	public final fun getBUILTIN_AD_SDK_PREFIXES ()Ljava/util/List;
+	public final fun getMOTION_SENSOR_TYPES ()Ljava/util/Set;
+	public final fun isAdClassName (Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;)Z
+	public static synthetic fun isAdClassName$default (Lio/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Z
+	public final fun isMotionSensor (I)Z
+	public final fun shouldBlockRegistration (ILjava/lang/Iterable;)Z
+	public final fun shouldBlockRegistration (ILjava/lang/Iterable;Ljava/lang/String;)Z
+	public final fun shouldBlockRegistration (ILjava/lang/Iterable;Ljava/lang/String;Z)Z
+	public final fun shouldBlockRegistration (ILjava/lang/Iterable;Ljava/lang/String;ZLjava/util/Set;)Z
+	public final fun shouldBlockRegistration (ILjava/lang/Iterable;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;)Z
+	public final fun shouldBlockRegistration (I[Ljava/lang/StackTraceElement;)Z
+	public final fun shouldBlockRegistration (I[Ljava/lang/StackTraceElement;Ljava/lang/String;)Z
+	public final fun shouldBlockRegistration (I[Ljava/lang/StackTraceElement;Ljava/lang/String;Z)Z
+	public final fun shouldBlockRegistration (I[Ljava/lang/StackTraceElement;Ljava/lang/String;ZLjava/util/Set;)Z
+	public final fun shouldBlockRegistration (I[Ljava/lang/StackTraceElement;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;)Z
+	public static synthetic fun shouldBlockRegistration$default (Lio/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier;ILjava/lang/Iterable;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Z
+	public static synthetic fun shouldBlockRegistration$default (Lio/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier;I[Ljava/lang/StackTraceElement;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/stealth/BuiltinStealthPackages {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/stealth/BuiltinStealthPackages;
+	public final fun getDEFAULT ()Ljava/util/Set;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/stealth/EnvironmentConcealmentPolicy {
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/stealth/EnvironmentConcealmentPolicy;
+	public static final field KEY_ACCESSIBILITY_ENABLED Ljava/lang/String;
+	public static final field KEY_ADB_ENABLED Ljava/lang/String;
+	public static final field KEY_ADB_WIFI_ENABLED Ljava/lang/String;
+	public static final field KEY_DEVELOPMENT_SETTINGS_ENABLED Ljava/lang/String;
+	public static final field KEY_ENABLED_ACCESSIBILITY_SERVICES Ljava/lang/String;
+	public static final field KEY_TOUCH_EXPLORATION_ENABLED Ljava/lang/String;
+	public final fun spoofSettingsInt (Ljava/lang/String;ZZ)Ljava/lang/Integer;
+	public final fun spoofSettingsInt (Ljava/lang/String;ZZLjava/util/Set;)Ljava/lang/Integer;
+	public final fun spoofSettingsInt (Ljava/lang/String;ZZLjava/util/Set;Ljava/lang/String;)Ljava/lang/Integer;
+	public static synthetic fun spoofSettingsInt$default (Lio/github/wzgrx/dexadapt/runtime/stealth/EnvironmentConcealmentPolicy;Ljava/lang/String;ZZLjava/util/Set;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/Integer;
+	public final fun spoofSettingsString (Ljava/lang/String;Ljava/lang/String;ZZ)Ljava/lang/String;
+	public final fun spoofSettingsString (Ljava/lang/String;Ljava/lang/String;ZZLjava/util/Set;)Ljava/lang/String;
+	public final fun spoofSettingsString (Ljava/lang/String;Ljava/lang/String;ZZLjava/util/Set;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun spoofSettingsString$default (Lio/github/wzgrx/dexadapt/runtime/stealth/EnvironmentConcealmentPolicy;Ljava/lang/String;Ljava/lang/String;ZZLjava/util/Set;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer {
+	public static final field Companion Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;)V
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;)V
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)V
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)V
+	public synthetic fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun sanitizeProcLines (Ljava/lang/String;)Ljava/lang/String;
+	public final fun sanitizeStackFrameList (Ljava/util/List;)Ljava/util/List;
+	public final fun sanitizeStackTrace ([Ljava/lang/StackTraceElement;)[Ljava/lang/StackTraceElement;
+	public final fun shouldHideClass (Ljava/lang/String;)Z
+	public final fun shouldHidePackage (Ljava/lang/String;)Z
+	public final fun shouldHidePath (Ljava/lang/String;)Z
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer$Companion {
 }
 
