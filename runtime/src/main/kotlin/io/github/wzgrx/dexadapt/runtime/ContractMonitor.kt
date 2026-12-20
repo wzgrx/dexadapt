@@ -99,6 +99,9 @@ class ContractMonitor(
         if (p.verdict != Verdict.OBSERVING) return p.verdict
         val problem = try {
             check(c, receiver, args, result, onMainThread)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: VirtualMachineError) {
@@ -132,6 +135,9 @@ class ContractMonitor(
     private fun safeLog(message: String) {
         try {
             log(message)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: VirtualMachineError) {
@@ -153,6 +159,9 @@ class ContractMonitor(
             }
             try {
                 targetStore.save(tableKey, snapshot)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VirtualMachineError) {
@@ -184,6 +193,9 @@ class ContractMonitor(
             val res = cached ?: run {
                 val resolved = try {
                     Result.success(classOf(rule.of) ?: error("找不到类 ${rule.of}"))
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw e
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: VirtualMachineError) {

@@ -573,3 +573,10 @@ SymbolLinker 用同一次查表拿到实际成员，验证接收者、参数个�
 
 - `dexadapt-hooks` JAR 内嵌 `META-INF/proguard/dexadapt-hooks.pro`，精确声明五组 `compileOnly` 可选框架的 `-dontwarn` 规则，既保证下游 Android Release 开 R8 零手写规则即通过，又不掩盖其他真实缺失类错误。
 - 新增 `io.github.wzgrx.dexadapt:dexadapt-bom`（`java-platform`）对齐 8 个公开库版本且不引入运行时依赖；独立验证脚本 `scripts/verify-maven-consumer.{ps1,sh}` 同时验证 POM-only、Gradle Metadata、BOM、`runtime`/`apk-lite` 零 `apksig` 及真实 Android Release R8 消费构建。
+
+## 21. v0.21.0 异常透传、日志管理与定位辅助
+
+- libxposed API 102 的挂钩入口统一先设符号 ID，再设 `PASSTHROUGH`，最后交给调用方配置。模块回调故障由既有熔断层处理，宿主异常和 `ThrowToHost` 交给调用方。静态原调用保留替换参数，重复调用复用同一终态。
+- `BlackBoxFlightRecorder` 用写入锁串行化容量统计和清理。只处理指定日志与同目录的普通临时文件，清理飞行日志时重置节流，面包屑由独立锁保护。
+- DexKit 候选选择独立于解析器。严格唯一、排除合成和桥接方法后唯一、按比较器选最小项三种策略均不改变解析摘要。需要跨 DEX 顺序稳定时，比较器须包含唯一的决胜字段。
+- ARM64 直接分支按可执行区分块扫描，按目标分别限制结果。函数入口优先采用已定义的函数符号，缺失时在同一可执行区有界回溯序言。原生探查仅在请求相应地址时输出新增字段。

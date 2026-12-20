@@ -7,6 +7,8 @@ import io.github.wzgrx.dexadapt.apk.BytePattern
 import io.github.wzgrx.dexadapt.apk.Elf
 import io.github.wzgrx.dexadapt.apk.ElfPatternScanner
 import io.github.wzgrx.dexadapt.apk.FlutterSnapshotInspector
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -72,6 +74,10 @@ internal object NativeInspect {
     )
 
     @Serializable
+    data class BranchXrefSummary(val targetVaddr: String, val callerVaddr: String, val isLink: Boolean)
+
+    @OptIn(ExperimentalSerializationApi::class)
+    @Serializable
     data class LibraryReport(
         val library: String,
         val abi: String,
@@ -92,6 +98,11 @@ internal object NativeInspect {
         val stringXrefs: List<StringXrefSummary> = emptyList(),
         val registerNatives: List<RegisterNativeSummary> = emptyList(),
         val dartObjectPoolLoads: List<DartPoolLoadSummary> = emptyList(),
+        // 旧报告开启了 encodeDefaults，未请求时显式省略新增字段。
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val branchXrefs: List<BranchXrefSummary>? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val functionEntries: Map<String, String?>? = null,
     )
 
     @Serializable
@@ -115,7 +126,11 @@ internal object NativeInspect {
         val blutterPp = opts.get("blutter-pp")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
         val blutterQueries = opts.all("blutter-query").filter { it.isNotEmpty() }.distinct()
 
-        val report = inspect(target, libFilter, abiFilter, patterns, xrefs, dartPpOffsets, blutterPp, blutterQueries)
+        val report = inspect(
+            target, libFilter, abiFilter, patterns, xrefs, dartPpOffsets, blutterPp, blutterQueries,
+            branchTo = parseAddresses(opts, "branch-to"),
+            funcEntry = parseAddresses(opts, "func-entry"),
+        )
         val useEnvelope = opts.flag("envelope")
         if (opts.flag("json") || useEnvelope) {
             val payload = json.encodeToString(Report.serializer(), report)
@@ -135,6 +150,8 @@ internal object NativeInspect {
         dartPpOffsets: Set<Int> = emptySet(),
         blutterPpFile: File? = null,
         blutterQueries: List<String> = emptyList(),
+        branchTo: Set<Long> = emptySet(),
+        funcEntry: Set<Long> = emptySet(),
     ): Report {
         val blutterIndex = blutterPpFile?.let { file ->
             require(file.isFile) { "Blutter pp.txt 文件不存在：${file.path}" }
@@ -169,6 +186,8 @@ internal object NativeInspect {
                     scanDartPool = scanDartPool,
                     targetDartPpOffsets = effectivePpOffsets,
                     blutterIndex = blutterIndex,
+                    branchTo = branchTo,
+                    funcEntry = funcEntry,
                 )
             }
             return Report(
@@ -244,6 +263,8 @@ internal object NativeInspect {
                     scanDartPool = scanDartPool,
                     targetDartPpOffsets = effectivePpOffsets,
                     blutterIndex = blutterIndex,
+                    branchTo = branchTo,
+                    funcEntry = funcEntry,
                 )
             }
         }
@@ -268,6 +289,8 @@ internal object NativeInspect {
         scanDartPool: Boolean = false,
         targetDartPpOffsets: Set<Int> = emptySet(),
         blutterIndex: BlutterPoolIndex? = null,
+        branchTo: Set<Long>,
+        funcEntry: Set<Long>,
     ): LibraryReport {
         val elf = Elf.parse(channel, baseOffset, length)
 
@@ -344,6 +367,19 @@ internal object NativeInspect {
             emptyList()
         }
 
+        val branches = if (branchTo.isEmpty()) null else {
+            Arm64XrefScanner.scanBranchXrefs(elf, channel, baseOffset, length, branchTo)
+                .values.flatMap { refs ->
+                    refs.map { BranchXrefSummary(hex(it.targetVaddr), hex(it.callerVaddr), it.isLink) }
+                }
+        }
+        val entries = if (funcEntry.isEmpty()) null else {
+            funcEntry.associate { va ->
+                val entry = Arm64XrefScanner.findEnclosingFunctionEntry(elf, channel, baseOffset, length, va)
+                hex(va) to entry?.let(::hex)
+            }
+        }
+
         return LibraryReport(
             library = library,
             abi = abi,
@@ -370,7 +406,23 @@ internal object NativeInspect {
             stringXrefs = xrefHits,
             registerNatives = jniCandidates,
             dartObjectPoolLoads = dartPoolLoads,
+            branchXrefs = branches,
+            functionEntries = entries,
         )
+    }
+
+    private fun parseAddresses(opts: Opts, option: String): Set<Long> = buildSet {
+        for (item in opts.all(option)) {
+            for (token in item.split(',')) {
+                val raw = token.trim()
+                val digits = if (raw.startsWith("0x", ignoreCase = true)) raw.drop(2) else raw
+                val va = digits.toLongOrNull(16)
+                require(va != null && va >= 0L && !digits.startsWith('+') && !digits.startsWith('-')) {
+                    "无效的 --$option 十六进制虚拟地址 $token（示例 0x1230,0x2340）"
+                }
+                val _ = add(va)
+            }
+        }
     }
 
     private fun parseDartPpOffsets(raw: List<String>): Set<Int> {
@@ -471,6 +523,16 @@ internal object NativeInspect {
                 for (x in lib.stringXrefs) {
                     appendLine("  \"${x.text}\" @ ${x.stringVaddr} <- ADRP ${x.adrpVaddr} / REF ${x.refVaddr}")
                 }
+            }
+            lib.branchXrefs?.let { refs ->
+                appendLine("ARM64 直接分支（${refs.size} 处）")
+                for (ref in refs) {
+                    appendLine("  ${ref.callerVaddr}  ${if (ref.isLink) "BL" else "B"}  ${ref.targetVaddr}")
+                }
+            }
+            lib.functionEntries?.let { entries ->
+                appendLine("ARM64 函数入口")
+                for ((va, entry) in entries) appendLine("  $va -> ${entry ?: "未命中"}")
             }
             if (lib.registerNatives.isNotEmpty()) {
                 appendLine("RegisterNatives 静态候选（${lib.registerNatives.size} 项）：")

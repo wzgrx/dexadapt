@@ -171,6 +171,14 @@ public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner {
 	public static final field DART_PP_ADD_WINDOW_INSNS I
 	public static final field DEFAULT_MAX_UNFILTERED_POOL_OFFSETS I
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;
+	public final fun findEnclosingFunctionEntry (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJI)Ljava/lang/Long;
+	public final fun findEnclosingFunctionEntry ([BJI)Ljava/lang/Long;
+	public static synthetic fun findEnclosingFunctionEntry$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJIILjava/lang/Object;)Ljava/lang/Long;
+	public static synthetic fun findEnclosingFunctionEntry$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;[BJIILjava/lang/Object;)Ljava/lang/Long;
+	public final fun scanBranchXrefs (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/Set;ZI)Ljava/util/Map;
+	public final fun scanBranchXrefs ([BLjava/util/Set;ZI)Ljava/util/Map;
+	public static synthetic fun scanBranchXrefs$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/Set;ZIILjava/lang/Object;)Ljava/util/Map;
+	public static synthetic fun scanBranchXrefs$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;[BLjava/util/Set;ZIILjava/lang/Object;)Ljava/util/Map;
 	public final fun scanDartObjectPoolLoads (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJJJJLjava/util/Set;I)Ljava/util/Map;
 	public final fun scanDartObjectPoolLoads (Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/Set;I)Ljava/util/Map;
 	public final fun scanDartObjectPoolLoads ([BLjava/util/Set;I)Ljava/util/Map;
@@ -191,6 +199,21 @@ public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner {
 	public final fun scanStringXrefs ([BLjava/util/List;I)Ljava/util/Map;
 	public static synthetic fun scanStringXrefs$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;Lio/github/wzgrx/dexadapt/apk/Elf;Ljava/nio/channels/SeekableByteChannel;JJLjava/util/List;IILjava/lang/Object;)Ljava/util/Map;
 	public static synthetic fun scanStringXrefs$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner;[BLjava/util/List;IILjava/lang/Object;)Ljava/util/Map;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner$BranchXref {
+	public fun <init> (JJZ)V
+	public final fun component1 ()J
+	public final fun component2 ()J
+	public final fun component3 ()Z
+	public final fun copy (JJZ)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$BranchXref;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$BranchXref;JJZILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/Arm64XrefScanner$BranchXref;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallerVaddr ()J
+	public final fun getTargetVaddr ()J
+	public fun hashCode ()I
+	public final fun isLink ()Z
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class io/github/wzgrx/dexadapt/apk/Arm64XrefScanner$DartObjectPoolScanResult {

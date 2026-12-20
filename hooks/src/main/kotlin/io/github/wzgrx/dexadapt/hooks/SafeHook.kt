@@ -7,6 +7,20 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 
+/** 只隔离模块内部操作。调用宿主、回退与向宿主抛出异常均须放在此边界之外。 */
+internal inline fun <T> hookStepOrNull(block: () -> T): T? = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: InterruptedException) {
+    Thread.currentThread().interrupt()
+    throw e
+} catch (e: VirtualMachineError) {
+    throw e
+} catch (_: Throwable) {
+    null
+}
+
 /**
  * 生产级宿主安全 Hook 护盾（终结各业务仓逐行克隆 `SafeHook`）：
  * - [ChainCall] + [HostThrew] 零栈开销异常边界：精确区分“宿主原方法自身抛出的业务异常”与“模块 Hook 回调自身异常”，
@@ -475,7 +489,10 @@ object SafeHook {
             return call.fallbackOriginal()
         }
         val breakerKey = if (breaker != null) HookCircuitBreaker.keyOf(symbolId, featureId) else ""
-        val permit = breaker?.acquirePermit(breakerKey, symbolId, featureId, table)
+        val permit = if (breaker == null) null else {
+            hookStepOrNull { breaker.acquirePermit(breakerKey, symbolId, featureId, table) }
+                ?: return call.fallbackOriginal()
+        }
         if (permit != null && !permit.allowed) {
             return call.fallbackOriginal()
         }
@@ -487,16 +504,21 @@ object SafeHook {
         fun settleSuccess() {
             circuit?.recordSuccess()
             if (permitState == PERMIT_ACQUIRED && breaker != null) {
-                permitState = PERMIT_SUCCEEDED
-                breaker.recordSuccess(breakerKey, permit, symbolId, featureId, table)
+                val _ = hookStepOrNull {
+                    breaker.recordSuccess(breakerKey, permit, symbolId, featureId, table)
+                    permitState = PERMIT_SUCCEEDED
+                }
             }
         }
 
         fun settleFailure(err: Throwable): Boolean {
             val circuitTripped = circuit?.recordFailure() == true
             val breakerState = if (permitState == PERMIT_ACQUIRED && breaker != null) {
-                permitState = PERMIT_FAILED
-                breaker.recordFailure(breakerKey, err, permit, symbolId, featureId, table)
+                hookStepOrNull {
+                    breaker.recordFailure(breakerKey, err, permit, symbolId, featureId, table).also {
+                        permitState = PERMIT_FAILED
+                    }
+                }
             } else {
                 null
             }
@@ -534,7 +556,8 @@ object SafeHook {
         var primaryThrowable: Throwable? = null
         try {
             if (activeStack != null) {
-                stackToken = activeStack.push(featureId, symbolId)
+                stackToken = hookStepOrNull { activeStack.push(featureId, symbolId) }
+                    ?: return call.fallbackOriginal()
                 stackPushed = true
             }
 

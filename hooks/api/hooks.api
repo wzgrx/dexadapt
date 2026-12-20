@@ -48,6 +48,12 @@ public final class io/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder {
 	public fun <init> (Ljava/io/File;Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/Executor;Lkotlin/jvm/functions/Function0;JJJLkotlin/jvm/functions/Function1;)V
 	public synthetic fun <init> (Ljava/io/File;Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/Executor;Lkotlin/jvm/functions/Function0;JJJLkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun appendAnrBlackboxSync (Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$AnrSnapshot;)V
+	public final fun clearAll (Z)I
+	public static synthetic fun clearAll$default (Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder;ZILjava/lang/Object;)I
+	public final fun clearAnrBlackbox ()Z
+	public final fun clearCrashBlackbox ()Z
+	public final fun clearFlightLogs (ZZ)I
+	public static synthetic fun clearFlightLogs$default (Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder;ZZILjava/lang/Object;)I
 	public final fun getAnrBlackboxFile ()Ljava/io/File;
 	public final fun getCrashBlackboxFile ()Ljava/io/File;
 	public final fun getCurrentFlightFile ()Ljava/io/File;
@@ -59,6 +65,7 @@ public final class io/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder {
 	public final fun rotateSessionOnBoot ()Z
 	public final fun snapshotBreadcrumbs (I)Ljava/util/List;
 	public static synthetic fun snapshotBreadcrumbs$default (Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder;IILjava/lang/Object;)Ljava/util/List;
+	public final fun storageReport ()Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$StorageReport;
 	public final fun writeCrashBlackboxSync (Lio/github/wzgrx/dexadapt/hooks/JavaCrashBlackboxHandler$BlackboxRecord;ILjava/lang/String;)V
 }
 
@@ -106,6 +113,29 @@ public final class io/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$Level :
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$Level;
 	public static fun values ()[Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$Level;
+}
+
+public final class io/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$StorageReport {
+	public fun <init> (JJJJJJI)V
+	public final fun component1 ()J
+	public final fun component2 ()J
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun component5 ()J
+	public final fun component6 ()J
+	public final fun component7 ()I
+	public final fun copy (JJJJJJI)Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$StorageReport;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$StorageReport;JJJJJJIILjava/lang/Object;)Lio/github/wzgrx/dexadapt/hooks/BlackBoxFlightRecorder$StorageReport;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnrBytes ()J
+	public final fun getCrashBytes ()J
+	public final fun getFileCount ()I
+	public final fun getFlightCurrentBytes ()J
+	public final fun getFlightPrevBytes ()J
+	public final fun getOrphanTempBytes ()J
+	public final fun getTotalBytes ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class io/github/wzgrx/dexadapt/hooks/BootGuard {

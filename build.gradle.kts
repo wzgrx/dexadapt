@@ -8,7 +8,7 @@ plugins {
 
 allprojects {
     group = "io.github.wzgrx.dexadapt"
-    version = "0.20.0"
+    version = "0.21.0"
 }
 
 // 公开库模块开启 Kotlin 2.5.0 原生 JVM 二进制 ABI 守卫（自动挂入 check -> checkKotlinAbi）
@@ -34,6 +34,10 @@ subprojects {
                     referenceDumpDir.set(layout.projectDirectory.dir("api"))
                 }
             }
+        }
+        // 同时请求更新和校验时先写完快照。单独执行校验时仍只读，不自动刷新基线。
+        tasks.matching { it.name == "checkKotlinAbi" }.configureEach {
+            mustRunAfter("updateKotlinAbi")
         }
         // dexkit-desktop 用 System.load 载入本机库：JDK 24 起不声明会警告，以后的 JDK 会直接拦下
         tasks.withType<Test>().configureEach { jvmArgs("--enable-native-access=ALL-UNNAMED") }

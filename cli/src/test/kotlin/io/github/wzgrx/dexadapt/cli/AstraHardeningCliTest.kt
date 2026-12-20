@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -149,6 +150,54 @@ class AstraHardeningCliTest {
         assertTrue("--dart-pp-offset" in seenArgv.single())
         assertTrue("--blutter-pp" in seenArgv.single())
         assertTrue("--blutter-query" in seenArgv.single())
+    }
+
+    @Test
+    fun `原生探查只在请求时添加分支和入口并兼容 MCP 数组`() {
+        val bytes = buildDartPoolAarch64Elf()
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val _ = b.putInt(0x1010, 0xA9BF7BFD.toInt())
+        val _ = b.putInt(0x1014, 0x97ffffff.toInt())
+        val _ = b.putInt(0x1018, 0x17fffffe)
+        val file = temp.newFile("libbranch.so").apply { writeBytes(bytes) }
+        fun inspect(vararg options: String): String {
+            val out = ByteArrayOutputStream()
+            val old = System.out
+            try {
+                System.setOut(PrintStream(out, true, Charsets.UTF_8))
+                assertEquals(0, run(listOf("native-inspect", file.path) + options))
+            } finally {
+                System.setOut(old)
+            }
+            return out.toString(Charsets.UTF_8)
+        }
+
+        val oldJson = inspect("--json")
+        assertTrue("branchXrefs" !in oldJson && "functionEntries" !in oldJson)
+        val json = inspect("--json", "--branch-to", "0x1010,2000", "--func-entry", "1014,0X1018", "--func-entry", "1014,2000")
+        val lib = Json.parseToJsonElement(json).jsonObject.getValue("libraries").jsonArray.single().jsonObject
+        val branches = lib.getValue("branchXrefs").jsonArray
+        assertEquals(listOf("0x1014", "0x1018"), branches.map { it.jsonObject.getValue("callerVaddr").jsonPrimitive.content })
+        assertEquals(listOf("true", "false"), branches.map { it.jsonObject.getValue("isLink").jsonPrimitive.content })
+        val entries = lib.getValue("functionEntries").jsonObject
+        assertEquals(3, entries.size)
+        assertEquals("0x1010", entries.getValue("0x1014").jsonPrimitive.content)
+        assertEquals("null", entries.getValue("0x2000").toString())
+        val text = inspect("--branch-to", "1010", "--func-entry", "1018")
+        assertTrue("0x1014  BL  0x1010" in text && "0x1018 -> 0x1010" in text)
+        assertThrows(IllegalArgumentException::class.java) {
+            NativeInspect.run(Opts(listOf(file.path, "--branch-to", "0x1000,invalid")))
+        }
+
+        val request = """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"native_inspect","arguments":{"apk":"libbranch.so","branch_to":["1010"],"func_entry":["1014","1018"]}}}"""
+        val seen = ArrayList<String>()
+        Mcp.serveForTest(request.byteInputStream(), PrintStream(ByteArrayOutputStream())) { argv, _, _ ->
+            seen.addAll(argv)
+            0 to "{}"
+        }
+        val options = Opts(seen.drop(1))
+        assertEquals(listOf("1010"), options.all("branch-to"))
+        assertEquals(listOf("1014", "1018"), options.all("func-entry"))
     }
 
     /** 构造含 2 条 Dart X27(PP) ObjectPool 加载指令的极简 AArch64 ELF：0x1000 直址 LDR X0,[X27,#0x10]；0x1004/0x1008 大偏移 ADD+LDR 0x2018。 */

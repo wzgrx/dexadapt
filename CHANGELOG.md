@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.21.0 · 宿主异常透传、黑匣子管理与 ARM64 定位
+
+8 个公开库保留全部既有签名。`RESOLVER_DIGEST` 的 8 个输入文件保持不变，升级无需因解析摘要变化重建符号表。
+
+- **DA21-01** libxposed API 102 的方法、别名、安全挂钩及类初始化入口默认使用 `PASSTHROUGH`。宿主原异常与 `SafeHook.ThrowToHost` 原样交付，模块回调故障仍由既有守卫处理。可在 `configure` 中覆盖为 `PROTECTIVE`。修复静态 `proceedWith(null, args)` 丢失参数和虚拟机错误回退时丢失异常的问题。
+- **DA21-02** `BlackBoxFlightRecorder.storageReport()` 统计四类日志及同目录普通 `.tmp` 文件的字节数和文件数。可分别清理飞行、崩溃、ANR 日志或调用 `clearAll()`，跳过符号链接和子目录。清理飞行日志会重置 INFO 节流并丢弃已排队的旧记录。`clearFlightLogs()` 默认保留面包屑，`clearAll()` 默认清空。
+- **DA21-03** DexKit 的类、方法、字段列表新增 `uniqueOrNull()`。方法列表的 `nonSyntheticUniqueOrNull()` 只在多候选时排除合成和桥接方法。`rankedFirstOrNull(comparator)` 单遍取最小项，同序时取先遇到的候选。
+- **DA21-04** `Arm64XrefScanner` 新增 `scanBranchXrefs` 与 `findEnclosingFunctionEntry` 的字节数组和流式重载。前者按调用地址去重并限制每个目标的结果数，后者优先匹配函数符号，再有界回溯序言。`native-inspect` 的 `--branch-to` 和 `--func-entry` 对应 MCP 的 `branch_to` 和 `func_entry` 字符串数组。仅按需输出 `branchXrefs` 和 `functionEntries`，入口未命中记为 `null`。
+- **DA21-05** 库与 BOM 同步升级至 0.21.0，更新 ABI 快照、JUnit 4 回归测试和接入示例。
+
 ## 0.20.0 · 生产级可靠性架构加固、跨版本 Warm-Start 增量解析、R8 开箱消费与 BOM 统一版本对齐
 
 > **升级提示**：本版本保持 8 个公开库模块 **0 BREAKING ABI / 0 删除声明** 兼容；因内部修改了 `SymbolResolver` 与 `DexKit` 增量解析路径，下游模块如使用 `DexAdaptEngine.RESOLVER_DIGEST` 绑定缓存摘要需同步更新解析代码摘要；若消费方以旧版本内联调用 `SafeHook.InstallRecorder.installTransaction`，推荐随 v0.20.0 重新编译以获得非内联 `installIsolated` 隔离回滚实现。

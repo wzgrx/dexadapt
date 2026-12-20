@@ -1,5 +1,6 @@
 package io.github.wzgrx.dexadapt.hooks
 
+import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
 import io.github.wzgrx.dexadapt.io.AtomicFiles
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -7,10 +8,12 @@ import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.CancellationException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -64,31 +67,124 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
     private val ioLock = Any()
     private val breadcrumbLock = Any()
     private val breadcrumbs = ArrayDeque<CrashGuard.Breadcrumb>(MAX_BREADCRUMBS)
-    private val infoLastEmittedMs = ConcurrentHashMap<String, Long>()
+    private val infoLastEmittedMs = HashMap<String, Long>()
+    // 清理时同时持有 ioLock 和 breadcrumbLock。记录时只持后者，写入时只持前者。
+    private var flightGeneration = 0L
 
     val currentFlightFile: File get() = File(dir, "flight_current.jsonl")
     val previousFlightFile: File get() = File(dir, "flight_prev.jsonl")
     val crashBlackboxFile: File get() = File(dir, "crash_blackbox.json")
     val anrBlackboxFile: File get() = File(dir, "anr_blackbox.jsonl")
 
+    /** 当前日志目录的容量快照，计数包含空文件。 */
+    data class StorageReport(
+        val flightCurrentBytes: Long,
+        val flightPrevBytes: Long,
+        val crashBytes: Long,
+        val anrBytes: Long,
+        val orphanTempBytes: Long,
+        val totalBytes: Long,
+        val fileCount: Int,
+    )
+
+    /** 仅统计四个核心文件和同目录的普通 .tmp 文件，不创建目录。 */
+    fun storageReport(): StorageReport = synchronized(ioLock) {
+        if (!isStorageDirectory()) return@synchronized StorageReport(0, 0, 0, 0, 0, 0, 0)
+        var count = 0
+        fun bytes(file: File): Long {
+            val size = regularFileSize(file) ?: return 0L
+            count++
+            return size
+        }
+        val current = bytes(currentFlightFile)
+        val previous = bytes(previousFlightFile)
+        val crash = bytes(crashBlackboxFile)
+        val anr = bytes(anrBlackboxFile)
+        val temp = tempFiles().sumOf(::bytes)
+        StorageReport(current, previous, crash, anr, temp, current + previous + crash + anr + temp, count)
+    }
+
+    /** 清理飞行日志并重置 INFO 节流，丢弃清理前排队的写入。返回实际删除数。 */
+    fun clearFlightLogs(includePrevious: Boolean = true, clearBreadcrumbs: Boolean = false): Int =
+        synchronized(ioLock) { clearFlightLocked(includePrevious, clearBreadcrumbs) }
+
+    /** 删除崩溃快照，文件缺失或跳过时返回 false。 */
+    fun clearCrashBlackbox(): Boolean = synchronized(ioLock) { deleteRegular(crashBlackboxFile) }
+
+    /** 删除 ANR 日志，文件缺失或跳过时返回 false。 */
+    fun clearAnrBlackbox(): Boolean = synchronized(ioLock) { deleteRegular(anrBlackboxFile) }
+
+    /** 清理全部黑匣子日志及残留临时文件，不递归，不处理其他文件。 */
+    fun clearAll(clearBreadcrumbs: Boolean = true): Int = synchronized(ioLock) {
+        var count = clearFlightLocked(includePrevious = true, clearBreadcrumbs = clearBreadcrumbs)
+        if (deleteRegular(crashBlackboxFile)) count++
+        if (deleteRegular(anrBlackboxFile)) count++
+        if (isStorageDirectory()) count += tempFiles().count(::deleteRegular)
+        count
+    }
+
+    private fun clearFlightLocked(includePrevious: Boolean, clearBreadcrumbs: Boolean): Int {
+        synchronized(breadcrumbLock) {
+            flightGeneration++
+            infoLastEmittedMs.clear()
+            if (clearBreadcrumbs) breadcrumbs.clear()
+        }
+        var count = if (deleteRegular(currentFlightFile)) 1 else 0
+        if (includePrevious && deleteRegular(previousFlightFile)) count++
+        return count
+    }
+
+    // 逐级检查后才进入下一层。写入时只创建当前缺失的一层，避免递归创建穿过中间软链。
+    private fun isStorageDirectory(create: Boolean = false): Boolean = catchingNonFatalOrNull {
+        val path = dir.toPath().toAbsolutePath()
+        var current = path.root ?: return@catchingNonFatalOrNull false
+        for (name in path) {
+            current = current.resolve(name)
+            if (Files.isDirectory(current, NOFOLLOW_LINKS)) continue
+            if (!create) return@catchingNonFatalOrNull false
+            try {
+                val _ = Files.createDirectory(current)
+            } catch (_: FileAlreadyExistsException) {
+                // 其他进程可能刚刚创建此层，仍须按相同规则检查。
+            }
+            if (!Files.isDirectory(current, NOFOLLOW_LINKS)) return@catchingNonFatalOrNull false
+        }
+        true
+    } == true
+
+    private fun tempFiles(): Array<out File> = catchingNonFatalOrNull {
+        dir.listFiles { _, name -> name.endsWith(".tmp") }
+    }.orEmpty()
+
+    private fun regularFileSize(file: File): Long? = catchingNonFatalOrNull {
+        Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            .takeIf { it.isRegularFile }?.size()
+    }
+
+    private fun deleteRegular(file: File): Boolean = isStorageDirectory() && regularFileSize(file) != null &&
+        catchingNonFatalOrNull { Files.deleteIfExists(file.toPath()) } == true
+
     /** 冷启幂等轮转：将上次会话的 `flight_current.jsonl` 原子轮转到 `flight_prev.jsonl`。 */
     fun rotateSessionOnBoot(): Boolean {
         if (!rotated.compareAndSet(false, true)) return false
         return synchronized(ioLock) {
             try {
-                if (!ensureSafeDir()) return@synchronized false
+                if (!isStorageDirectory(create = true)) return@synchronized false
                 val cur = currentFlightFile
                 val prev = previousFlightFile
-                if (!cur.exists() || Files.isSymbolicLink(cur.toPath()) || !cur.isFile) {
+                if (regularFileSize(cur) == null) {
                     return@synchronized false
                 }
-                if (prev.exists() && Files.isSymbolicLink(prev.toPath())) {
+                if (Files.isSymbolicLink(prev.toPath())) {
                     return@synchronized false
                 }
                 AtomicFiles.moveReplace(cur, prev)
                 onPermissions?.invoke(prev)
                 true
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
                 throw e
             } catch (_: Exception) {
                 false
@@ -121,23 +217,24 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
             if (safeMsg.isNotEmpty()) append(' ').append(safeMsg)
         }.take(256)
         val crumbFeature = safeFeat.ifEmpty { safeCat }
-        synchronized(breadcrumbLock) {
+        val generation = synchronized(breadcrumbLock) {
             if (breadcrumbs.size >= MAX_BREADCRUMBS) {
                 val _ = breadcrumbs.removeFirst()
             }
             breadcrumbs.addLast(CrashGuard.Breadcrumb(crumbFeature, crumbDetail, now))
-        }
 
-        // 仅对非 syncFlush 的 INFO 按 category 节流；WARN / ERROR / ANR / CRASH 绝不节流
-        if (level == Level.INFO && !syncFlush && infoThrottleMs > 0L) {
-            val prevTs = infoLastEmittedMs[safeCat]
-            if (prevTs != null && now - prevTs in 0L until infoThrottleMs) {
-                return
+            // 仅对非 syncFlush 的 INFO 按 category 节流；WARN / ERROR / ANR / CRASH 绝不节流
+            if (level == Level.INFO && !syncFlush && infoThrottleMs > 0L) {
+                val prevTs = infoLastEmittedMs[safeCat]
+                if (prevTs != null && now - prevTs in 0L until infoThrottleMs) {
+                    return
+                }
+                if (infoLastEmittedMs.size >= MAX_THROTTLE_BUCKETS && !infoLastEmittedMs.containsKey(safeCat)) {
+                    infoLastEmittedMs.clear()
+                }
+                infoLastEmittedMs[safeCat] = now
             }
-            if (infoLastEmittedMs.size >= MAX_THROTTLE_BUCKETS && !infoLastEmittedMs.containsKey(safeCat)) {
-                infoLastEmittedMs.clear()
-            }
-            infoLastEmittedMs[safeCat] = now
+            flightGeneration
         }
 
         val line = buildJsonObject {
@@ -159,18 +256,21 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
             safeCat in SYNC_CATEGORIES
 
         if (mustSync || asyncExecutor == null) {
-            appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = mustSync)
+            appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = mustSync, generation = generation)
         } else {
             try {
                 asyncExecutor.execute {
-                    appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = false)
+                    appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = false, generation = generation)
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (_: Exception) {
-                appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = false)
+                appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = false, generation = generation)
             } catch (_: LinkageError) {
-                appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = false)
+                appendLineLocked(currentFlightFile, line, maxFlightBytes, forceSync = false, generation = generation)
             }
         }
     }
@@ -196,60 +296,63 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
         pid: Int,
         hostVersion: String,
     ) {
-        val recent = snapshotBreadcrumbs(DEFAULT_BREADCRUMB_SNAPSHOT)
-        val payload = buildJsonObject {
-            put("timestampMs", record.timestampMs)
-            put("pid", pid)
-            put("processName", DiagnosticRedact.redact(processName).take(96))
-            put("scope", scopeTag.take(32))
-            put("hostVersion", DiagnosticRedact.redact(hostVersion).take(128))
-            put("threadName", DiagnosticRedact.redact(record.threadName).take(96))
-            put("quarantinedNow", record.quarantinedNow)
-            put("attributionLevel", record.attribution.level.name)
-            record.attribution.featureId?.let { put("featureId", DiagnosticRedact.redact(it).take(96)) }
-            record.attribution.symbolId?.let { put("symbolId", DiagnosticRedact.redact(it).take(128)) }
-            record.attribution.moduleFrame?.let { put("moduleFrame", DiagnosticRedact.redact(it).take(256)) }
-            put("crossedHostBoundary", record.attribution.crossedHostBoundary)
-            put("summary", DiagnosticRedact.redact(record.attribution.redactedSummary).take(512))
-            put("stackTrace", DiagnosticRedact.redact(record.redactedStackTrace).take(16_384))
-            put(
-                "activeFrames",
-                buildJsonArray {
-                    for (f in record.attribution.activeFrames) {
-                        add(
-                            buildJsonObject {
-                                put("featureId", DiagnosticRedact.redact(f.featureId).take(96))
-                                put("symbolId", DiagnosticRedact.redact(f.symbolId).take(128))
-                                put("enteredAtMs", f.enteredAtMs)
-                            },
-                        )
-                    }
-                },
-            )
-            put(
-                "recentBreadcrumbs",
-                buildJsonArray {
-                    for (b in recent) {
-                        add(
-                            buildJsonObject {
-                                put("ts", b.timestampMs)
-                                put("featureId", b.featureId)
-                                put("detail", b.detail)
-                            },
-                        )
-                    }
-                },
-            )
-        }.toString()
-
         synchronized(ioLock) {
+            val recent = snapshotBreadcrumbs(DEFAULT_BREADCRUMB_SNAPSHOT)
+            val payload = buildJsonObject {
+                put("timestampMs", record.timestampMs)
+                put("pid", pid)
+                put("processName", DiagnosticRedact.redact(processName).take(96))
+                put("scope", scopeTag.take(32))
+                put("hostVersion", DiagnosticRedact.redact(hostVersion).take(128))
+                put("threadName", DiagnosticRedact.redact(record.threadName).take(96))
+                put("quarantinedNow", record.quarantinedNow)
+                put("attributionLevel", record.attribution.level.name)
+                record.attribution.featureId?.let { put("featureId", DiagnosticRedact.redact(it).take(96)) }
+                record.attribution.symbolId?.let { put("symbolId", DiagnosticRedact.redact(it).take(128)) }
+                record.attribution.moduleFrame?.let { put("moduleFrame", DiagnosticRedact.redact(it).take(256)) }
+                put("crossedHostBoundary", record.attribution.crossedHostBoundary)
+                put("summary", DiagnosticRedact.redact(record.attribution.redactedSummary).take(512))
+                put("stackTrace", DiagnosticRedact.redact(record.redactedStackTrace).take(16_384))
+                put(
+                    "activeFrames",
+                    buildJsonArray {
+                        for (f in record.attribution.activeFrames) {
+                            add(
+                                buildJsonObject {
+                                    put("featureId", DiagnosticRedact.redact(f.featureId).take(96))
+                                    put("symbolId", DiagnosticRedact.redact(f.symbolId).take(128))
+                                    put("enteredAtMs", f.enteredAtMs)
+                                },
+                            )
+                        }
+                    },
+                )
+                put(
+                    "recentBreadcrumbs",
+                    buildJsonArray {
+                        for (b in recent) {
+                            add(
+                                buildJsonObject {
+                                    put("ts", b.timestampMs)
+                                    put("featureId", b.featureId)
+                                    put("detail", b.detail)
+                                },
+                            )
+                        }
+                    },
+                )
+            }.toString()
+
             try {
-                if (!ensureSafeDir()) return
+                if (!isStorageDirectory(create = true)) return
                 val target = crashBlackboxFile
-                if (target.exists() && Files.isSymbolicLink(target.toPath())) return
+                if (Files.isSymbolicLink(target.toPath())) return
                 AtomicFiles.writeText(target, payload, fsync = true)
                 onPermissions?.invoke(target)
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
                 throw e
             } catch (_: Exception) {
                 // 崩溃落盘失败绝不覆盖主异常
@@ -259,7 +362,7 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
     }
 
     /** 同步追加并 `fd.sync()` 写入 ANR 快照至 `anr_blackbox.jsonl`（超容保留最新 2/3）。 */
-    fun appendAnrBlackboxSync(snapshot: AnrSnapshot) {
+    fun appendAnrBlackboxSync(snapshot: AnrSnapshot) = synchronized(ioLock) {
         val crumbs = snapshot.recentBreadcrumbs.ifEmpty { snapshotBreadcrumbs(DEFAULT_BREADCRUMB_SNAPSHOT) }
         val line = buildJsonObject {
             put("timestampMs", snapshot.timestampMs)
@@ -304,18 +407,20 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
         appendLineLocked(anrBlackboxFile, line, maxAnrBytes, forceSync = true)
     }
 
-    private fun appendLineLocked(file: File, line: String, maxBytes: Long, forceSync: Boolean) {
+    private fun appendLineLocked(file: File, line: String, maxBytes: Long, forceSync: Boolean, generation: Long? = null) {
         synchronized(ioLock) {
+            if (generation != null && generation != flightGeneration) return
             try {
-                if (!ensureSafeDir()) return
+                if (!isStorageDirectory(create = true)) return
                 val path = file.toPath()
-                if (Files.exists(path) && Files.isSymbolicLink(path)) return
+                if (Files.isSymbolicLink(path)) return
                 val bytes = line.toByteArray(Charsets.UTF_8)
                 FileChannel.open(
                     path,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.WRITE,
                     StandardOpenOption.APPEND,
+                    NOFOLLOW_LINKS,
                 ).use { ch ->
                     val buf = ByteBuffer.wrap(bytes)
                     while (buf.hasRemaining()) {
@@ -328,6 +433,9 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
                     trimKeepLatestTwoThirdsLocked(file, maxBytes)
                 }
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
                 throw e
             } catch (_: Exception) {
                 // 日志写入失败绝不影响宿主主路径
@@ -429,16 +537,6 @@ class BlackBoxFlightRecorder @JvmOverloads constructor(
         val lineLen = end - lineStart
         if (lineLen <= 0 || lineLen > maxWindow) return null
         return tail.copyOfRange(lineStart, end)
-    }
-
-    private fun ensureSafeDir(): Boolean {
-        val path = dir.toPath()
-        if (Files.exists(path)) {
-            if (Files.isSymbolicLink(path) || !Files.isDirectory(path)) return false
-            return true
-        }
-        val _ = dir.mkdirs()
-        return dir.isDirectory && !Files.isSymbolicLink(path)
     }
 
     companion object {

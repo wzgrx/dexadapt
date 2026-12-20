@@ -7,6 +7,7 @@ import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.hooks.ActiveHookStack
 import io.github.wzgrx.dexadapt.hooks.SafeHook
+import io.github.wzgrx.dexadapt.hooks.hookStepOrNull
 import io.github.wzgrx.dexadapt.runtime.SymbolHooks
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
@@ -20,7 +21,7 @@ import java.util.concurrent.CancellationException
  * - 集成 [SymbolHooks.circuitBreaker] 与宿主异常边界（[SafeHook.HostThrew]）：精确区分宿主原方法自身抛出的异常与 Hook 回调自身异常，
  *   宿主异常原样透传绝不误计模块故障，模块回调反复崩溃则自动熔断并放行原方法；
  * - 完整覆盖 API 102 一等能力：[hookClassInitializer]、[deoptimize]/[deoptimizeAll]、[methodInvoker]/[ctorInvoker]/[invoker]、
- *   [replaceGuardedHook]（零空窗原子热替换）以及 [AliasSymbol] 全系列重载。
+ *   [replaceHook]（零空窗原子热替换）以及 [AliasSymbol] 全系列重载。
  */
 
 /**
@@ -66,7 +67,7 @@ internal object XposedHostBoundary : SafeHook.HostCallBridge {
 }
 
 /** 包装 [XposedInterface.Chain]，记录 `proceed*` 幂等结果并用 [SafeHook.HostThrew] 隔离宿主原方法抛出的异常。 */
-private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : XposedInterface.Chain {
+private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : StaticAwareChain() {
     private var proceeded = false
     private var cachedResult: Any? = null
     private var cachedError: Throwable? = null
@@ -79,7 +80,7 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
     override fun proceed(): Any? = runOriginal(KIND_PROCEED, null, null)
     override fun proceed(args: Array<out Any?>): Any? = runOriginal(KIND_PROCEED_ARGS, null, args)
     override fun proceedWith(thisObject: Any): Any? = runOriginal(KIND_PROCEED_WITH, thisObject, null)
-    override fun proceedWith(thisObject: Any, args: Array<out Any?>): Any? =
+    override fun proceedWithArgs(thisObject: Any?, args: Array<out Any?>?): Any? =
         runOriginal(KIND_PROCEED_WITH_ARGS, thisObject, args)
 
     private fun runOriginal(kind: Int, thisObj: Any?, args: Array<out Any?>?): Any? {
@@ -93,10 +94,11 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
                 KIND_PROCEED -> XposedHostBoundary.proceed(delegate)
                 KIND_PROCEED_ARGS -> if (args != null) XposedHostBoundary.proceedArgs(delegate, args) else XposedHostBoundary.proceed(delegate)
                 KIND_PROCEED_WITH -> if (thisObj != null) XposedHostBoundary.proceedWith(delegate, thisObj) else XposedHostBoundary.proceed(delegate)
-                KIND_PROCEED_WITH_ARGS -> if (thisObj != null && args != null) {
-                    XposedHostBoundary.proceedWithArgs(delegate, thisObj, args)
-                } else {
-                    XposedHostBoundary.proceed(delegate)
+                KIND_PROCEED_WITH_ARGS -> when {
+                    thisObj != null && args != null -> XposedHostBoundary.proceedWithArgs(delegate, thisObj, args)
+                    args != null -> XposedHostBoundary.proceedArgs(delegate, args)
+                    thisObj != null -> XposedHostBoundary.proceedWith(delegate, thisObj)
+                    else -> XposedHostBoundary.proceed(delegate)
                 }
                 else -> XposedHostBoundary.proceed(delegate)
             }
@@ -106,6 +108,7 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
             cachedError = e
             throw SafeHook.HostThrew(e)
         } catch (e: VirtualMachineError) {
+            cachedError = e
             throw e
         } catch (t: Throwable) {
             cachedError = t
@@ -137,54 +140,90 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
     }
 }
 
+/** 模块故障由守卫处理，默认让宿主异常直接透传。调用方可在最后显式选用 PROTECTIVE。 */
+private fun XposedInterface.HookBuilder.configureGuarded(
+    symbolId: String,
+    configure: (XposedInterface.HookBuilder) -> Unit,
+) {
+    val _ = setId(symbolId)
+    val _ = setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+    configure(this)
+}
+
+/** 闸门求值失败直接旁路。观察期只在宿主正常返回后采样，观测失败不改变已取得的结果。 */
+private fun contractHooker(
+    hooks: SymbolHooks,
+    gate: SymbolHooks.Gate,
+    onOpen: (XposedInterface.Chain) -> Any?,
+): XposedInterface.Hooker = XposedInterface.Hooker { chain ->
+    val open = hookStepOrNull { gate.contractOpen }
+    if (open == true) return@Hooker onOpen(chain)
+    val result = XposedHostBoundary.proceed(chain)
+    if (open == false) {
+        val _ = hookStepOrNull { gate.record(chain.thisObject, chain.args, result, hooks.isMainThread()) }
+    }
+    result
+}
+
 private fun buildHooker(
     hooks: SymbolHooks,
     gate: SymbolHooks.Gate,
     autoSnapshot: Boolean,
     activeStack: ActiveHookStack?,
     body: (XposedInterface.Chain) -> Any?,
-): XposedInterface.Hooker = XposedInterface.Hooker { chain ->
-    if (!gate.contractOpen) {
-        return@Hooker XposedHostBoundary.proceed(chain).also {
-            gate.record(chain.thisObject, chain.args, it, hooks.isMainThread())
-        }
-    }
+): XposedInterface.Hooker = contractHooker(hooks, gate) { chain ->
     val breaker = hooks.circuitBreaker
-    val permit = breaker?.acquirePermit(gate.breakerKey, gate.symbolId, gate.featureId, hooks.linker.table)
-    if (permit != null && !permit.allowed) {
-        return@Hooker XposedHostBoundary.proceed(chain)
+    val permit = if (breaker == null) null else {
+        hookStepOrNull { breaker.acquirePermit(gate.breakerKey, gate.symbolId, gate.featureId, hooks.linker.table) }
+            ?: return@contractHooker XposedHostBoundary.proceed(chain)
     }
-    val guarded = GuardedXposedChain(chain)
-    val featureId = gate.featureId ?: gate.symbolId
-    val stackToken = activeStack?.push(featureId, gate.symbolId) ?: -1
-    try {
-        val out = if (autoSnapshot) {
-            hooks.linker.withSnapshot { body(guarded) }
-        } else {
-            body(guarded)
+    if (permit != null && !permit.allowed) return@contractHooker XposedHostBoundary.proceed(chain)
+
+    fun success() {
+        val _ = hookStepOrNull {
+            breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
         }
-        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+    }
+
+    var token = -1
+    try {
+        if (activeStack != null) {
+            token = hookStepOrNull { activeStack.push(gate.featureId ?: gate.symbolId, gate.symbolId) }
+                ?: return@contractHooker XposedHostBoundary.proceed(chain)
+        }
+        val guarded = GuardedXposedChain(chain)
+        val out = try {
+            if (autoSnapshot) hooks.linker.withSnapshot { body(guarded) } else body(guarded)
+        } catch (ht: SafeHook.HostThrew) {
+            success()
+            throw ht.hostCause
+        } catch (tt: SafeHook.ThrowToHost) {
+            success()
+            throw tt.target
+        } catch (_: SafeHook.SkipHook) {
+            success()
+            return@contractHooker guarded.fallbackOriginal()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (err: Throwable) {
+            val _ = hookStepOrNull {
+                breaker?.recordFailure(gate.breakerKey, err, permit, gate.symbolId, gate.featureId, hooks.linker.table)
+            }
+            return@contractHooker guarded.fallbackOriginal()
+        }
+        success()
         out
-    } catch (ht: SafeHook.HostThrew) {
-        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
-        throw ht.hostCause
-    } catch (tt: SafeHook.ThrowToHost) {
-        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
-        throw tt.target
-    } catch (_: SafeHook.SkipHook) {
-        breaker?.recordSuccess(gate.breakerKey, permit, gate.symbolId, gate.featureId, hooks.linker.table)
-        guarded.fallbackOriginal()
-    } catch (e: CancellationException) {
-        breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
-        throw e
-    } catch (e: VirtualMachineError) {
-        breaker?.releaseHalfOpenProbe(gate.breakerKey, permit)
-        throw e
-    } catch (err: Throwable) {
-        val _ = breaker?.recordFailure(gate.breakerKey, err, permit, gate.symbolId, gate.featureId, hooks.linker.table)
-        guarded.fallbackOriginal()
     } finally {
-        activeStack?.pop(stackToken)
+        // 压栈或结算中断时归还探针。已结算的代际将被熔断器忽略。
+        if (breaker != null && permit?.isHalfOpenProbe == true) breaker.releaseHalfOpenProbe(gate.breakerKey, permit)
+        if (token >= 0) {
+            val _ = hookStepOrNull { activeStack?.pop(token) }
+        }
     }
 }
 
@@ -220,20 +259,11 @@ fun XposedInterface.hook(
     body: (XposedInterface.Chain) -> Any?,
 ): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
     if (deoptimizeOnInstall) {
-        try {
-            val _ = deoptimize(member)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            // 反优化失败不阻断挂钩
-        }
+        val _ = deoptimizeQuietly(member)
         val _ = deoptimizeCallers(hooks, symbol)
     }
     val builder = hook(member)
-    val _ = builder.setId(symbol.id)
-    configure(builder)
+    builder.configureGuarded(symbol.id, configure)
     builder.intercept(buildHooker(hooks, gate, autoSnapshot, activeStack, body))
 }
 
@@ -249,20 +279,11 @@ fun XposedInterface.hook(
     body: (XposedInterface.Chain) -> Any?,
 ): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
     if (deoptimizeOnInstall) {
-        try {
-            val _ = deoptimize(member)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            // 忽略反优化异常
-        }
+        val _ = deoptimizeQuietly(member)
         val _ = deoptimizeCallers(hooks, symbol)
     }
     val builder = hook(member)
-    val _ = builder.setId(symbol.id)
-    configure(builder)
+    builder.configureGuarded(symbol.id, configure)
     builder.intercept(buildHooker(hooks, gate, autoSnapshot, activeStack, body))
 }
 
@@ -334,7 +355,7 @@ fun XposedInterface.hookSafe(
     body: (SafeHook.ChainCall) -> Any?,
 ): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
     if (deoptimizeOnInstall) {
-        deoptimizeQuietly(member)
+        val _ = deoptimizeQuietly(member)
         val _ = deoptimizeCallers(hooks, symbol)
     }
     buildSafeHandle(
@@ -367,7 +388,7 @@ private fun XposedInterface.installHookSafe(
     body: (SafeHook.ChainCall) -> Any?,
 ): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
     if (deoptimizeOnInstall) {
-        deoptimizeQuietly(member)
+        val _ = deoptimizeQuietly(member)
         val _ = deoptimizeCallers(hooks, symbol)
     }
     buildSafeHandle(
@@ -386,16 +407,18 @@ private fun XposedInterface.installHookSafe(
     )
 }
 
-private fun XposedInterface.deoptimizeQuietly(member: Executable) {
-    try {
-        val _ = deoptimize(member)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Throwable) {
-        // 反优化失败不阻断挂钩
-    }
+/** 反优化失败不阻断挂钩，取消、中断和虚拟机错误原样传播。 */
+private fun XposedInterface.deoptimizeQuietly(member: Executable): Boolean = try {
+    deoptimize(member)
+} catch (e: CancellationException) {
+    throw e
+} catch (e: InterruptedException) {
+    Thread.currentThread().interrupt()
+    throw e
+} catch (e: VirtualMachineError) {
+    throw e
+} catch (_: Throwable) {
+    false
 }
 
 private fun XposedInterface.buildSafeHandle(
@@ -413,21 +436,17 @@ private fun XposedInterface.buildSafeHandle(
     body: (SafeHook.ChainCall) -> Any?,
 ): XposedInterface.HookHandle {
     val builder = hook(member)
-    val _ = builder.setId(symbolId)
-    configure(builder)
+    builder.configureGuarded(symbolId, configure)
     // 提前构造快照包装器，避免高频热路径每次调用重复分配闭包对象
     val runBody: (SafeHook.ChainCall) -> Any? = if (autoSnapshot) {
         { c -> hooks.linker.withSnapshot { body(c) } }
     } else {
         body
     }
-    return builder.intercept { chain ->
-        if (!gate.contractOpen) {
-            return@intercept XposedHostBoundary.proceed(chain).also {
-                gate.record(chain.thisObject, chain.args, it, hooks.isMainThread())
-            }
-        }
-        val call = SafeHook.ChainCall.ofBridge(chain.thisObject, chain.args, XposedHostBoundary, chain)
+    val hooker = contractHooker(hooks, gate) { chain ->
+        val call = hookStepOrNull {
+            SafeHook.ChainCall.ofBridge(chain.thisObject, chain.args, XposedHostBoundary, chain)
+        } ?: return@contractHooker XposedHostBoundary.proceed(chain)
         SafeHook.execute(
             featureId = featureId,
             symbolId = symbolId,
@@ -441,6 +460,7 @@ private fun XposedInterface.buildSafeHandle(
             body = runBody,
         )
     }
+    return builder.intercept(hooker)
 }
 
 /** 封装 API 102 `hookClassInitializer(Class<?>)`，安全拦截目标类静态初始化块 `<clinit>`。 */
@@ -456,8 +476,7 @@ fun XposedInterface.hookClassInitializer(
     val clazz = hooks.linker.clazzOrNull(symbol) ?: return null
     val gate = hooks.gate(MethodSymbol(symbol.id, io.github.wzgrx.dexadapt.MethodQuery()), featureId)
     val builder = hookClassInitializer(clazz)
-    val _ = builder.setId(symbol.id)
-    configure(builder)
+    builder.configureGuarded(symbol.id, configure)
     return builder.intercept(buildHooker(hooks, gate, autoSnapshot, activeStack, body))
 }
 
@@ -474,37 +493,20 @@ fun XposedInterface.hookClassInitializer(
     val clazz = hooks.linker.clazzOrNull(symbol) ?: return null
     val gate = hooks.gate(symbol, featureId)
     val builder = hookClassInitializer(clazz)
-    val _ = builder.setId(symbol.id)
-    configure(builder)
+    builder.configureGuarded(symbol.id, configure)
     return builder.intercept(buildHooker(hooks, gate, autoSnapshot, activeStack, body))
 }
 
 /** 封装 API 102 `deoptimize(Executable)`，破除 ART 方法内联以保证小方法 Hook 可靠触发。 */
 fun XposedInterface.deoptimize(hooks: SymbolHooks, symbol: MethodSymbol): Boolean {
     val member = hooks.linker.methodOrNull(symbol) ?: return false
-    return try {
-        deoptimize(member)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Throwable) {
-        false
-    }
+    return deoptimizeQuietly(member)
 }
 
 /** 支持指向方法的 [AliasSymbol] 反优化。 */
 fun XposedInterface.deoptimize(hooks: SymbolHooks, symbol: AliasSymbol): Boolean {
     val member = hooks.linker.methodOrNull(symbol) ?: return false
-    return try {
-        deoptimize(member)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Throwable) {
-        false
-    }
+    return deoptimizeQuietly(member)
 }
 
 /** 批量对一组符号（[MethodSymbol] 或指向方法的 [AliasSymbol]）执行反优化，返回 `symbolId -> 是否成功`。 */
@@ -541,16 +543,7 @@ private fun XposedInterface.deoptimizeCallersById(hooks: SymbolHooks, symbolId: 
     var count = 0
     for (sig in signatures) {
         val executable = hooks.linker.resolveExecutableOrNull(sig) ?: continue
-        val ok = try {
-            deoptimize(executable)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            false
-        }
-        if (ok) count++
+        if (deoptimizeQuietly(executable)) count++
     }
     return count
 }

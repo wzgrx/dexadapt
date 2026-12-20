@@ -105,6 +105,8 @@ object Mcp {
                 Param("abi", "string", "指定 ABI（默认优先 arm64-v8a）"),
                 Param("pattern", "array", "AOB 掩码模式，格式 名称=FD 7B ?? A9（可多个）"),
                 Param("xref", "array", "要扫描 ARM64 ADRP+ADD/LDR 交叉引用的特征字符串（可多个）"),
+                Param("branch_to", "array", "查找 ARM64 B/BL 的目标虚拟地址（十六进制，可用逗号分隔）"),
+                Param("func_entry", "array", "回溯 ARM64 函数入口的指令虚拟地址（十六进制，可用逗号分隔）"),
                 Param("dart_pp_offset", "array", "要扫描 ARM64 X27(PP) 加载指令的 Dart ObjectPool 偏移（如 0x1230，可多个）"),
                 Param("blutter_pp", "string", "Blutter 生成的 pp.txt 文件路径"),
                 Param("blutter_query", "array", "在 pp.txt 中按关键词反查 ObjectPool 偏移的查询串（可多个）"),

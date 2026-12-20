@@ -3,6 +3,7 @@ package io.github.wzgrx.dexadapt.apk
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.SeekableByteChannel
+import java.util.TreeMap
 
 /**
  * ARM64 指令交叉引用（`ADRP + ADD / LDR`）与 `RegisterNatives` 静态候选表流式扫描器：
@@ -57,6 +58,161 @@ object Arm64XrefScanner {
         val fnVaddr: Long,
         val tableVaddr: Long,
     )
+
+    /** 直接分支交叉引用，isLink 为真表示 BL，否则为 B。 */
+    data class BranchXref(val targetVaddr: Long, val callerVaddr: Long, val isLink: Boolean)
+
+    /** 扫描内存 ELF 中指向指定虚拟地址的直接分支。 */
+    fun scanBranchXrefs(
+        bytes: ByteArray,
+        targetVaddrs: Set<Long>,
+        includeUnconditionalJump: Boolean = true,
+        maxRefsPerTarget: Int = 64,
+    ): Map<Long, List<BranchXref>> = ByteArrayChannel(bytes).use { channel ->
+        scanBranchXrefs(Elf.parse(bytes), channel, 0L, bytes.size.toLong(), targetVaddrs, includeUnconditionalJump, maxRefsPerTarget)
+    }
+
+    /** 以 128 KiB 为单位扫描 ARM64 可执行段。每个目标仅保留地址最小的 [maxRefsPerTarget] 个不同调用点。 */
+    fun scanBranchXrefs(
+        elf: Elf,
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        length: Long,
+        targetVaddrs: Set<Long>,
+        includeUnconditionalJump: Boolean = true,
+        maxRefsPerTarget: Int = 64,
+    ): Map<Long, List<BranchXref>> {
+        if (elf.machine != Elf.EM_AARCH64 || targetVaddrs.isEmpty() || maxRefsPerTarget <= 0) return emptyMap()
+        val hits = sortedMapOf<Long, TreeMap<Long, BranchXref>>()
+        for (region in codeRegions(elf, baseOffset, length)) {
+            var pos = 0L
+            while (pos < region.size) {
+                val count = minOf(CHUNK_SIZE.toLong(), region.size - pos).toInt()
+                val bytes = ElfPatternScanner.readSlice(channel, baseOffset + region.offset + pos, count)
+                val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                while (buf.remaining() >= 4) {
+                    val pc = region.vaddr + pos + buf.position()
+                    val insn = buf.int
+                    val link = when (insn and 0xFC000000.toInt()) {
+                        0x94000000.toInt() -> true
+                        0x14000000 -> if (includeUnconditionalJump) false else continue
+                        else -> continue
+                    }
+                    val target = pc + ((insn shl 6) shr 6).toLong() * 4L
+                    if (target !in targetVaddrs) continue
+                    val callers = hits.getOrPut(target) { TreeMap() }
+                    if (callers.size == maxRefsPerTarget && pc >= callers.lastKey()) continue
+                    callers[pc] = BranchXref(target, pc, link)
+                    if (callers.size > maxRefsPerTarget) {
+                        val _ = callers.pollLastEntry()
+                    }
+                }
+                if (bytes.size < count) break
+                pos += count
+            }
+        }
+        return hits.mapValues { it.value.values.toList() }
+    }
+
+    /** 查找内存 ELF 中包含 [insnVaddr] 的函数入口。无符号时返回序言推断的地址。 */
+    fun findEnclosingFunctionEntry(
+        bytes: ByteArray,
+        insnVaddr: Long,
+        maxBacktrackInsns: Int = 2048,
+    ): Long? = ByteArrayChannel(bytes).use { channel ->
+        findEnclosingFunctionEntry(Elf.parse(bytes), channel, 0L, bytes.size.toLong(), insnVaddr, maxBacktrackInsns)
+    }
+
+    /** 优先选择包含该指令且起点最近的已定义函数，否则只在同一可执行段内有界回溯。 */
+    fun findEnclosingFunctionEntry(
+        elf: Elf,
+        channel: SeekableByteChannel,
+        baseOffset: Long,
+        length: Long,
+        insnVaddr: Long,
+        maxBacktrackInsns: Int = 2048,
+    ): Long? {
+        if (elf.machine != Elf.EM_AARCH64 || insnVaddr < 0L || insnVaddr and 3L != 0L) return null
+        if (baseOffset < 0L || length < 4L || length > Long.MAX_VALUE - baseOffset) return null
+        // 符号表可能来自完整 ELF，查询点和入口必须同时位于当前窗口的同一可执行映射中。
+        val region = codeRegions(elf, baseOffset, length).firstOrNull {
+            insnVaddr >= it.vaddr && insnVaddr - it.vaddr < it.size
+        } ?: return null
+        elf.symbols.asSequence().filter {
+            !it.imported && it.type == Elf.Sym.Type.FUNC && it.size > 0L &&
+                it.value in region.vaddr..insnVaddr && it.value and 3L == 0L && insnVaddr - it.value < it.size
+        }.maxOfOrNull { it.value }?.let { return it }
+        if (maxBacktrackInsns <= 0) return null
+
+        val pos = insnVaddr - region.vaddr
+        val lower = maxOf(0L, pos - maxBacktrackInsns * 4L)
+        var end = pos + 4
+        // 前留 BTI/PAC，后留栈帧分配及其后四条指令，保证跨块和查询点恰在 BTI 上时仍能识别。
+        val prefixBytes = 2 * 4
+        val lookaheadBytes = 5 * 4
+        while (end > lower) {
+            val start = maxOf(lower, end - (CHUNK_SIZE - prefixBytes - lookaheadBytes))
+            val from = maxOf(lower, start - prefixBytes)
+            val until = end + minOf(lookaheadBytes.toLong(), region.size - end)
+            val count = (until - from).toInt()
+            val bytes = ElfPatternScanner.readSlice(channel, baseOffset + region.offset + from, count)
+            if (bytes.size != count) return null
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (off in (end - from).toInt() - 4 downTo (start - from).toInt() step 4) {
+                val insn = buf.getInt(off)
+                if (isBti(insn) && off + 8 <= buf.limit()) {
+                    val next = buf.getInt(off + 4)
+                    if (isPac(next) || isFrameSetup(buf, off + 4, next)) return region.vaddr + from + off
+                }
+                if (!isPac(insn) && !isFrameSetup(buf, off, insn)) continue
+                var entry = off
+                if (!isPac(insn) && entry >= 4 && isPac(buf.getInt(entry - 4))) entry -= 4
+                if (entry >= 4 && isBti(buf.getInt(entry - 4))) entry -= 4
+                return region.vaddr + from + entry
+            }
+            end = start
+        }
+        return null
+    }
+
+    // PACIASP / PACIBSP 与 BTI c / BTI jc。
+    private fun isPac(insn: Int) = insn == 0xD503233F.toInt() || insn == 0xD503237F.toInt()
+    private fun isBti(insn: Int) = insn == 0xD503245F.toInt() || insn == 0xD50324DF.toInt()
+
+    private fun isFrameSetup(buf: ByteBuffer, off: Int, insn: Int): Boolean {
+        // STP X29, X30, [SP, #-imm]!，有符号 imm7 的最高位为 1。
+        val pairMask = 0xFFC07FFF.toInt()
+        if (insn and pairMask == 0xA9807BFD.toInt() && insn and 0x200000 != 0) return true
+        // SUB SP, SP, #imm（可带 LSL #12）后四条内需要保存 FP/LR，排除普通栈调整。
+        if (insn and 0xFF8003FF.toInt() != 0xD10003FF.toInt() || insn and 0x3FFC00 == 0) return false
+        for (i in off + 4..minOf(off + 16, buf.limit() - 4) step 4) {
+            if (buf.getInt(i) and pairMask == 0xA9007BFD.toInt()) return true
+        }
+        return false
+    }
+
+    private data class CodeRegion(val offset: Long, val vaddr: Long, val size: Long)
+
+    /** 仅遍历文件中实际存在的完整指令。没有程序段表时使用可执行节，不向普通数据段回退。 */
+    private fun codeRegions(elf: Elf, baseOffset: Long, length: Long): List<CodeRegion> {
+        if (baseOffset < 0L || length <= 0L || length > Long.MAX_VALUE - baseOffset) return emptyList()
+        fun region(offset: Long, va: Long, size: Long): CodeRegion? {
+            if (offset !in 0 until length || va < 0L || size <= 0L) return null
+            val skip = -va and 3L
+            // 校验最后一个字节，允许恰好落在 Long.MAX_VALUE，避免计算排他上界时溢出。
+            val mapped = minOf(size, length - offset)
+            val available = if (mapped - 1 > Long.MAX_VALUE - va) Long.MAX_VALUE - va + 1 else mapped
+            val usable = (available - skip) and -4L
+            if (usable < 4L) return null
+            return CodeRegion(offset + skip, va + skip, usable)
+        }
+        return if (elf.loads.isNotEmpty()) {
+            elf.loads.filter { it.isExecutable }.mapNotNull { region(it.offset, it.vaddr, it.filesz) }
+        } else {
+            // SHT_NOBITS 只占用内存，不对应文件字节。
+            elf.sections.filter { it.isExecutable && it.type != 8 }.mapNotNull { region(it.offset, it.vaddr, it.size) }
+        }
+    }
 
     /** 在内存 ELF 字节数组中扫描 ARM64 字符串交叉引用。 */
     fun scanStringXrefs(

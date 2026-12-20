@@ -1,4 +1,4 @@
-# DexAdapt v0.20.0
+# DexAdapt 可选 Hook 框架的 R8 消费规则
 # Optional hook framework integrations declared as compileOnly in dexadapt-hooks.
 # Unused adapters remain eligible for R8 shrinking.
 

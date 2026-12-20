@@ -17,6 +17,14 @@ public final class io/github/wzgrx/dexadapt/dexkit/DexKitConfig {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/github/wzgrx/dexadapt/dexkit/DexKitMatchesKt {
+	public static final fun nonSyntheticUniqueOrNull (Lorg/luckypray/dexkit/result/MethodDataList;)Lorg/luckypray/dexkit/result/MethodData;
+	public static final fun rankedFirstOrNull (Ljava/util/List;Ljava/util/Comparator;)Ljava/lang/Object;
+	public static final fun uniqueOrNull (Lorg/luckypray/dexkit/result/ClassDataList;)Lorg/luckypray/dexkit/result/ClassData;
+	public static final fun uniqueOrNull (Lorg/luckypray/dexkit/result/FieldDataList;)Lorg/luckypray/dexkit/result/FieldData;
+	public static final fun uniqueOrNull (Lorg/luckypray/dexkit/result/MethodDataList;)Lorg/luckypray/dexkit/result/MethodData;
+}
+
 public final class io/github/wzgrx/dexadapt/dexkit/DexKitScan : java/io/Closeable {
 	public static final field Companion Lio/github/wzgrx/dexadapt/dexkit/DexKitScan$Companion;
 	public fun <init> (Ljava/util/List;Ljava/lang/String;Lio/github/wzgrx/dexadapt/dexkit/DexKitConfig;ZLkotlin/jvm/functions/Function2;)V

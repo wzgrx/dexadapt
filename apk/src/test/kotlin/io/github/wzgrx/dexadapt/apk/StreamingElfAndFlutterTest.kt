@@ -173,6 +173,99 @@ class StreamingElfAndFlutterTest {
         return bytes
     }
 
+    @Test
+    fun `ARM64 分支按有符号偏移解码并跨块去重限额`() {
+        val bytes = buildStrippedElf64(syms = emptyList(), extraPayload = ByteArray(0x20000))
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val target = 0x20000L
+        // 用第一个 PT_LOAD 覆盖 PT_NOTE，验证不同段重复命中时按调用点去重。
+        bytes.copyInto(bytes, 64 + 2 * 56, 64, 64 + 56)
+        val _ = buf.putInt(0x1fffc, 0x94000001.toInt()) // BL +4
+        val _ = buf.putInt(0x20004, 0x97ffffff.toInt()) // BL -4
+        val _ = buf.putInt(0x20008, 0x17fffffe) // B -8
+        val _ = buf.putInt(0x2000c, 0x14000001) // B +4
+        val _ = buf.putInt(0x20010, 0x54000000) // B.cond，忽略
+        val targets = setOf(target, 0x20010L)
+        val refs = Arm64XrefScanner.scanBranchXrefs(bytes, targets)
+        assertEquals(listOf(0x1fffcL, 0x20004L, 0x20008L), refs.getValue(target).map { it.callerVaddr })
+        assertEquals(listOf(true, true, false), refs.getValue(target).map { it.isLink })
+        assertEquals(0x2000cL, refs.getValue(0x20010L).single().callerVaddr)
+        val calls = Arm64XrefScanner.scanBranchXrefs(bytes, targets, includeUnconditionalJump = false)
+        assertEquals(setOf(target), calls.keys)
+        assertEquals(refs.getValue(target).take(2), calls.getValue(target))
+        val limited = Arm64XrefScanner.scanBranchXrefs(bytes, targets, maxRefsPerTarget = 1)
+        assertEquals(0x1fffcL, limited.getValue(target).single().callerVaddr)
+        assertEquals(2, limited.size)
+        assertTrue(Arm64XrefScanner.scanBranchXrefs(bytes, targets, maxRefsPerTarget = 0).isEmpty())
+        assertTrue(Arm64XrefScanner.scanBranchXrefs(bytes, emptySet()).isEmpty())
+        val elf = Elf.parse(bytes)
+        Arm64XrefScanner.ByteArrayChannel(ByteArray(13) + bytes).use { ch ->
+            assertEquals(refs, Arm64XrefScanner.scanBranchXrefs(elf, ch, 13, bytes.size.toLong(), targets))
+            val clipped = Arm64XrefScanner.scanBranchXrefs(elf, ch, 13, 0x20007, targets)
+            assertEquals(0x1fffcL, clipped.getValue(target).single().callerVaddr)
+        }
+    }
+
+    @Test
+    fun `ARM64 已定义函数优先且符号区间右端排除`() {
+        val bytes = buildStrippedElf64(
+            syms = listOf(
+                SymSpec("entry", 0x2000, 32), SymSpec("other", 0x2004, 32, type = 1),
+                SymSpec("imported", 0x2008, 32, shndx = 0), SymSpec("zero", 0x200c, 0),
+            ),
+        )
+        val _ = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(0x2010, 0xA9BF7BFD.toInt())
+        assertEquals(0x2000L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2000))
+        assertEquals(0x2000L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x201c, 0))
+        assertEquals(0x2010L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2020))
+    }
+
+    @Test
+    fun `ARM64 序言回溯覆盖 PAC 和 BTI 前缀及两类栈帧`() {
+        val bytes = buildStrippedElf64(syms = emptyList(), extraPayload = ByteArray(0x100))
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val _ = buf.putInt(0x2000, 0xD503245F.toInt()) // BTI c
+        val _ = buf.putInt(0x2004, 0xD503233F.toInt()) // PACIASP
+        val _ = buf.putInt(0x2008, 0xA9BF7BFD.toInt()) // STP X29, X30, [SP, #-16]!
+        val _ = buf.putInt(0x2020, 0xD503237F.toInt()) // PACIBSP
+        val _ = buf.putInt(0x2024, 0xA9BE7BFD.toInt())
+        val _ = buf.putInt(0x2040, 0xD50324DF.toInt()) // BTI jc
+        val _ = buf.putInt(0x2044, 0xD10103FF.toInt()) // SUB SP, SP, #64
+        val _ = buf.putInt(0x2054, 0xA9037BFD.toInt()) // 第四条保存 FP/LR
+        val _ = buf.putInt(0x2080, 0xD10103FF.toInt())
+        val _ = buf.putInt(0x2094, 0xA9037BFD.toInt()) // 第五条，超出窗口
+        assertEquals(0x2000L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2010))
+        assertEquals(0x2020L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2030))
+        assertEquals(0x2040L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2040))
+        assertEquals(0x2040L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2060, 8))
+        assertNull(Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2098, 8))
+        assertNull(Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2010, 1))
+        assertNull(Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x2011))
+        assertNull(Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x3000))
+        val elf = Elf.parse(bytes)
+        Arm64XrefScanner.ByteArrayChannel(ByteArray(7) + bytes).use { ch ->
+            assertEquals(0x2040L, Arm64XrefScanner.findEnclosingFunctionEntry(elf, ch, 7, bytes.size.toLong(), 0x2060))
+        }
+    }
+
+    @Test
+    fun `映射虚拟地址时忽略非执行段和其他架构`() {
+        val bytes = buildStrippedElf64(syms = emptyList())
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val _ = buf.putLong(64 + 16, 0x4000L)
+        val _ = buf.putInt(0x2000, 0xA9BF7BFD.toInt())
+        val _ = buf.putInt(0x2004, 0x97ffffff.toInt())
+        assertEquals(0x6000L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x6004))
+        assertEquals(0x6004L, Arm64XrefScanner.scanBranchXrefs(bytes, setOf(0x6000L)).getValue(0x6000L).single().callerVaddr)
+        val _ = buf.putInt(68, Elf.PF_R)
+        assertNull(Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x6004))
+        assertTrue(Arm64XrefScanner.scanBranchXrefs(bytes, setOf(0x6000L)).isEmpty())
+        val _ = buf.putInt(68, Elf.PF_R or Elf.PF_X)
+        val _ = buf.putShort(18, Elf.EM_X86_64.toShort())
+        assertNull(Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x6004))
+        assertTrue(Arm64XrefScanner.scanBranchXrefs(bytes, setOf(0x6000L)).isEmpty())
+    }
+
     private fun buildDartSnapshotPayload(hashHex32: String, features: String, strings: List<String>): ByteArray {
         val body = strings.joinToString("\u0000", prefix = "\u0000", postfix = "\u0000").toByteArray(Charsets.UTF_8)
         val featBytes = (features + "\u0000").toByteArray(Charsets.UTF_8)
@@ -420,5 +513,75 @@ class StreamingElfAndFlutterTest {
         assertEquals(snapHash, verification.resolved.getValue("flutter.app").flutterSnapshotHash)
         assertEquals(isoSnap.size.toLong(), verification.resolved.getValue("flutter.app").resolvedExports.getValue(FlutterSnapshotInspector.SYM_ISOLATE_DATA).size)
         assertTrue(verification.missing.getValue("flutter.badHash").contains("snapshot_hash mismatch"))
+    }
+
+    @Test
+    fun `流式窗口必须覆盖函数入口和完整指令且两者均须可执行`() {
+        val bytes = buildStrippedElf64(syms = listOf(SymSpec("f", 0x2000, 32)))
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val prefix = 17L
+        fun query(length: Long): Long? {
+            val elf = Elf.parse(bytes)
+            assertEquals(0x2000L, elf.findSymbol("f")?.value)
+            return Arm64XrefScanner.ByteArrayChannel(ByteArray(prefix.toInt()) + bytes).use { channel ->
+                Arm64XrefScanner.findEnclosingFunctionEntry(elf, channel, prefix, length, 0x2010, 0)
+            }
+        }
+        assertEquals(0x2000L, query(0x2014))
+        assertNull(query(0x2013))
+        assertNull(query(0x2010))
+        val _ = buf.putInt(68, Elf.PF_R)
+        assertNull(query(bytes.size.toLong()))
+        // 用第三个程序头单独映射查询点，原符号起点仍在只读段内。
+        val ph = 64 + 2 * 56
+        val _ = buf.putInt(ph, 1)
+        val _ = buf.putInt(ph + 4, Elf.PF_X or Elf.PF_R)
+        val _ = buf.putLong(ph + 8, 0x2010)
+        val _ = buf.putLong(ph + 16, 0x2010)
+        val _ = buf.putLong(ph + 32, 16)
+        val _ = buf.putLong(ph + 40, 16)
+        assertNull(query(bytes.size.toLong()))
+    }
+
+    @Test
+    fun `虚拟地址上限的最后四字节仍是完整指令`() {
+        val bytes = buildStrippedElf64(syms = emptyList())
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val last = Long.MAX_VALUE - 3
+        val _ = buf.putLong(64 + 8, 0x2000)
+        val _ = buf.putLong(64 + 16, last)
+        val _ = buf.putInt(0x2000, 0x94000000.toInt())
+        val _ = buf.putInt(0x2004, 0x94000000.toInt())
+        for (size in listOf(4L, 8L)) {
+            val _ = buf.putLong(64 + 32, size)
+            val refs = Arm64XrefScanner.scanBranchXrefs(bytes, setOf(last, Long.MIN_VALUE))
+            assertEquals(setOf(last), refs.keys)
+            assertEquals(last, refs.getValue(last).single().callerVaddr)
+        }
+        val _ = buf.putInt(0x2000, 0xA9BF7BFD.toInt())
+        assertEquals(last, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, last))
+    }
+
+    @Test
+    fun `无程序头时只扫描有文件内容的可执行节`() {
+        val bytes = buildStrippedElf64(syms = emptyList())
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val _ = buf.putShort(0x38, 0)
+        val _ = buf.putLong(0x28, 0x1800)
+        val _ = buf.putShort(0x3a, 64)
+        val _ = buf.putShort(0x3c, 2)
+        val sh = 0x1840
+        val _ = buf.putLong(sh + 8, Elf.SHF_EXECINSTR)
+        val _ = buf.putLong(sh + 16, 0x3000)
+        val _ = buf.putLong(sh + 24, 0x2000)
+        val _ = buf.putLong(sh + 32, 8)
+        val _ = buf.putInt(0x2000, 0xA9BF7BFD.toInt())
+        val _ = buf.putInt(0x2004, 0x97ffffff.toInt())
+        val _ = buf.putInt(sh + 4, 1) // SHT_PROGBITS
+        assertEquals(0x3000L, Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x3004))
+        assertEquals(0x3004L, Arm64XrefScanner.scanBranchXrefs(bytes, setOf(0x3000L)).getValue(0x3000L).single().callerVaddr)
+        val _ = buf.putInt(sh + 4, 8) // SHT_NOBITS
+        assertNull(Arm64XrefScanner.findEnclosingFunctionEntry(bytes, 0x3004))
+        assertTrue(Arm64XrefScanner.scanBranchXrefs(bytes, setOf(0x3000L)).isEmpty())
     }
 }

@@ -32,6 +32,9 @@ class SymbolHooks @JvmOverloads constructor(
     /** 判断当前线程是否为主线程（优先使用实例注入判定器，否则回落到静态缓存实现）。 */
     fun isMainThread(): Boolean = try {
         mainThread()
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw e
     } catch (e: CancellationException) {
         throw e
     } catch (e: VirtualMachineError) {
@@ -106,12 +109,15 @@ class SymbolHooks @JvmOverloads constructor(
             )
         }
 
-        /** 原方法正常返回后调用（只在观察中有用；不抛异常）。 */
+        /** 原方法正常返回后调用（仅用于观察，透传取消、中断及虚拟机错误）。 */
         fun record(thisObject: Any?, args: List<Any?>, result: Any?, onMainThread: Boolean) {
             val m = contracts() ?: return
             if (m.verdict(symbolId) != ContractMonitor.Verdict.OBSERVING) return
             try {
                 val _ = m.record(symbolId, thisObject, args, result, onMainThread)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VirtualMachineError) {

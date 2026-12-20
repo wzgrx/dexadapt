@@ -243,7 +243,13 @@ class HookCircuitBreaker(
                 }
             }
         }
-        transitionEvent?.let(::emit)
+        // 半开探针已占位，遥测抛出取消或中断时调用方尚未拿到许可。
+        try {
+            transitionEvent?.let(::emit)
+        } catch (t: Throwable) {
+            releaseHalfOpenProbe(key, permit)
+            throw t
+        }
         return permit
     }
 
@@ -532,6 +538,9 @@ class HookCircuitBreaker(
         val cb = telemetry ?: return
         try {
             cb.onEvent(event)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

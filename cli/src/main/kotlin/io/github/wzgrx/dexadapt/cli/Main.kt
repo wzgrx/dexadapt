@@ -45,7 +45,7 @@ private const val USAGE = """dexadapt <命令> [参数]
   diagnose --spec <spec.yaml> --apk <安装包> [--id <符号> ...] [--build <构建标识>] [--channel <渠道>] [--engine dexlib|dexkit] [--json] [--envelope]
       单符号过滤漏斗直查：输出指定符号（默认全部未命中/歧义符号）的逐谓词收敛轨迹、瓶颈谓词、近邻候选与歧义差分。
 
-  native-inspect <安装包或.so> [--lib <lib名>] [--abi <abi>] [--pattern <名=AOB> ...] [--xref <字符串> ...] [--dart-pp-offset <0x...> ...] [--blutter-pp <pp.txt>] [--blutter-query <文本> ...] [--json] [--envelope]
+  native-inspect <安装包或.so> [--lib <lib名>] [--abi <abi>] [--pattern <名=AOB> ...] [--xref <字符串> ...] [--branch-to <hexVa,...>] [--func-entry <hexVa,...>] [--dart-pp-offset <0x...> ...] [--blutter-pp <pp.txt>] [--blutter-query <文本> ...] [--json] [--envelope]
       原生层深度探查：流式解析 ELF 架构/节头/Build-ID/PLT 重定位/C++ Demangle、Flutter 引擎版本、AOB 掩码偏移、ARM64 字符串交叉引用与 Dart X27(PP) 对象池扫描。
 
   align-dex <输入.dex> [--out <输出.dex>] [--no-checksum] [--trim-to-header] [--json] [--envelope]
