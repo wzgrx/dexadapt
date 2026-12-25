@@ -3,6 +3,7 @@ package io.github.wzgrx.dexadapt.android
 import io.github.wzgrx.dexadapt.Catalog
 import io.github.wzgrx.dexadapt.Hex
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.apk.ApkLiteInspector
 import io.github.wzgrx.dexadapt.audit.AuditEngine
 import io.github.wzgrx.dexadapt.audit.AuditPolicy
 import io.github.wzgrx.dexadapt.audit.AuditVerdict
@@ -113,6 +114,9 @@ object PreFlightScanner {
         }
         val base = baseFromMeta
             ?: files.firstOrNull { it.name.equals("base.apk", ignoreCase = true) }
+            ?: files.firstOrNull { it.name.equals("base-master.apk", ignoreCase = true) }
+            ?: files.firstOrNull { ApkLiteInspector.isBaseApk(it) && hasClassesDex(it) }
+            ?: files.firstOrNull { ApkLiteInspector.isBaseApk(it) }
             ?: files.firstOrNull { hasClassesDex(it) }
             ?: files.first()
         return listOf(base) + files.filter { it !== base }.sortedBy { it.name }

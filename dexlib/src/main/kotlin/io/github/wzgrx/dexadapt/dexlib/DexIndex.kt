@@ -30,8 +30,10 @@ import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.FieldAccess
 import io.github.wzgrx.dexadapt.Hex
 import io.github.wzgrx.dexadapt.MethodQuery
+import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.TypeRef
 import io.github.wzgrx.dexadapt.resolve.AnnotationText
+import io.github.wzgrx.dexadapt.resolve.CandidateLookup
 import io.github.wzgrx.dexadapt.resolve.ClassView
 import io.github.wzgrx.dexadapt.resolve.DexDigest
 import io.github.wzgrx.dexadapt.resolve.FieldView
@@ -270,7 +272,16 @@ class DexIndex private constructor(
     private val classesBySourceFile: Map<String, List<ClassInfo>>,
     /** 为 true 时表示仅加载了类/字段/方法签名、注解与字符串常量元数据，未加载调用/字段访问/操作码/指令锚点等方法体详情。 */
     val isMetadataOnly: Boolean = false,
-) : SymbolSource {
+) : SymbolSource, CandidateLookup {
+    override fun contains(candidate: Resolved): Boolean = when (candidate) {
+        is Resolved.Class -> candidate.name in classes
+        is Resolved.Method -> classes[candidate.owner]?.methods?.any { m ->
+            m.name == candidate.name && m.params == candidate.params && m.returns == candidate.returns
+        } == true
+        is Resolved.Field -> classes[candidate.owner]?.fields?.any { f ->
+            f.name == candidate.name && f.type == candidate.type
+        } == true
+    }
     /** 惰性字典序字符串数组，将前缀查询复杂度由 O(N) 降至 O(log N + K)。 */
     private val sortedStrings: Array<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         methodsByString.keys.toTypedArray().apply { sort() }

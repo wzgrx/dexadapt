@@ -35,21 +35,39 @@ object StageChannel {
 
     internal fun defaultThreadName(): String = "$DEFAULT_THREAD_PREFIX${threadCounter.getAndIncrement()}"
 
-    internal fun acceptNotice(callingUid: Int, trustedUid: Int, raw: String?): StageNotice? {
-        if (callingUid != trustedUid || raw == null) return null
+    internal fun acceptNotice(
+        callingUid: Int,
+        trustedUid: Int,
+        raw: String?,
+        allowCrossUserSameApp: Boolean = false,
+    ): StageNotice? {
+        if (!AndroidMultiUser.isSameApp(callingUid, trustedUid, allowCrossUser = allowCrossUserSameApp) || raw == null) {
+            return null
+        }
         return StageNotice.parse(raw)
     }
 
     internal fun selectNewer(old: StageNotice?, incoming: StageNotice): StageNotice =
         if (old == null || old.sequence < incoming.sequence) incoming else old
 
-    class Receiver(private val trustedUid: Int, private val receive: (StageNotice) -> Unit) : Binder() {
+    class Receiver(
+        private val trustedUid: Int,
+        private val allowCrossUserSameApp: Boolean,
+        private val receive: (StageNotice) -> Unit,
+    ) : Binder() {
+        constructor(trustedUid: Int, receive: (StageNotice) -> Unit) : this(
+            trustedUid = trustedUid,
+            allowCrossUserSameApp = false,
+            receive = receive,
+        )
+
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code != NOTICE) return super.onTransact(code, data, reply, flags)
-            if (getCallingUid() != trustedUid) return false
+            val caller = getCallingUid()
+            if (!AndroidMultiUser.isSameApp(caller, trustedUid, allowCrossUser = allowCrossUserSameApp)) return false
             data.enforceInterface(DESCRIPTOR)
             val raw = data.readString() ?: return false
-            acceptNotice(getCallingUid(), trustedUid, raw)?.let { notice ->
+            acceptNotice(caller, trustedUid, raw, allowCrossUserSameApp = allowCrossUserSameApp)?.let { notice ->
                 try {
                     receive(notice)
                 } catch (e: CancellationException) {

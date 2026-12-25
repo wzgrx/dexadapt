@@ -13,7 +13,7 @@ public final class io/github/wzgrx/dexadapt/dexlib/ClassInfo : io/github/wzgrx/d
 	public fun isInterface ()Z
 }
 
-public final class io/github/wzgrx/dexadapt/dexlib/DexIndex : io/github/wzgrx/dexadapt/resolve/SymbolSource {
+public final class io/github/wzgrx/dexadapt/dexlib/DexIndex : io/github/wzgrx/dexadapt/resolve/CandidateLookup, io/github/wzgrx/dexadapt/resolve/SymbolSource {
 	public static final field Companion Lio/github/wzgrx/dexadapt/dexlib/DexIndex$Companion;
 	public fun callerSignaturesOf (Ljava/lang/String;I)Ljava/util/List;
 	public final fun callersOf (Ljava/lang/String;)Ljava/util/List;
@@ -26,6 +26,7 @@ public final class io/github/wzgrx/dexadapt/dexlib/DexIndex : io/github/wzgrx/de
 	public fun classesInPackage (Ljava/lang/String;)Lkotlin/sequences/Sequence;
 	public fun classesUsingString (Ljava/lang/String;)Ljava/util/List;
 	public final fun classesWithSourceFile (Ljava/lang/String;)Ljava/util/List;
+	public fun contains (Lio/github/wzgrx/dexadapt/Resolved;)Ljava/lang/Boolean;
 	public final fun directImplementersOf (Ljava/lang/String;)Ljava/util/List;
 	public final fun directSubclassesOf (Ljava/lang/String;)Ljava/util/List;
 	public fun findFieldInHierarchy (Ljava/lang/String;ILkotlin/jvm/functions/Function1;)Ljava/util/List;

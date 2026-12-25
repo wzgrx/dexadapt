@@ -87,6 +87,18 @@ object HostDexKitAdaptEngine {
         targetId: String,
         hostCode: HostCodeIdentity,
         catalogFingerprint: String,
+    ): SymbolTable? = readCachedVerified(cacheDir, targetId, hostCode, catalogFingerprint, emptySet())
+
+    /**
+     * 读取并校验宿主私有缓存目录中的已验证完整符号表，支持额外接受的合法 64 位 SHA-256 动态身份集合
+     * （例如物理 APK 扫描失败回退至 `ClassLoader` 扫描落盘的 `DynamicDexIdentity`）。
+     */
+    fun readCachedVerified(
+        cacheDir: File?,
+        targetId: String,
+        hostCode: HostCodeIdentity,
+        catalogFingerprint: String,
+        extraAcceptedDexSha256s: Set<String>,
     ): SymbolTable? {
         val file = cacheFile(cacheDir, targetId) ?: return null
         if (!isSafeRegularFile(file, MAX_CACHE_BYTES)) return null
@@ -102,8 +114,17 @@ object HostDexKitAdaptEngine {
         } catch (_: Exception) {
             return null
         }
+        val acceptedHost = if (
+            table.dexSha256 != hostCode.dexSha256 &&
+            table.dexSha256 in extraAcceptedDexSha256s &&
+            DynamicDexIdentity.isValidSha256(table.dexSha256)
+        ) {
+            hostCode.copy(dexSha256 = table.dexSha256)
+        } else {
+            hostCode
+        }
         return try {
-            SymbolTableValidator.requireComplete(table, hostCode, catalogFingerprint)
+            SymbolTableValidator.requireComplete(table, acceptedHost, catalogFingerprint)
             table
         } catch (_: IllegalArgumentException) {
             null
@@ -191,7 +212,8 @@ object HostDexKitAdaptEngine {
         var primaryError: Throwable? = null
         try {
             // 数据源取得后立即进入 try/finally 保护区，覆盖 dexSha256 身份读取、包装、解析与扫描全周期
-            val identityProven = rawSource.dexSha256 == request.hostCode.dexSha256
+            val identityProven = rawSource.dexSha256 == request.hostCode.dexSha256 ||
+                DynamicDexIdentity.isValidSha256(rawSource.dexSha256)
             val effectiveSource: SymbolSource = if (identityProven) DexKitCandidateLookup(rawSource) else rawSource
             val effectiveSeed = if (identityProven) seed else null
             val resolver = SymbolResolver.forBuild(effectiveSource, request.versionCode, request.verifiedBuildTag)
@@ -289,8 +311,10 @@ object HostDexKitAdaptEngine {
         val startedMs = request.clockMs()
         val startedNanos = System.nanoTime()
 
-        // 1. 排队期间可能已有同代缓存落盘，先做一次快速命中检查
-        readCachedVerified(request.cacheDir, request.targetId, request.hostCode, request.catalogFingerprint)?.let { cached ->
+        // 1. 排队期间可能已有同代缓存落盘（含物理 ClassLoader 动态身份缓存），先做一次免加载 libdexkit 的快速命中检查
+        val fastLoaderDigest = DynamicDexIdentity.ofClassLoaderFilesOrNull(request.hostClassLoader)
+        val extraAccepted = if (fastLoaderDigest != null) setOf(fastLoaderDigest) else emptySet()
+        readCachedVerified(request.cacheDir, request.targetId, request.hostCode, request.catalogFingerprint, extraAccepted)?.let { cached ->
             val elapsedMs = computeElapsedMs(request, startedMs, startedNanos)
             val result = Result(
                 table = cached,
@@ -392,7 +416,15 @@ object HostDexKitAdaptEngine {
                 reason = request.reason,
                 now = nowMs,
             )
-            SymbolTableValidator.requireComplete(stamped, request.hostCode, request.catalogFingerprint)
+            val effectiveExpectedHost = if (
+                scanSourceName == "classloader_memory" &&
+                DynamicDexIdentity.isValidSha256(stamped.dexSha256)
+            ) {
+                request.hostCode.copy(dexSha256 = stamped.dexSha256)
+            } else {
+                request.hostCode
+            }
+            SymbolTableValidator.requireComplete(stamped, effectiveExpectedHost, request.catalogFingerprint)
             if (stamped.entries.isEmpty() && stamped.multiEntries.isEmpty()) {
                 failureReason = "empty_resolved_table"
             } else {

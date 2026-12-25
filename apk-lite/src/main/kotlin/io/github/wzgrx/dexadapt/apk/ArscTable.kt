@@ -1,5 +1,7 @@
 package io.github.wzgrx.dexadapt.apk
 
+import io.github.wzgrx.dexadapt.Resolved
+import io.github.wzgrx.dexadapt.resolve.CandidateLookup
 import io.github.wzgrx.dexadapt.resolve.SymbolSource
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -464,16 +466,23 @@ class ArscTable private constructor(
 
 /**
  * 为任意 [SymbolSource] 挂载 [ArscTable]，打通 [SymbolSource.resourceId] 与
- * `:core` `MethodShape.usesResources` 的资源名反查通道。
+ * `:core` `MethodShape.usesResources` 的资源名反查通道，并透传底层 [CandidateLookup] 供 Warm-Start 增量验证。
  */
 fun SymbolSource.withArsc(arsc: ArscTable): SymbolSource = ArscSymbolSource(this, arsc)
 
+/** 剥离外层 [withArsc] 装饰器以访问底层真实 [SymbolSource]（如 `DexIndex` / `MultiSource`）。 */
+fun SymbolSource.unwrapArsc(): SymbolSource =
+    if (this is ArscSymbolSource) delegate.unwrapArsc() else this
+
 private class ArscSymbolSource(
-    private val delegate: SymbolSource,
+    internal val delegate: SymbolSource,
     private val arsc: ArscTable,
-) : SymbolSource by delegate {
+) : SymbolSource by delegate, CandidateLookup {
     override fun resourceId(type: String, name: String): Int? {
         val hit = if (':' in type) arsc.idOf("$type/$name") else arsc.idOf(type, name)
         return hit ?: delegate.resourceId(type, name)
     }
+
+    override fun contains(candidate: Resolved): Boolean? =
+        (delegate as? CandidateLookup)?.contains(candidate)
 }

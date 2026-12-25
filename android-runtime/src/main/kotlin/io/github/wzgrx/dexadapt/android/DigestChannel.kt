@@ -216,6 +216,41 @@ object DigestChannel {
     }
 
     @Suppress("DEPRECATION")
+    fun verifyArchiveCertificate(
+        pm: PackageManager,
+        archivePath: String,
+        expectedModule: String,
+        expectedCertificate: String,
+    ): Boolean = try {
+        if (archivePath.isBlank() || expectedModule.isBlank() || expectedCertificate.isBlank()) {
+            false
+        } else {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageArchiveInfo(archivePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                pm.getPackageArchiveInfo(archivePath, PackageManager.GET_SIGNATURES)
+            }
+            if (info == null || info.packageName != expectedModule) {
+                false
+            } else {
+                val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    info.signingInfo?.apkContentsSigners.orEmpty()
+                        .ifEmpty { info.signingInfo?.signingCertificateHistory.orEmpty() }
+                } else {
+                    info.signatures.orEmpty()
+                }
+                matchesCertificate(signatures.map { it.toByteArray() }, expectedCertificate)
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
+
+    @Suppress("DEPRECATION")
     fun trustedUid(context: Context, module: String, certificate: String): Int? = try {
         val pm = context.packageManager
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -238,7 +273,25 @@ object DigestChannel {
         null
     }
 
-    @Suppress("DEPRECATION")
+    /**
+     * 多用户 / 应用分身感知的受信任模块 UID 解析：
+     * 当前用户内未安装模块（如双开用户 `999` 仅由 LSPosed 注入主用户 `0` 的模块 APK）时，
+     * 校验 [fallbackModuleApkPath] 的包名与签名证书均匹配后采用 [fallbackModuleUid]。
+     */
+    @JvmOverloads
+    fun trustedUid(
+        context: Context,
+        module: String,
+        certificate: String,
+        fallbackModuleApkPath: String?,
+        fallbackModuleUid: Int? = null,
+    ): Int? {
+        trustedUid(context, module, certificate)?.let { return it }
+        val apkPath = fallbackModuleApkPath?.takeIf { it.isNotBlank() } ?: return null
+        val uid = fallbackModuleUid?.takeIf { it >= 0 } ?: return null
+        return if (verifyArchiveCertificate(context.packageManager, apkPath, module, certificate)) uid else null
+    }
+
     fun request(
         context: Context,
         uri: Uri,
@@ -246,6 +299,37 @@ object DigestChannel {
         certificate: String,
         pkg: String,
         name: String,
+        observe: (String) -> Unit = {},
+    ): String? = request(
+        context = context,
+        uri = uri,
+        module = module,
+        certificate = certificate,
+        pkg = pkg,
+        name = name,
+        allowCrossUser = false,
+        fallbackModuleApkPath = null,
+        fallbackModuleUid = null,
+        observe = observe,
+    )
+
+    /**
+     * 支持跨用户 `<userId>@<authority>`（如分身 `999` 访问 `content://0@<authority>`）的身份票据请求：
+     * - 自动剥离 `<userId>@` 前缀后再调用 `resolveContentProvider`；
+     * - 当 [allowCrossUser] 为 `true` 时，允许同 `appId` 跨用户匹配，或在子用户 `PackageManager` 不可见主用户模块时
+     *   凭已验签的 [fallbackModuleApkPath] 放行跨用户 `ContentResolver.call`。
+     */
+    @JvmOverloads
+    fun request(
+        context: Context,
+        uri: Uri,
+        module: String,
+        certificate: String,
+        pkg: String,
+        name: String,
+        allowCrossUser: Boolean,
+        fallbackModuleApkPath: String? = null,
+        fallbackModuleUid: Int? = null,
         observe: (String) -> Unit = {},
     ): String? {
         fun status(value: String) {
@@ -263,25 +347,43 @@ object DigestChannel {
             status("invalid_name")
             return null
         }
+        val parsedAuth = AndroidMultiUser.parseAuthority(uri.authority)
+        if (parsedAuth.authority.isEmpty()) {
+            status("provider_unavailable")
+            return null
+        }
         val provider = try {
-            context.packageManager.resolveContentProvider(uri.authority.orEmpty(), 0)
+            context.packageManager.resolveContentProvider(parsedAuth.authority, 0)
         } catch (e: CancellationException) {
             throw e
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             null
-        } ?: run {
-            status("provider_unavailable")
-            return null
         }
-        val uid = trustedUid(context, module, certificate) ?: run {
-            status("module_untrusted_or_invisible")
-            return null
-        }
-        if (provider.packageName != module || provider.applicationInfo.uid != uid) {
-            status("provider_mismatch")
-            return null
+        if (provider != null) {
+            val uid = if (allowCrossUser) {
+                trustedUid(context, module, certificate, fallbackModuleApkPath, fallbackModuleUid)
+            } else {
+                trustedUid(context, module, certificate)
+            } ?: run {
+                status("module_untrusted_or_invisible")
+                return null
+            }
+            val uidMatches = AndroidMultiUser.isSameApp(provider.applicationInfo.uid, uid, allowCrossUser = allowCrossUser)
+            if (provider.packageName != module || !uidMatches) {
+                status("provider_mismatch")
+                return null
+            }
+        } else {
+            val archiveVerified = allowCrossUser &&
+                parsedAuth.userId != null &&
+                !fallbackModuleApkPath.isNullOrBlank() &&
+                verifyArchiveCertificate(context.packageManager, fallbackModuleApkPath, module, certificate)
+            if (!archiveVerified) {
+                status("provider_unavailable")
+                return null
+            }
         }
         val now = android.os.SystemClock.elapsedRealtime()
         return executeSingleFlight(

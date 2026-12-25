@@ -93,6 +93,7 @@ public final class io/github/wzgrx/dexadapt/dexkit/DynamicDexIdentity {
 	public final fun isValidSha256 (Ljava/lang/String;)Z
 	public final fun ofClassLoader (Ljava/lang/ClassLoader;Lorg/luckypray/dexkit/DexKitBridge;)Ljava/lang/String;
 	public static synthetic fun ofClassLoader$default (Lio/github/wzgrx/dexadapt/dexkit/DynamicDexIdentity;Ljava/lang/ClassLoader;Lorg/luckypray/dexkit/DexKitBridge;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun ofClassLoaderFilesOrNull (Ljava/lang/ClassLoader;)Ljava/lang/String;
 	public final fun ofDexBytes (Ljava/util/List;)Ljava/lang/String;
 }
 
@@ -104,6 +105,7 @@ public final class io/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine {
 	public final fun isInFailureCooldown (Ljava/io/File;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;JJ)Z
 	public static synthetic fun isInFailureCooldown$default (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine;Ljava/io/File;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;JJILjava/lang/Object;)Z
 	public final fun readCachedVerified (Ljava/io/File;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/SymbolTable;
+	public final fun readCachedVerified (Ljava/io/File;Ljava/lang/String;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Ljava/lang/String;Ljava/util/Set;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun scanIncrementally (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;Lio/github/wzgrx/dexadapt/SymbolTable;Ljava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 	public final fun scheduleFallback (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Ljava/lang/AutoCloseable;
 	public static synthetic fun scheduleFallback$default (Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine;Lio/github/wzgrx/dexadapt/dexkit/HostDexKitAdaptEngine$Request;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/AutoCloseable;

@@ -127,6 +127,33 @@ data class Manifest(
                 debuggable = app?.attrs?.get("debuggable") == "true",
             )
         }
+
+        /** 合并主包与动态特性拆分包（Feature Split）清单的权限、组件与元数据（主包同键优先）。 */
+        fun merge(base: Manifest, splits: List<Manifest>): Manifest {
+            if (splits.isEmpty()) return base
+            val mergedComponents = LinkedHashMap<Pair<String, String>, Component>()
+            for (c in base.components) {
+                mergedComponents.putIfAbsent(c.kind to c.name, c)
+            }
+            for (s in splits) {
+                for (c in s.components) {
+                    mergedComponents.putIfAbsent(c.kind to c.name, c)
+                }
+            }
+            val mergedMeta = LinkedHashMap<String, String>()
+            for (s in splits) {
+                mergedMeta.putAll(s.metaData)
+            }
+            mergedMeta.putAll(base.metaData)
+            return Manifest(
+                usesPermissions = (base.usesPermissions + splits.flatMap { it.usesPermissions }).distinct().sorted(),
+                permissions = (base.permissions + splits.flatMap { it.permissions }).distinct().sorted(),
+                components = mergedComponents.values.toList(),
+                metaData = mergedMeta,
+                applicationClass = base.applicationClass,
+                debuggable = base.debuggable,
+            )
+        }
     }
 }
 
@@ -224,6 +251,25 @@ object ApkInspector {
             }
         }
 
+        val splitManifests = ArrayList<Manifest>()
+        for (split in set.files.drop(1)) {
+            val parsedSplit = try {
+                ZipFile(split).use { z ->
+                    val entry = z.getEntry("AndroidManifest.xml") ?: return@use null
+                    if (entry.size > MAX_MANIFEST_BYTES.toLong()) return@use null
+                    val bytes = z.getInputStream(entry).use { readBounded(it, MAX_MANIFEST_BYTES, "${split.name}!AndroidManifest.xml") }
+                    Manifest.of(BinaryXml.parse(bytes))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (parsedSplit != null) splitManifests += parsedSplit
+        }
+
         return ApkInfo(
             packageName = summary.packageName,
             versionCode = summary.versionCode,
@@ -237,7 +283,7 @@ object ApkInspector {
             signatureSchemes = schemes,
             sourceStamp = sig?.sourceStampInfo != null,
             signatureFiles = sigFiles.sorted(),
-            manifest = Manifest.of(root),
+            manifest = Manifest.merge(Manifest.of(root), splitManifests),
             dex = dex.sortedWith(compareBy({ it.name.length }, { it.name })),
             extraDex = extraDex.sortedBy { it.name },
             nativeLibs = libs.sortedWith(compareBy({ it.abi }, { it.name })),

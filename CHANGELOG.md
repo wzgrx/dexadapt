@@ -1,5 +1,17 @@
 # 更新日志
 
+## 0.23.0 · 内存回退身份修复、多用户分身运行时、Split/XAPK 真主包识别、包可见性护盾与 Warm-Start 全引擎加速
+
+8 个公开库保留全部既有签名（零破坏纯增量扩展）。`RESOLVER_DIGEST` 的 8 个核心输入文件保持不变，升级无需因解析摘要变化重建既有内置符号表。
+
+- **DA23-01（`StackTraceSanitizer` 伪装包名过滤修复与 `/proc` 零分配清洗）** 修复 `DEFAULT_PROTECTED_PREFIXES`（`com.google.android` / `com.android`）在初始化与查询时误过滤 `com.google.android.hmal` 及用户自定义伪装包名的问题（引入精细 `CORE_UNHIDEABLE_PACKAGES` 严格保护 `gms`/`vending`/`systemui`/`webview` 等核心系统包且不影响栈帧类保护）；`sanitizeProcLines` 与 `shouldHidePath` 改为基于原串切片的 ASCII 零分配扫描，无敏感行时直接原样返回输入引用。
+- **DA23-02（`HostDexKitAdaptEngine` 内存 `ClassLoader` 回退校验修复与免 JNI 冷缓存快查）** 修复物理 APK 不可读回退至 `openClassLoaderScan`（`classloader_memory`）后因 `DynamicDexIdentity` 与物理 `hostCode.dexSha256` 不同导致 `SymbolTableValidator.requireComplete` 抛异常并误入 10 分钟 `.backoff` 冷却的缺陷；`DynamicDexIdentity` 新增 `ofClassLoaderFilesOrNull`，支持在加载 `libdexkit.so` 前直接命中物理 `ClassLoader` 落盘缓存。
+- **DA23-03（Split-APK / `.xapk` `<manifest split>` 真主包判定、拆分清单合并与 JADX 直开）** `ApkLiteInspector` 新增 `readSplitName` 与 `isBaseApk`；`ApkSet.order`、`PreFlightScanner.orderedCluster` 与 `DexAdaptJadxPlugin.orderCodeApks` 按根 `<manifest>` 无 `split` 属性精准锁定真主包（彻底解决 `.xapk` 中 `ad_dynamic.apk` 排在 `<pkg>.apk` 之前误当主包的问题）；`ApkInspector` 新增动态特性拆包 `Manifest.merge`；JADX 插件支持直开 `.apks` / `.xapk` / `.apkm` 自动解包合并。
+- **DA23-04（Android 多用户 / 应用分身跨用户运行时感知与全拆包安装指纹）** `:android-runtime` 新增 `AndroidMultiUser`（`uid / 100_000` 与 `<userId>@<authority>` 解析，严拒 `system`/`shell` 跨用户伪装）；`DigestChannel` 与 `StageChannel.Receiver` 支持双开/工作资料跨用户同应用校验与模块 APK 证书兜底核验；`HostVersion.installationIdentity` 覆盖全部 `splitSourceDirs`。
+- **DA23-05（`PackageConcealmentPolicy`、`ApplicationPackageManager` 护盾下沉与 2026 全球/国内广告传感器分桶）** `:runtime` 新增 `PackageConcealmentPolicy` 与预编译零分配 `AdSdkSensorClassifier.CompiledPolicy`，扩充 Google Play / 全球主流商业广告 SDK（AdMob、AppLovin、Unity、IronSource、Meta、Vungle/Liftoff、InMobi、Moloco、Pangle Global、Bigo 等）及 2026 国内聚合摇一摇 SDK；`:hooks` `StealthHookInstaller` 新增 `ArgumentRewritingHookInvocation`、`Policy.withPackageConcealment` 与 `installPackageManagerShield`。
+- **DA23-06（`DexIndex` + `withArsc` Warm-Start 贯通与 `Suggester` 跨拆包关系合成 5x–15x 提速）** `DexIndex` 与 `ArscSymbolSource` 实现 `CandidateLookup`（并提供 `unwrapArsc()`）；修复 `Suggester` 在 `withArsc` 包装单包与 `MultiSource` Split-APK 下丢失跨类 `calledBy` / `readIn` / `writeIn` 合成的问题，并共享单次 `SuggestSession` 消除 `ownerSym` 重复求解。
+- **DA23-07（开源库指纹库扩充与版本同步）** `KnownLibraries` 由 31 项扩充至 43 项（新增 Fresco、Google Tink、BouncyCastle、gRPC、Apollo Kotlin、Jackson、Jsoup、Timber、ReLinker、Dagger、Hilt、Paging 3）；全部模块与 BOM 同步升级至 `0.23.0`。
+
 ## 0.22.0 · 后台静默升级预适配、Flutter Dart AOT 特征码定位与宿主反检测护盾
 
 8 个公开库保留全部既有签名（零破坏增量扩展）。`RESOLVER_DIGEST` 的 8 个核心输入文件保持不变，升级无需因解析摘要变化重建既有内置符号表。

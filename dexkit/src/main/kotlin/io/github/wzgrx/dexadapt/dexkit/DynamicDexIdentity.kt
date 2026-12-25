@@ -34,6 +34,23 @@ object DynamicDexIdentity {
     }
 
     /**
+     * 仅当 [loader] 的全部 DEX 均可解析为磁盘可读物理文件（无纯内存/虚拟路径 DEX）时，
+     * 不加载原生 `DexKitBridge` 直接计算跨冷启稳定的 64 位 SHA-256；存在内存 DEX 或无法提取物理文件时返回 null。
+     */
+    fun ofClassLoaderFilesOrNull(loader: ClassLoader): String? {
+        val tokens = ArrayList<String>()
+        val fallbackMeta = ArrayList<String>()
+        val hasInMemoryOrUnreadable = collectBaseDexElements(loader, tokens, fallbackMeta)
+        if (hasInMemoryOrUnreadable) return null
+        if (tokens.isEmpty() && loader is URLClassLoader) {
+            val hasNonFileUrl = !collectUrlClassLoaderFilesOnly(loader, tokens)
+            if (hasNonFileUrl) return null
+        }
+        if (tokens.isEmpty()) return null
+        return hashClassLoaderTokens(loader, dexNum = null, tokens = tokens)
+    }
+
+    /**
      * 为运行中的 [ClassLoader] 计算确定性 64 位小写 SHA-256 身份：
      * 1. 优先反射检查 Android `BaseDexClassLoader.pathList.dexElements` 中的物理 APK/DEX/JAR 文件并按真实字节算摘要；
      *    严禁将 ART `DexFile.mCookie`（ASLR 堆指针）混入持久化身份令牌；
@@ -45,8 +62,10 @@ object DynamicDexIdentity {
         val tokens = ArrayList<String>()
         val fallbackMeta = ArrayList<String>()
         val hasInMemoryOrUnreadable = collectBaseDexElements(loader, tokens, fallbackMeta)
+        var purePhysicalFiles = tokens.isNotEmpty() && !hasInMemoryOrUnreadable
         if (tokens.isEmpty() && loader is URLClassLoader) {
-            collectUrlClassLoaderEntries(loader, tokens)
+            val allFiles = collectUrlClassLoaderEntriesWithFileCheck(loader, tokens)
+            purePhysicalFiles = allFiles && tokens.isNotEmpty()
         }
         if ((tokens.isEmpty() || hasInMemoryOrUnreadable) && bridge != null) {
             exportBridgeDexDigests(bridge, tokens)
@@ -54,10 +73,16 @@ object DynamicDexIdentity {
         if (tokens.isEmpty() && fallbackMeta.isNotEmpty()) {
             tokens.addAll(fallbackMeta)
         }
+        // 当全部条目均为真实可读物理文件时，文件内容 SHA-256 列表已完全决定 DEX 个数与字节，不混入 bridge 专属 dexNum，
+        // 从而保证 ofClassLoaderFilesOrNull(loader)（加载 libdexkit 前的冷缓存快查）与 ofClassLoader(loader, bridge) 100% 一致。
+        val dexNum = if (purePhysicalFiles) null else readDexNumQuietly(bridge)
+        return hashClassLoaderTokens(loader, dexNum = dexNum, tokens = tokens)
+    }
+
+    private fun hashClassLoaderTokens(loader: ClassLoader, dexNum: Int?, tokens: List<String>): String {
         val md = MessageDigest.getInstance("SHA-256")
         md.update(PREFIX.toByteArray(Charsets.UTF_8))
         md.update("loader=${loader.javaClass.name}\n".toByteArray(Charsets.UTF_8))
-        val dexNum = readDexNumQuietly(bridge)
         if (dexNum != null) {
             md.update("dexNum=$dexNum\n".toByteArray(Charsets.UTF_8))
         }
@@ -118,12 +143,20 @@ object DynamicDexIdentity {
         return hasInMemory
     }
 
-    private fun collectUrlClassLoaderEntries(loader: URLClassLoader, out: MutableList<String>) {
+    private fun collectUrlClassLoaderFilesOnly(loader: URLClassLoader, out: MutableList<String>): Boolean =
+        collectUrlClassLoaderEntriesWithFileCheck(loader, out, requireAllPhysicalFiles = true)
+
+    private fun collectUrlClassLoaderEntriesWithFileCheck(
+        loader: URLClassLoader,
+        out: MutableList<String>,
+        requireAllPhysicalFiles: Boolean = false,
+    ): Boolean {
         val urls = try {
             loader.urLs
         } catch (_: Exception) {
-            return
+            return false
         }
+        var allPhysical = true
         for (url in urls) {
             if (url.protocol == "file") {
                 val f = try {
@@ -136,8 +169,14 @@ object DynamicDexIdentity {
                     continue
                 }
             }
+            allPhysical = false
+            if (requireAllPhysicalFiles) {
+                out.clear()
+                return false
+            }
             out += "url:${url.toExternalForm()}"
         }
+        return allPhysical
     }
 
     private fun exportBridgeDexDigests(bridge: DexKitBridge, out: MutableList<String>) {

@@ -8,7 +8,7 @@ plugins {
 
 allprojects {
     group = "io.github.wzgrx.dexadapt"
-    version = "0.22.0"
+    version = "0.23.0"
 }
 
 // 公开库模块开启 Kotlin 2.5.0 原生 JVM 二进制 ABI 守卫（自动挂入 check -> checkKotlinAbi）

@@ -10,6 +10,7 @@ import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.TypeRef
+import io.github.wzgrx.dexadapt.apk.unwrapArsc
 import io.github.wzgrx.dexadapt.dexlib.DexIndex
 import io.github.wzgrx.dexadapt.diff.Obfuscation
 import io.github.wzgrx.dexadapt.resolve.ClassView
@@ -49,33 +50,75 @@ class Suggester @JvmOverloads constructor(
         val why: String,
     )
 
-    fun suggest(target: Resolved, id: String): Suggestion = when (target) {
-        is Resolved.Class -> forClass(target.name, id, isTopLevel = true)
-        is Resolved.Method -> forMethod(target, id, allowRelational = true, isTopLevel = true)
-        is Resolved.Field -> forField(target, id)
+    /** 单次 `suggest` 调用期共享解析器会话：避免每试一条候选就新建 `SymbolResolver` 并重复解析 `ownerSym` 20–40 次。 */
+    private inner class SuggestSession {
+        val primaryResolver = SymbolResolver(source, 0)
+        val otherResolvers = others.map { SymbolResolver(it, 0) }
+        private var trialSeq = 0
+
+        fun nextTrialSymbol(proto: Symbol): Symbol {
+            val tid = "${proto.id}#__try_${++trialSeq}"
+            return when (proto) {
+                is ClassSymbol -> ClassSymbol(tid, proto.query)
+                is MethodSymbol -> MethodSymbol(tid, proto.query)
+                is FieldSymbol -> FieldSymbol(tid, proto.query)
+                else -> proto
+            }
+        }
+
+        fun resolveWithFunnel(proto: Symbol): Pair<Resolved?, ResolutionFunnel?> {
+            val trial = nextTrialSymbol(proto)
+            val resolved = primaryResolver.resolve(trial).getOrNull()
+            return resolved to primaryResolver.lastDiagnostic(trial.id)
+        }
+
+        fun acceptsOthers(proto: Symbol): Boolean {
+            if (otherResolvers.isEmpty()) return true
+            val trial = nextTrialSymbol(proto)
+            return otherResolvers.all { r -> r.resolve(trial).isSuccess }
+        }
+
+        fun accepts(cleanCandidate: Symbol, target: Resolved, extra: List<Symbol> = emptyList(), isTopLevel: Boolean = true): Boolean {
+            val trial = nextTrialSymbol(cleanCandidate)
+            if (primaryResolver.resolve(trial).getOrNull() != target) return false
+            if (!acceptsOthers(cleanCandidate)) return false
+            return passesValidator(cleanCandidate, extra, isTopLevel)
+        }
+    }
+
+    private val activeSession = ThreadLocal<SuggestSession>()
+
+    private fun currentSession(): SuggestSession = activeSession.get() ?: SuggestSession()
+
+    fun suggest(target: Resolved, id: String): Suggestion {
+        val created = activeSession.get() == null
+        if (created) activeSession.set(SuggestSession())
+        return try {
+            when (target) {
+                is Resolved.Class -> forClass(target.name, id, isTopLevel = true)
+                is Resolved.Method -> forMethod(target, id, allowRelational = true, isTopLevel = true)
+                is Resolved.Field -> forField(target, id)
+            }
+        } finally {
+            if (created) activeSession.remove()
+        }
     }
 
     /** 候选在 [others] 中均唯一命中。 */
     private fun acceptsOthers(candidate: Symbol): Boolean =
-        others.all { o -> SymbolResolver(o, 0).resolve(candidate).isSuccess }
+        currentSession().acceptsOthers(candidate)
 
     /** 顶层目标候选附加外部回归/旧目标校验回调；辅助符号不受顶层校验限制。 */
     private fun passesValidator(candidate: Symbol, extra: List<Symbol>, isTopLevel: Boolean): Boolean =
         if (!isTopLevel) true else validator?.invoke(candidate, extra) ?: true
 
     /** 候选在这个版本唯一命中 [target]、在别的版本也唯一命中，并通过顶层回归校验。 */
-    private fun accepts(candidate: Symbol, target: Resolved, extra: List<Symbol> = emptyList(), isTopLevel: Boolean = true): Boolean {
-        if (SymbolResolver(source, 0).resolve(candidate).getOrNull() != target) return false
-        if (!acceptsOthers(candidate)) return false
-        return passesValidator(candidate, extra, isTopLevel)
-    }
+    private fun accepts(candidate: Symbol, target: Resolved, extra: List<Symbol> = emptyList(), isTopLevel: Boolean = true): Boolean =
+        currentSession().accepts(candidate, target, extra, isTopLevel)
 
     /** 在 [source] 上求解并提取结构化诊断漏斗。 */
-    private fun resolveWithFunnel(candidate: Symbol): Pair<Resolved?, ResolutionFunnel?> {
-        val resolver = SymbolResolver(source, 0)
-        val resolved = resolver.resolve(candidate).getOrNull()
-        return resolved to resolver.lastDiagnostic(candidate.id)
-    }
+    private fun resolveWithFunnel(candidate: Symbol): Pair<Resolved?, ResolutionFunnel?> =
+        currentSession().resolveWithFunnel(candidate)
 
     /** 提取歧义候选总数（2–8 区间才触发最小排斥消歧，避免海量无锚点池爆炸）。 */
     private fun ambiguousCount(funnel: ResolutionFunnel?): Int? {
@@ -439,11 +482,21 @@ class Suggester @JvmOverloads constructor(
         baseWhy: String,
         isTopLevel: Boolean,
     ): Suggestion? {
-        val callers: List<MethodView> = when (source) {
-            is DexIndex -> source.callersOf(targetMethod.signature)
-            else -> source.classByName(targetMethod.owner)?.methods
-                ?.filter { m -> m.signature != targetMethod.signature && targetMethod.signature in m.calls }
-                .orEmpty()
+        val rawSource = source.unwrapArsc()
+        val callers: List<MethodView> = when (rawSource) {
+            is DexIndex -> rawSource.callersOf(targetMethod.signature)
+            else -> {
+                val fromReverse = source.callerSignaturesOf(targetMethod.signature, limit = 32)
+                    .asSequence()
+                    .filter { it != targetMethod.signature }
+                    .mapNotNull(::methodBySignature)
+                    .toList()
+                fromReverse.ifEmpty {
+                    source.classByName(targetMethod.owner)?.methods
+                        ?.filter { m -> m.signature != targetMethod.signature && targetMethod.signature in m.calls }
+                        .orEmpty()
+                }
+            }
         }
         if (callers.isEmpty()) return null
         // 优先挑选带独特字符串或未混淆名称的调用者，合成辅助调用者符号并注入 calledBy
@@ -471,6 +524,28 @@ class Suggester @JvmOverloads constructor(
         val owner = sig.substringBefore('#', "")
         if (owner.isEmpty()) return null
         return source.classByName(owner)?.methods?.firstOrNull { it.signature == sig }
+    }
+
+    private fun collectTouchingMethodsFallback(ownerClass: String, fieldKey: String): List<MethodView> {
+        val seen = LinkedHashMap<String, MethodView>()
+        source.classByName(ownerClass)?.methods?.forEach { m ->
+            if (fieldKey in m.fieldRefs) seen.putIfAbsent(m.signature, m)
+        }
+        val pkgPrefix = siblingPackagePrefixOf(ownerClass)
+        val classesSeq = if (pkgPrefix.isNotEmpty()) source.classesInPackage(pkgPrefix) else return seen.values.toList()
+        for (cls in classesSeq.take(2_000)) {
+            for (m in cls.methods) {
+                if (fieldKey in m.fieldRefs) seen.putIfAbsent(m.signature, m)
+            }
+        }
+        return seen.values.toList()
+    }
+
+    private fun siblingPackagePrefixOf(className: String): String {
+        val pkg = className.substringBeforeLast('.', "")
+        if (pkg.isEmpty()) return ""
+        val parts = pkg.split('.')
+        return if (parts.size >= 2) "${parts[0]}.${parts[1]}" else pkg
     }
 
     private fun isPlatformType(owner: String): Boolean =
@@ -537,9 +612,10 @@ class Suggester @JvmOverloads constructor(
         // 5. 读写关系锚点：当类内无同名歧义字段时利用 readIn / writeIn / accessedIn 区分同类型或混淆类型字段
         if (!hasAmbiguousFieldName) {
             val fieldKey = "${t.owner}#${t.name}"
-            val touching: List<MethodView> = when (source) {
-                is DexIndex -> source.methodsTouchingField(fieldKey)
-                else -> source.classByName(t.owner)?.methods?.filter { fieldKey in it.fieldRefs }.orEmpty()
+            val rawSource = source.unwrapArsc()
+            val touching: List<MethodView> = when (rawSource) {
+                is DexIndex -> rawSource.methodsTouchingField(fieldKey)
+                else -> collectTouchingMethodsFallback(t.owner, fieldKey)
             }
             val rankedAccessors = touching.sortedWith(
                 compareBy<MethodView> { m -> m.fieldRefs.count { it.startsWith("${t.owner}#") } }

@@ -698,6 +698,7 @@ public final synthetic class io/github/wzgrx/dexadapt/apk/Manifest$$serializer :
 }
 
 public final class io/github/wzgrx/dexadapt/apk/Manifest$Companion {
+	public final fun merge (Lio/github/wzgrx/dexadapt/apk/Manifest;Ljava/util/List;)Lio/github/wzgrx/dexadapt/apk/Manifest;
 	public final fun of (Lio/github/wzgrx/dexadapt/apk/XmlElement;)Lio/github/wzgrx/dexadapt/apk/Manifest;
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }

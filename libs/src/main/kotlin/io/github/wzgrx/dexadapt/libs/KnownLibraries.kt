@@ -42,6 +42,18 @@ object KnownLibraries {
         Entry("io.sentry", "sentry-android-core", "Sentry Android"),
         Entry("com.google.android.exoplayer", "exoplayer-core", "ExoPlayer", "2.10.0"),
         Entry("androidx.media3", "media3-exoplayer", "Media3 ExoPlayer"),
+        Entry("com.facebook.fresco", "imagepipeline", "Fresco ImagePipeline", "2.0.0"),
+        Entry("com.google.crypto.tink", "tink-android", "Google Tink", "1.7.0"),
+        Entry("org.bouncycastle", "bcprov-jdk18on", "BouncyCastle"),
+        Entry("io.grpc", "grpc-core", "gRPC Core", "1.40.0"),
+        Entry("com.apollographql.apollo", "apollo-runtime-jvm", "Apollo Kotlin", "4.0.0"),
+        Entry("com.fasterxml.jackson.core", "jackson-databind", "Jackson Databind", "2.12.0"),
+        Entry("org.jsoup", "jsoup", "Jsoup", "1.14.1"),
+        Entry("com.jakewharton.timber", "timber", "Timber"),
+        Entry("com.getkeepsafe.relinker", "relinker", "ReLinker"),
+        Entry("com.google.dagger", "dagger", "Dagger", "2.40"),
+        Entry("com.google.dagger", "hilt-android", "Dagger Hilt", "2.40"),
+        Entry("androidx.paging", "paging-common-jvm", "Jetpack Paging 3", "3.1.0"),
     )
 
     /** 每个库最多收录的版本数。 */

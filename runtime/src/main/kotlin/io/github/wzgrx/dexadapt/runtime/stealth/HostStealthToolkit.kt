@@ -34,6 +34,11 @@ object BuiltinStealthPackages {
         "com.byxiaorun.detector",
         "io.github.a13e300.dsf_detector",
         "com.junge.algorithmAidePro",
+        "io.github.huskydg.magisk",
+        "org.lsposed.lspatch",
+        "icu.nullptr.hidemyapplist",
+        "io.github.vvb2060.keyattestation",
+        "com.zhenxi.hunter",
     )
 }
 
@@ -49,7 +54,14 @@ class StackTraceSanitizer @JvmOverloads constructor(
     extraHiddenPackages: Set<String> = emptySet(),
     moduleArtifactPaths: Set<String> = emptySet(),
 ) {
-    private val protectedRoots: List<String> = (DEFAULT_PROTECTED_PREFIXES + protectedHostPrefixes)
+    private val hostProtectedRoots: List<String> = protectedHostPrefixes
+        .map { it.trim().trimEnd('.') }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
+    private val hostProtectedBuckets: Array<List<String>> = buildAsciiBuckets(hostProtectedRoots)
+
+    private val protectedRoots: List<String> = (DEFAULT_PROTECTED_PREFIXES + hostProtectedRoots)
         .map { it.trim().trimEnd('.') }
         .filter { it.isNotEmpty() }
         .distinct()
@@ -64,10 +76,24 @@ class StackTraceSanitizer @JvmOverloads constructor(
     private val classBuckets: Array<List<String>> = buildAsciiBuckets(classRoots)
 
     private val hiddenPackages: Set<String> = buildSet {
-        addAll(BuiltinStealthPackages.DEFAULT)
-        addAll(modulePrefixes.map { it.trim().trimEnd('.') }.filter { it.isNotEmpty() })
-        addAll(extraHiddenPackages.map { it.trim() }.filter { it.isNotEmpty() })
-    }.filterNot { matchesPrefixBucket(it, protectedBuckets) }.toSet()
+        for (pkg in BuiltinStealthPackages.DEFAULT) {
+            if (pkg !in CORE_UNHIDEABLE_PACKAGES && !matchesPrefixBucket(pkg, hostProtectedBuckets)) {
+                add(pkg)
+            }
+        }
+        for (raw in extraHiddenPackages) {
+            val pkg = raw.trim()
+            if (pkg.isNotEmpty() && pkg !in CORE_UNHIDEABLE_PACKAGES && !matchesPrefixBucket(pkg, hostProtectedBuckets)) {
+                add(pkg)
+            }
+        }
+        for (raw in modulePrefixes) {
+            val pkg = raw.trim().trimEnd('.')
+            if (pkg.isNotEmpty() && pkg !in CORE_UNHIDEABLE_PACKAGES && !matchesPrefixBucket(pkg, protectedBuckets)) {
+                add(pkg)
+            }
+        }
+    }
 
     private val artifactPaths: List<String> = moduleArtifactPaths
         .map { it.trim() }
@@ -85,23 +111,29 @@ class StackTraceSanitizer @JvmOverloads constructor(
     /** 判断应用包名是否属于模块自身或敏感 Root/Hook 环境包。 */
     fun shouldHidePackage(packageName: String?): Boolean {
         if (packageName.isNullOrEmpty()) return false
-        if (matchesPrefixBucket(packageName, protectedBuckets)) return false
+        if (packageName in CORE_UNHIDEABLE_PACKAGES) return false
+        if (matchesPrefixBucket(packageName, hostProtectedBuckets)) return false
         if (packageName in hiddenPackages) return true
+        if (matchesPrefixBucket(packageName, protectedBuckets)) return false
         return matchesPrefixBucket(packageName, classBuckets)
     }
 
     /** 判断文件路径或 `/proc/self/maps` 行是否暴露模块 APK、原生库或 Root/Hook 目录。 */
     fun shouldHidePath(pathOrLine: String?): Boolean {
         if (pathOrLine.isNullOrEmpty()) return false
+        return shouldHidePathRange(pathOrLine, 0, pathOrLine.length)
+    }
+
+    private fun shouldHidePathRange(text: String, start: Int, end: Int): Boolean {
+        if (start >= end) return false
         for (artifact in artifactPaths) {
-            if (pathOrLine.contains(artifact)) return true
+            if (containsRange(text, artifact, start, end)) return true
         }
-        val lower = pathOrLine.lowercase(Locale.ROOT)
         for (marker in PATH_MARKERS) {
-            if (lower.contains(marker)) return true
+            if (containsIgnoreCaseAscii(text, marker, start, end)) return true
         }
         for (root in classRoots) {
-            if (pathOrLine.contains(root)) return true
+            if (containsRange(text, root, start, end)) return true
         }
         return false
     }
@@ -151,29 +183,51 @@ class StackTraceSanitizer @JvmOverloads constructor(
         return kept
     }
 
-    /** 逐行过滤 `/proc/self/maps` 或 `/proc/mounts` 文本中的敏感条目。 */
+    /** 逐行过滤 `/proc/self/maps` 或 `/proc/mounts` 文本中的敏感条目（无匹配时零分配原样返回引用）。 */
     fun sanitizeProcLines(rawText: String): String {
-        if (rawText.isEmpty() || !shouldHidePath(rawText)) return rawText
-        val sb = StringBuilder(rawText.length)
+        if (rawText.isEmpty()) return rawText
+        var sb: StringBuilder? = null
         var start = 0
-        var first = true
+        var keptAny = false
         while (start <= rawText.length) {
             val nl = rawText.indexOf('\n', start)
             val end = if (nl < 0) rawText.length else nl
-            val line = rawText.substring(start, end)
-            if (!shouldHidePath(line)) {
-                if (!first) sb.append('\n')
-                sb.append(line)
-                first = false
+            val hide = shouldHidePathRange(rawText, start, end)
+            if (hide) {
+                if (sb == null) {
+                    sb = StringBuilder(rawText.length)
+                    if (start > 0) {
+                        // 之前保留的前缀末尾带有一个 '\n'，去掉末尾换行以便后续按 keptAny 统一拼接
+                        val prefixEnd = if (rawText[start - 1] == '\n') start - 1 else start
+                        sb.append(rawText, 0, prefixEnd)
+                        keptAny = true
+                    }
+                }
+            } else if (sb != null) {
+                if (keptAny) sb.append('\n')
+                sb.append(rawText, start, end)
+                keptAny = true
             }
             if (nl < 0) break
             start = nl + 1
         }
-        return sb.toString()
+        return sb?.toString() ?: rawText
     }
 
     companion object {
         private val NAMESPACE_BOUNDARIES = charArrayOf('.', '$', ':', '/')
+
+        private val CORE_UNHIDEABLE_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.android.phone",
+            "com.android.shell",
+            "com.android.vending",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.google.android.webview",
+        )
 
         private val DEFAULT_PROTECTED_PREFIXES = listOf(
             "android",
@@ -253,6 +307,107 @@ class StackTraceSanitizer @JvmOverloads constructor(
             }
             return false
         }
+
+        internal fun containsRange(haystack: String, needle: String, startIndex: Int, endIndex: Int): Boolean {
+            val nLen = needle.length
+            if (nLen == 0) return true
+            if (endIndex - startIndex < nLen) return false
+            val idx = haystack.indexOf(needle, startIndex)
+            return idx >= 0 && idx + nLen <= endIndex
+        }
+
+        /** 零分配 ASCII 大小写无关子串查找（[needleLowerAscii] 须为全小写 ASCII）。 */
+        internal fun containsIgnoreCaseAscii(
+            haystack: String,
+            needleLowerAscii: String,
+            startIndex: Int = 0,
+            endIndex: Int = haystack.length,
+        ): Boolean {
+            val nLen = needleLowerAscii.length
+            if (nLen == 0) return true
+            val limit = endIndex - nLen
+            if (startIndex > limit) return false
+            val firstLower = needleLowerAscii[0].code
+            val firstUpper = if (firstLower in 'a'.code..'z'.code) firstLower - 32 else firstLower
+            var i = startIndex
+            while (i <= limit) {
+                val ch0 = haystack[i].code
+                if (ch0 == firstLower || ch0 == firstUpper) {
+                    var j = 1
+                    while (j < nLen) {
+                        val hc = haystack[i + j].code
+                        val hl = if (hc in 'A'.code..'Z'.code) hc + 32 else hc
+                        if (hl != needleLowerAscii[j].code) break
+                        j++
+                    }
+                    if (j == nLen) return true
+                }
+                i++
+            }
+            return false
+        }
+    }
+}
+
+/**
+ * 宿主 `PackageManager` 包可见性与 `Intent` 查询隐藏纯策略层（纯 JVM 可测）：
+ * - 提供无特征的宿主子空间哨兵包名（`<hostPackage>.__concealed_pkg__`），让 `ApplicationPackageManager` 原生抛出
+ *   带真实系统调用栈的 `NameNotFoundException`；
+ * - 对列表型查询在零命中时直接原样返回原列表引用（零分配）。
+ */
+object PackageConcealmentPolicy {
+    const val DEFAULT_SENTINEL_SUFFIX: String = ".__concealed_pkg__"
+
+    fun sentinelPackageFor(hostPackageName: String? = null): String {
+        val clean = hostPackageName?.trim()?.trimEnd('.').orEmpty()
+        return if (clean.isEmpty()) "android$DEFAULT_SENTINEL_SUFFIX" else "$clean$DEFAULT_SENTINEL_SUFFIX"
+    }
+
+    @JvmOverloads
+    fun shouldConcealPackage(
+        sanitizer: StackTraceSanitizer,
+        packageName: String?,
+        sentinelPackage: String? = null,
+    ): Boolean {
+        val normalized = packageName?.trim().orEmpty()
+        if (normalized.isEmpty()) return false
+        if (normalized.endsWith(DEFAULT_SENTINEL_SUFFIX)) return false
+        if (!sentinelPackage.isNullOrEmpty() && normalized == sentinelPackage) return false
+        return sanitizer.shouldHidePackage(normalized)
+    }
+
+    @JvmOverloads
+    fun shouldConcealIntent(
+        sanitizer: StackTraceSanitizer,
+        intentPackage: String?,
+        componentPackage: String?,
+        sentinelPackage: String? = null,
+    ): Boolean =
+        shouldConcealPackage(sanitizer, intentPackage, sentinelPackage) ||
+            shouldConcealPackage(sanitizer, componentPackage, sentinelPackage)
+
+    fun <T> filterList(
+        items: List<T>,
+        sanitizer: StackTraceSanitizer,
+        packageOf: (T) -> String?,
+    ): List<T> {
+        var firstHidden = -1
+        for (i in items.indices) {
+            if (shouldConcealPackage(sanitizer, packageOf(items[i]))) {
+                firstHidden = i
+                break
+            }
+        }
+        if (firstHidden < 0) return items
+        val kept = ArrayList<T>(items.size - 1)
+        for (i in 0 until firstHidden) kept.add(items[i])
+        for (i in (firstHidden + 1) until items.size) {
+            val item = items[i]
+            if (!shouldConcealPackage(sanitizer, packageOf(item))) {
+                kept.add(item)
+            }
+        }
+        return kept
     }
 }
 
@@ -335,6 +490,46 @@ object AdSdkSensorClassifier {
         "com.hupu.ad",
         "com.douban.ad",
         "com.sohu.inputmethod.ad",
+        // 2026 国内聚合与摇一摇 SDK 补充
+        "com.adscope.amps",
+        "com.adscope.asnp",
+        "xyz.adscope.amps",
+        "xyz.adscope.ad",
+        "com.windmill.sdk",
+        "com.tobid.sdk",
+        "com.advance.sdk",
+        "com.gromore.sdk",
+        "com.hubcloud.adhubsdk",
+        "com.iflytek.voiceads",
+        "com.youdao.sdk.ydads",
+        "com.ximalaya.ting.android.adsdk",
+        "cn.admobiletop.adsuyi",
+        "com.agg.sdk",
+        // Google Play / 全球主流商业广告与聚合 SDK
+        "com.google.android.gms.ads",
+        "com.google.ads.mediation",
+        "com.applovin",
+        "com.unity3d.ads",
+        "com.unity3d.services.ads",
+        "com.ironsource.mediationsdk",
+        "com.unity3d.ironsourceads",
+        "com.facebook.ads",
+        "com.vungle.ads",
+        "com.liftoff.monetize",
+        "com.inmobi",
+        "com.chartboost.sdk",
+        "com.fyber.inneractive",
+        "com.digitalturbine.ignite",
+        "com.moloco.sdk",
+        "com.pangle.global",
+        "sg.bigo.ads",
+        "com.bigossp.ads",
+        "com.yandex.mobile.ads",
+        "io.bidmachine",
+        "com.smaato.sdk",
+        "net.pubnative.lite.sdk",
+        "com.amazon.device.ads",
+        "com.aps.sdk",
     )
 
     private val builtinAdBuckets: Array<List<String>> =
@@ -349,7 +544,89 @@ object AdSdkSensorClassifier {
         "twistad",
         "adtwist",
         "wrigglesensor",
+        "shakeview",
+        "twistview",
     )
+
+    /**
+     * 预编译分桶策略（避免每次 `SensorManager.registerListener` 热路径重复归一化前缀与分配小写字符串）。
+     */
+    class CompiledPolicy @JvmOverloads constructor(
+        extraAdPrefixes: Set<String> = emptySet(),
+        exemptPrefixes: Set<String> = emptySet(),
+    ) {
+        private val hasExempt: Boolean
+        private val exemptBuckets: Array<List<String>>
+        private val adBuckets: Array<List<String>>
+
+        init {
+            val cleanExempt = exemptPrefixes.map { it.trim().trimEnd('.') }.filter { it.isNotEmpty() }.distinct()
+            hasExempt = cleanExempt.isNotEmpty()
+            exemptBuckets = StackTraceSanitizer.buildAsciiBuckets(cleanExempt)
+            val cleanAd = (BUILTIN_AD_SDK_PREFIXES + extraAdPrefixes.map { it.trim().trimEnd('.') }.filter { it.isNotEmpty() }).distinct()
+            adBuckets = StackTraceSanitizer.buildAsciiBuckets(cleanAd)
+        }
+
+        fun isExemptClass(className: String?): Boolean =
+            hasExempt && !className.isNullOrEmpty() && StackTraceSanitizer.matchesPrefixBucket(className, exemptBuckets)
+
+        fun isAdClass(className: String?): Boolean {
+            if (className.isNullOrEmpty()) return false
+            if (isExemptClass(className)) return false
+            if (StackTraceSanitizer.matchesPrefixBucket(className, adBuckets)) return true
+            for (i in SHAKE_CLASS_KEYWORDS.indices) {
+                if (StackTraceSanitizer.containsIgnoreCaseAscii(className, SHAKE_CLASS_KEYWORDS[i])) return true
+            }
+            return false
+        }
+
+        @JvmOverloads
+        fun shouldBlock(
+            sensorType: Int,
+            callerFrames: Array<StackTraceElement>,
+            listenerClassName: String? = null,
+            strictBlockAllMotion: Boolean = false,
+        ): Boolean {
+            if (!isMotionSensor(sensorType)) return false
+            if (isExemptClass(listenerClassName)) return false
+            var sawAd = !strictBlockAllMotion && isAdClass(listenerClassName)
+            for (frame in callerFrames) {
+                val cn = frame.className
+                if (isExemptClass(cn)) return false
+                if (!strictBlockAllMotion && !sawAd && !isFastRuntimeFrame(cn) && isAdClass(cn)) {
+                    sawAd = true
+                }
+            }
+            return strictBlockAllMotion || sawAd
+        }
+
+        @JvmOverloads
+        fun shouldBlock(
+            sensorType: Int,
+            callerClassNames: Iterable<String>,
+            listenerClassName: String? = null,
+            strictBlockAllMotion: Boolean = false,
+        ): Boolean {
+            if (!isMotionSensor(sensorType)) return false
+            if (isExemptClass(listenerClassName)) return false
+            var sawAd = !strictBlockAllMotion && isAdClass(listenerClassName)
+            for (cn in callerClassNames) {
+                if (isExemptClass(cn)) return false
+                if (!strictBlockAllMotion && !sawAd && !isFastRuntimeFrame(cn) && isAdClass(cn)) {
+                    sawAd = true
+                }
+            }
+            return strictBlockAllMotion || sawAd
+        }
+    }
+
+    private fun isFastRuntimeFrame(cn: String): Boolean =
+        cn.startsWith("java.") ||
+            cn.startsWith("kotlin.") ||
+            cn.startsWith("dalvik.") ||
+            cn.startsWith("android.hardware.") ||
+            cn.startsWith("android.os.") ||
+            cn.startsWith("android.app.")
 
     fun isMotionSensor(sensorType: Int): Boolean = sensorType in MOTION_SENSOR_TYPES
 
@@ -362,8 +639,10 @@ object AdSdkSensorClassifier {
         if (exemptPrefixes.any { it.isNotEmpty() && hasNamespacePrefix(className, it) }) return false
         if (StackTraceSanitizer.matchesPrefixBucket(className, builtinAdBuckets)) return true
         if (extraAdPrefixes.any { it.isNotEmpty() && hasNamespacePrefix(className, it) }) return true
-        val lower = className.lowercase(Locale.ROOT)
-        return SHAKE_CLASS_KEYWORDS.any { lower.contains(it) }
+        for (i in SHAKE_CLASS_KEYWORDS.indices) {
+            if (StackTraceSanitizer.containsIgnoreCaseAscii(className, SHAKE_CLASS_KEYWORDS[i])) return true
+        }
+        return false
     }
 
     /**

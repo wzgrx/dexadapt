@@ -340,10 +340,12 @@ class ApkSet private constructor(val source: File, val files: List<File>) {
             }
         }
 
-        /** base 在前：优先 `base.apk` / `base-master.apk`，其次带清单与 DEX 的包，再其次带 DEX 或清单的包；其余按名字排。 */
+        /** base 在前：优先 `base.apk` / `base-master.apk`，其次无 `split` 属性的真 base 包，再其次带清单与 DEX 的包；其余按名字排。 */
         private fun order(apks: List<File>): List<File> {
-            val base = apks.firstOrNull { it.name == "base.apk" }
-                ?: apks.firstOrNull { it.name == "base-master.apk" }
+            val base = apks.firstOrNull { it.name.equals("base.apk", ignoreCase = true) }
+                ?: apks.firstOrNull { it.name.equals("base-master.apk", ignoreCase = true) }
+                ?: apks.firstOrNull { ApkLiteInspector.isBaseApk(it) && ApkLiteInspector.hasDex(it) }
+                ?: apks.firstOrNull { ApkLiteInspector.isBaseApk(it) }
                 ?: apks.firstOrNull { hasZipEntry(it, "AndroidManifest.xml") && ApkLiteInspector.hasDex(it) }
                 ?: apks.firstOrNull { ApkLiteInspector.hasDex(it) }
                 ?: apks.firstOrNull { hasZipEntry(it, "AndroidManifest.xml") }

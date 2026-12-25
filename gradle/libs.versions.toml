@@ -17,6 +17,7 @@ libxposed = "102.0.0"
 xposedApi = "82"
 yukihookapi = "1.3.2"
 ezxhelper = "2.2.1"
+# 与 yukihookapi 1.3.2 二进制 ABI 对齐（kavaref 1.2.0 移除 condition 包，待 yukihookapi 同步升级前锁定 1.1.1）
 kavaref = "1.1.1"
 # jadx 插件（compileOnly，jadx 自己提供）
 jadx = "1.5.6"

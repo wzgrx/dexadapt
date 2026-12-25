@@ -42,6 +42,7 @@ object ApkLiteInspector {
 
     private data class CachedManifest(
         val summary: ManifestSummary,
+        val splitName: String?,
         val manifestBytes: Int,
     )
 
@@ -70,11 +71,7 @@ object ApkLiteInspector {
     /** 从一组 APK 文件中过滤出包含根目录 `classes*.dex` 的代码包。 */
     fun codeApks(files: List<File>): List<File> = files.filter(::hasDex)
 
-    /**
-     * 读取 APK 中的 `AndroidManifest.xml` 摘要（含 64 位 `versionCodeMajor` 合并与有界缓存）。
-     * 文件不存在、非合法 ZIP、缺少清单或清单体积超过 [maxBytes] 时安全返回 null。
-     */
-    fun readManifestSummary(apk: File, maxBytes: Int = DEFAULT_MAX_MANIFEST_BYTES): ManifestSummary? {
+    private fun readCachedManifest(apk: File, maxBytes: Int): CachedManifest? {
         require(maxBytes > 0) { "maxBytes 必须 > 0：$maxBytes" }
         if (!apk.isFile) return null
         val key = CacheKey(
@@ -85,7 +82,7 @@ object ApkLiteInspector {
         synchronized(cacheLock) {
             val cached = manifestCache[key]
             if (cached != null) {
-                return if (cached.manifestBytes <= maxBytes) cached.summary else null
+                return if (cached.manifestBytes <= maxBytes) cached else null
             }
         }
         val parsed = try {
@@ -94,7 +91,8 @@ object ApkLiteInspector {
                 if (entry.size > maxBytes.toLong()) return null
                 val bytes = zip.getInputStream(entry).use { readLimitedOrNull(it, maxBytes) } ?: return null
                 val root = BinaryXml.parse(bytes)
-                CachedManifest(parseManifestSummary(root), bytes.size)
+                val splitAttr = root.attrs["split"]?.trim()?.takeIf { it.isNotEmpty() }
+                CachedManifest(parseManifestSummary(root), splitAttr, bytes.size)
             }
         } catch (e: CancellationException) {
             throw e
@@ -106,7 +104,26 @@ object ApkLiteInspector {
         synchronized(cacheLock) {
             manifestCache[key] = parsed
         }
-        return parsed.summary
+        return parsed
+    }
+
+    /**
+     * 读取 APK 中的 `AndroidManifest.xml` 摘要（含 64 位 `versionCodeMajor` 合并与有界缓存）。
+     * 文件不存在、非合法 ZIP、缺少清单或清单体积超过 [maxBytes] 时安全返回 null。
+     */
+    fun readManifestSummary(apk: File, maxBytes: Int = DEFAULT_MAX_MANIFEST_BYTES): ManifestSummary? =
+        readCachedManifest(apk, maxBytes)?.summary
+
+    /** 读取拆分包 `AndroidManifest.xml` 根 `<manifest split="...">` 属性；主包或无法解析时返回 null。 */
+    @JvmOverloads
+    fun readSplitName(apk: File, maxBytes: Int = DEFAULT_MAX_MANIFEST_BYTES): String? =
+        readCachedManifest(apk, maxBytes)?.splitName
+
+    /** 当且仅当 APK 含有可解析的 `AndroidManifest.xml` 且根 `<manifest>` 不带非空 `split` 属性时返回 true。 */
+    @JvmOverloads
+    fun isBaseApk(apk: File, maxBytes: Int = DEFAULT_MAX_MANIFEST_BYTES): Boolean {
+        val cached = readCachedManifest(apk, maxBytes) ?: return false
+        return cached.splitName == null
     }
 
     /** 从已解析的二进制 XML 根元素提取 [ManifestSummary]，完整合并 64 位 `versionCodeMajor` 与 `versionCode`。 */

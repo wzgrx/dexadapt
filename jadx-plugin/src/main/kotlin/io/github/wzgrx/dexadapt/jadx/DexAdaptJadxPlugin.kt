@@ -14,6 +14,8 @@ import io.github.wzgrx.dexadapt.MethodVariant
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.TypeRef
+import io.github.wzgrx.dexadapt.apk.ApkLiteInspector
+import io.github.wzgrx.dexadapt.apk.ApkSet
 import io.github.wzgrx.dexadapt.dexlib.DexIndex
 import io.github.wzgrx.dexadapt.resolve.DexDigest
 import io.github.wzgrx.dexadapt.resolve.MultiSource
@@ -409,6 +411,23 @@ class DexAdaptJadxPlugin : JadxPlugin {
 
             if (collectedApks.isEmpty() && collectedDexes.isEmpty()) {
                 if (bundleArchive != null) {
+                    val extractedCodeApks = try {
+                        ApkSet.open(bundleArchive).files.filter(::isZipWithDex)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: VirtualMachineError) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    if (extractedCodeApks.isNotEmpty()) {
+                        val orderedFromBundle = orderCodeApks(extractedCodeApks)
+                        return InputSummary(
+                            codeInputs = orderedFromBundle,
+                            isSplitSetup = true,
+                            hint = "提示：已自动解包并合并 ${bundleArchive.name}（共 ${orderedFromBundle.size} 个带代码拆分包）。",
+                        )
+                    }
                     return InputSummary(
                         codeInputs = emptyList(),
                         isSplitSetup = true,
@@ -439,7 +458,7 @@ class DexAdaptJadxPlugin : JadxPlugin {
             if (orderedApks.size == 1) {
                 val single = orderedApks.single()
                 val looksSplit = SPLIT_NAME_HINT.matches(single.name) ||
-                    (single.isFile && !hasManifest(single) && isZipWithDex(single))
+                    (single.isFile && (ApkLiteInspector.readSplitName(single) != null || (!hasManifest(single) && isZipWithDex(single))))
                 val hint = if (looksSplit) {
                     "提示：当前仅打开了单个拆分包 ${single.name}，跨拆包引用可能缺失；建议在 jadx 中同时添加 base.apk 及所有带代码 split_*.apk。"
                 } else {
@@ -453,6 +472,8 @@ class DexAdaptJadxPlugin : JadxPlugin {
         private fun orderCodeApks(apks: List<File>): List<File> {
             val withDex = apks.filter(::isZipWithDex).ifEmpty { apks }
             val base = withDex.firstOrNull { it.name.equals("base.apk", ignoreCase = true) }
+                ?: withDex.firstOrNull { it.name.equals("base-master.apk", ignoreCase = true) }
+                ?: withDex.firstOrNull(ApkLiteInspector::isBaseApk)
                 ?: withDex.firstOrNull(::hasManifest)
                 ?: withDex.firstOrNull()
                 ?: return emptyList()

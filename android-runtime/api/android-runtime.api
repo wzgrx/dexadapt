@@ -101,6 +101,39 @@ public final class io/github/wzgrx/dexadapt/android/AndroidHostAdapterCoordinato
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/github/wzgrx/dexadapt/android/AndroidMultiUser {
+	public static final field FIRST_APPLICATION_UID I
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/android/AndroidMultiUser;
+	public static final field LAST_APPLICATION_UID I
+	public static final field PER_USER_RANGE I
+	public final fun appIdOf (I)I
+	public final fun authorityWithUser (Ljava/lang/String;I)Ljava/lang/String;
+	public final fun candidateProviderAuthorities (Ljava/lang/String;I)Ljava/util/List;
+	public final fun candidateProviderAuthorities (Ljava/lang/String;II)Ljava/util/List;
+	public static synthetic fun candidateProviderAuthorities$default (Lio/github/wzgrx/dexadapt/android/AndroidMultiUser;Ljava/lang/String;IIILjava/lang/Object;)Ljava/util/List;
+	public final fun isApplicationUid (I)Z
+	public final fun isSameApp (II)Z
+	public final fun isSameApp (IIZ)Z
+	public static synthetic fun isSameApp$default (Lio/github/wzgrx/dexadapt/android/AndroidMultiUser;IIZILjava/lang/Object;)Z
+	public final fun isSecondaryUser (I)Z
+	public final fun parseAuthority (Ljava/lang/String;)Lio/github/wzgrx/dexadapt/android/AndroidMultiUser$ParsedAuthority;
+	public final fun uidForUser (II)I
+	public final fun userIdOf (I)I
+}
+
+public final class io/github/wzgrx/dexadapt/android/AndroidMultiUser$ParsedAuthority {
+	public fun <init> (Ljava/lang/Integer;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/Integer;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/Integer;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/android/AndroidMultiUser$ParsedAuthority;
+	public static synthetic fun copy$default (Lio/github/wzgrx/dexadapt/android/AndroidMultiUser$ParsedAuthority;Ljava/lang/Integer;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/android/AndroidMultiUser$ParsedAuthority;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAuthority ()Ljava/lang/String;
+	public final fun getUserId ()Ljava/lang/Integer;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public abstract interface class io/github/wzgrx/dexadapt/android/CatalogScanRunner {
 	public abstract fun scan (Ljava/util/List;Lio/github/wzgrx/dexadapt/runtime/HostCodeIdentity;Lio/github/wzgrx/dexadapt/Catalog;Ljava/util/Set;Lio/github/wzgrx/dexadapt/SymbolTable;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)Lio/github/wzgrx/dexadapt/SymbolTable;
 }
@@ -110,9 +143,18 @@ public final class io/github/wzgrx/dexadapt/android/DigestChannel {
 	public static final field METHOD Ljava/lang/String;
 	public static final field NAME Ljava/lang/String;
 	public final fun request (Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Ljava/lang/String;
+	public final fun request (Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;
+	public final fun request (Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)Ljava/lang/String;
+	public final fun request (Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/Integer;)Ljava/lang/String;
+	public final fun request (Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/Integer;Lkotlin/jvm/functions/Function1;)Ljava/lang/String;
 	public static synthetic fun request$default (Lio/github/wzgrx/dexadapt/android/DigestChannel;Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String;
+	public static synthetic fun request$default (Lio/github/wzgrx/dexadapt/android/DigestChannel;Landroid/content/Context;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/Integer;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String;
 	public final fun setExecutor (Ljava/util/concurrent/Executor;)V
 	public final fun trustedUid (Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Integer;
+	public final fun trustedUid (Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Integer;
+	public final fun trustedUid (Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;)Ljava/lang/Integer;
+	public static synthetic fun trustedUid$default (Lio/github/wzgrx/dexadapt/android/DigestChannel;Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;ILjava/lang/Object;)Ljava/lang/Integer;
+	public final fun verifyArchiveCertificate (Landroid/content/pm/PackageManager;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z
 }
 
 public final class io/github/wzgrx/dexadapt/android/DynamicDexAdapter : java/lang/AutoCloseable {
@@ -281,6 +323,11 @@ public final class io/github/wzgrx/dexadapt/android/HostVersion {
 	public final fun installation (JLjava/util/List;)Lio/github/wzgrx/dexadapt/runtime/InstalledDexIdentityCache$Installation;
 	public final fun installation (JLjava/util/List;J)Lio/github/wzgrx/dexadapt/runtime/InstalledDexIdentityCache$Installation;
 	public static synthetic fun installation$default (Lio/github/wzgrx/dexadapt/android/HostVersion;JLjava/util/List;JILjava/lang/Object;)Lio/github/wzgrx/dexadapt/runtime/InstalledDexIdentityCache$Installation;
+	public final fun installationIdentity (Ljava/lang/String;)Ljava/lang/String;
+	public final fun installationIdentity (Ljava/lang/String;Landroid/content/Context;)Ljava/lang/String;
+	public final fun installationIdentity (Ljava/lang/String;Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun installationIdentity$default (Lio/github/wzgrx/dexadapt/android/HostVersion;Ljava/lang/String;Landroid/content/Context;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun installationIdentityOfFiles (Ljava/util/List;J)Ljava/lang/String;
 	public final fun ownContext (Ljava/lang/String;)Landroid/content/Context;
 	public static synthetic fun ownContext$default (Lio/github/wzgrx/dexadapt/android/HostVersion;Ljava/lang/String;ILjava/lang/Object;)Landroid/content/Context;
 	public final fun readVersionCode (Ljava/lang/String;)Ljava/lang/Long;
@@ -557,5 +604,6 @@ public final class io/github/wzgrx/dexadapt/android/StageChannel$Publisher {
 
 public final class io/github/wzgrx/dexadapt/android/StageChannel$Receiver : android/os/Binder {
 	public fun <init> (ILkotlin/jvm/functions/Function1;)V
+	public fun <init> (IZLkotlin/jvm/functions/Function1;)V
 }
 

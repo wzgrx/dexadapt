@@ -68,6 +68,57 @@ object HostVersion {
         return SymbolTable.apkIdentity(file.absolutePath, file.length(), file.lastModified())
     }
 
+    /**
+     * 生成覆盖 `base.apk` + 全部已安装 `splitSourceDirs` 的完整安装身份指纹：
+     * - 单包应用与 [apkIdentity] 完全等价；
+     * - Split-APK 应用把主包与全部已安装拆分包的 `(canonicalPath, length, lastModified)` 稳定排序编码，
+     *   当动态特性拆分包（Feature Split）单独热更新而 `base.apk` 未变时立即触发身份变更。
+     */
+    @JvmOverloads
+    fun installationIdentity(
+        packageName: String,
+        context: Context? = ownContext(packageName),
+        fallbackSourceDir: String? = null,
+    ): String? {
+        if (context != null && packageName.isNotBlank()) {
+            val pkgInfo = HostApkInspector.getPackageInfoCompat(context.packageManager, packageName)
+            val appInfo = pkgInfo?.applicationInfo
+            val sourceDir = appInfo?.sourceDir?.takeIf { it.isNotBlank() }
+            if (pkgInfo != null && sourceDir != null) {
+                val baseApk = File(sourceDir)
+                if (baseApk.isFile) {
+                    val splits = appInfo.splitSourceDirs.orEmpty()
+                        .asSequence()
+                        .filter { it.isNotBlank() }
+                        .map(::File)
+                        .filter { it.isFile }
+                        .sortedBy { it.name }
+                        .toList()
+                    return installationIdentityOfFiles(listOf(baseApk) + splits, pkgInfo.lastUpdateTime)
+                }
+            }
+        }
+        val path = fallbackSourceDir?.takeIf { it.isNotBlank() } ?: return null
+        val file = File(path)
+        if (!file.isFile) return null
+        return installationIdentityOfFiles(listOf(file), file.lastModified())
+    }
+
+    /** 纯文件列表的确定性安装身份构建器（单文件保持与 [SymbolTable.apkIdentity] 一致，多拆包拼接排序后的拆包尺寸与修改时间）。 */
+    fun installationIdentityOfFiles(files: List<File>, lastUpdateTime: Long): String? {
+        val valid = files.filter { it.isFile }
+        if (valid.isEmpty()) return null
+        if (valid.size == 1) {
+            val single = valid.single()
+            return SymbolTable.apkIdentity(single.absolutePath, single.length(), lastUpdateTime)
+        }
+        val base = valid.first()
+        val splitsPart = valid.drop(1)
+            .sortedBy { it.name }
+            .joinToString(";") { f -> "${f.name}:${f.length()}:${f.lastModified()}" }
+        return "${SymbolTable.apkIdentity(base.absolutePath, base.length(), lastUpdateTime)}|splits=$splitsPart"
+    }
+
     /** 构造 [InstalledDexIdentityCache.Installation]，自动筛除不含 `classes*.dex` 的纯资源/ABI 拆分包。 */
     @JvmOverloads
     fun installation(

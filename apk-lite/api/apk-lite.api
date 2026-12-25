@@ -4,11 +4,17 @@ public final class io/github/wzgrx/dexadapt/apk/ApkLiteInspector {
 	public final fun clearCache ()V
 	public final fun codeApks (Ljava/util/List;)Ljava/util/List;
 	public final fun hasDex (Ljava/io/File;)Z
+	public final fun isBaseApk (Ljava/io/File;)Z
+	public final fun isBaseApk (Ljava/io/File;I)Z
+	public static synthetic fun isBaseApk$default (Lio/github/wzgrx/dexadapt/apk/ApkLiteInspector;Ljava/io/File;IILjava/lang/Object;)Z
 	public final fun parseManifestSummary (Lio/github/wzgrx/dexadapt/apk/XmlElement;)Lio/github/wzgrx/dexadapt/apk/ManifestSummary;
 	public final fun readManifestSummary (Ljava/io/File;I)Lio/github/wzgrx/dexadapt/apk/ManifestSummary;
 	public static synthetic fun readManifestSummary$default (Lio/github/wzgrx/dexadapt/apk/ApkLiteInspector;Ljava/io/File;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/ManifestSummary;
 	public final fun readResources (Ljava/io/File;I)Lio/github/wzgrx/dexadapt/apk/ArscTable;
 	public static synthetic fun readResources$default (Lio/github/wzgrx/dexadapt/apk/ApkLiteInspector;Ljava/io/File;IILjava/lang/Object;)Lio/github/wzgrx/dexadapt/apk/ArscTable;
+	public final fun readSplitName (Ljava/io/File;)Ljava/lang/String;
+	public final fun readSplitName (Ljava/io/File;I)Ljava/lang/String;
+	public static synthetic fun readSplitName$default (Lio/github/wzgrx/dexadapt/apk/ApkLiteInspector;Ljava/io/File;IILjava/lang/Object;)Ljava/lang/String;
 }
 
 public final class io/github/wzgrx/dexadapt/apk/ApkSet {
@@ -208,6 +214,7 @@ public final class io/github/wzgrx/dexadapt/apk/ArscTable$Companion {
 }
 
 public final class io/github/wzgrx/dexadapt/apk/ArscTableKt {
+	public static final fun unwrapArsc (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;)Lio/github/wzgrx/dexadapt/resolve/SymbolSource;
 	public static final fun withArsc (Lio/github/wzgrx/dexadapt/resolve/SymbolSource;Lio/github/wzgrx/dexadapt/apk/ArscTable;)Lio/github/wzgrx/dexadapt/resolve/SymbolSource;
 }
 

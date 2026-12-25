@@ -1574,6 +1574,23 @@ public final class io/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifie
 	public static synthetic fun shouldBlockRegistration$default (Lio/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier;I[Ljava/lang/StackTraceElement;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Z
 }
 
+public final class io/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier$CompiledPolicy {
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;)V
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;)V
+	public synthetic fun <init> (Ljava/util/Set;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun isAdClass (Ljava/lang/String;)Z
+	public final fun isExemptClass (Ljava/lang/String;)Z
+	public final fun shouldBlock (ILjava/lang/Iterable;)Z
+	public final fun shouldBlock (ILjava/lang/Iterable;Ljava/lang/String;)Z
+	public final fun shouldBlock (ILjava/lang/Iterable;Ljava/lang/String;Z)Z
+	public final fun shouldBlock (I[Ljava/lang/StackTraceElement;)Z
+	public final fun shouldBlock (I[Ljava/lang/StackTraceElement;Ljava/lang/String;)Z
+	public final fun shouldBlock (I[Ljava/lang/StackTraceElement;Ljava/lang/String;Z)Z
+	public static synthetic fun shouldBlock$default (Lio/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier$CompiledPolicy;ILjava/lang/Iterable;Ljava/lang/String;ZILjava/lang/Object;)Z
+	public static synthetic fun shouldBlock$default (Lio/github/wzgrx/dexadapt/runtime/stealth/AdSdkSensorClassifier$CompiledPolicy;I[Ljava/lang/StackTraceElement;Ljava/lang/String;ZILjava/lang/Object;)Z
+}
+
 public final class io/github/wzgrx/dexadapt/runtime/stealth/BuiltinStealthPackages {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/stealth/BuiltinStealthPackages;
 	public final fun getDEFAULT ()Ljava/util/Set;
@@ -1595,6 +1612,20 @@ public final class io/github/wzgrx/dexadapt/runtime/stealth/EnvironmentConcealme
 	public final fun spoofSettingsString (Ljava/lang/String;Ljava/lang/String;ZZLjava/util/Set;)Ljava/lang/String;
 	public final fun spoofSettingsString (Ljava/lang/String;Ljava/lang/String;ZZLjava/util/Set;Ljava/lang/String;)Ljava/lang/String;
 	public static synthetic fun spoofSettingsString$default (Lio/github/wzgrx/dexadapt/runtime/stealth/EnvironmentConcealmentPolicy;Ljava/lang/String;Ljava/lang/String;ZZLjava/util/Set;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+}
+
+public final class io/github/wzgrx/dexadapt/runtime/stealth/PackageConcealmentPolicy {
+	public static final field DEFAULT_SENTINEL_SUFFIX Ljava/lang/String;
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/runtime/stealth/PackageConcealmentPolicy;
+	public final fun filterList (Ljava/util/List;Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Lkotlin/jvm/functions/Function1;)Ljava/util/List;
+	public final fun sentinelPackageFor (Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun sentinelPackageFor$default (Lio/github/wzgrx/dexadapt/runtime/stealth/PackageConcealmentPolicy;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun shouldConcealIntent (Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Ljava/lang/String;Ljava/lang/String;)Z
+	public final fun shouldConcealIntent (Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z
+	public static synthetic fun shouldConcealIntent$default (Lio/github/wzgrx/dexadapt/runtime/stealth/PackageConcealmentPolicy;Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
+	public final fun shouldConcealPackage (Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Ljava/lang/String;)Z
+	public final fun shouldConcealPackage (Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Ljava/lang/String;Ljava/lang/String;)Z
+	public static synthetic fun shouldConcealPackage$default (Lio/github/wzgrx/dexadapt/runtime/stealth/PackageConcealmentPolicy;Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
 }
 
 public final class io/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer {

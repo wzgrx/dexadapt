@@ -1,12 +1,12 @@
 # DexAdapt · Android / LSPosed 通用版本适配工具链与运行时库
 
-[![Release](https://img.shields.io/badge/release-v0.22.0-0B6E69)](https://github.com/wzgrx/dexadapt/releases/tag/v0.22.0)
+[![Release](https://img.shields.io/badge/release-v0.23.0-0B6E69)](https://github.com/wzgrx/dexadapt/releases/tag/v0.23.0)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF)](#开发与本地门禁)
 [![ABI](https://img.shields.io/badge/Kotlin%20ABI-8%2F8%20%E9%9B%B6%E7%A0%B4%E5%9D%8F-2EA043)](docs/SUPPORT_TIERS.md)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20102-A95728)](#在模块里接入)
 [![Modules](https://img.shields.io/badge/modules-15%20(%E5%90%AB%20BOM)-2088FF)](#15-个模块与分级总览)
 
-> 当前版本 **[v0.22.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.22.0)** · 完整版本历史见 [CHANGELOG.md](CHANGELOG.md) · 支持分级与格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)。
+> 当前版本 **[v0.23.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.23.0)** · 完整版本历史见 [CHANGELOG.md](CHANGELOG.md) · 支持分级与格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)。
 
 **DexAdapt** 是面向 Android / LSPosed / Xposed 模块的**通用版本适配工具链、双引擎符号解析器与宿主防崩运行时库**。  
 不写脆弱的混淆类名，改用稳定的语义与结构特征描述 Hook 点——**唯一命中才绑定，多命中、零命中绝不瞎猜**：电脑端离线生成内置表并分析版本差异，用户手机上宿主升级后本机热适配无缝接管，无需等模块发版。
@@ -22,12 +22,12 @@ flowchart LR
 
 ---
 
-## v0.22.0 核心亮点
+## v0.23.0 核心亮点
 
-- **后台静默升级预适配**：`AutoAdaptCoordinator` 与 `PackageUpgradePreAdapter` 下沉至 `:runtime` / `:android-runtime`，模块进程存活期间收到宿主安装/升级广播即通过 `goAsync()` 异步窗口或下游持久化调度器按单飞策略预生成符号表，并结合模块启动/前台补偿巡检、连续广播合并、失败自愈与马甲换包动态映射形成完整闭环。
-- **Flutter Dart AOT 轻量特征码定位**：`:apk-lite`（零 `apksig` 依赖）新增 `Arm64AotSignatureScanner`，支持掩码指令特征码与 `.rodata` → `ADRP+ADD/LDR` → 函数序言 → `BL` 调用链唯一锚定，多重命中或缺失严格 fail-closed。
-- **反检测与摇一摇广告传感器护盾**：新增零正则 128 槽 ASCII 分桶 `StackTraceSanitizer`、`AdSdkSensorClassifier`（覆盖 2026 主流商业广告 SDK 摇一摇/扭一扭传感器识别与业务豁免）、`EnvironmentConcealmentPolicy` 与 `StealthHookInstaller`。
-- **API 102 与黑匣子基座**：libxposed API 102 默认 `PASSTHROUGH` 异常透传，`BlackBoxFlightRecorder` 提供日志容量统计与分类清理，DexKit 提供确定性 `uniqueOrNull()` / `nonSyntheticUniqueOrNull()`。
+- **内存 `ClassLoader` 兜底修复与多用户/分身感知**：修复 `HostDexKitAdaptEngine` 物理包不可读回退 `classloader_memory` 时的身份校验冲突并支持免加载 `libdexkit` 冷缓存快查（`ofClassLoaderFilesOrNull`）；新增 `AndroidMultiUser` 与跨用户 `<userId>@<authority>` 票据/阶段通知认证，原生适配双开（`999`）与工作资料进程。
+- **Split-APK / `.xapk` 真主包识别与清单合并**：基于二进制 `AndroidManifest.xml` 无 `split` 属性精准锁定主包，自动合并动态特性拆包权限/组件，JADX 插件支持直开 `.apks` / `.xapk` / `.apkm` 自动解包索引。
+- **包可见性护盾下沉与 2026 全球/国内广告传感器分桶**：新增 `PackageConcealmentPolicy`、`StealthHookInstaller.installPackageManagerShield` 与预编译零分配 `AdSdkSensorClassifier.CompiledPolicy`（覆盖 Google Play 全球主流商业广告 SDK 与 2026 国内聚合摇一摇 SDK），修复 `com.google.android.hmal` 伪装包名过滤并实现 `/proc/self/maps` 零分配切片清洗。
+- **全引擎 Warm-Start 贯通与 `Suggester` 5x–15x 提速**：`DexIndex` 与 `withArsc` 实现 `CandidateLookup`，补齐 `withArsc` 单包与 `MultiSource` 拆包跨类 `calledBy` / `readIn` / `writeIn` 自动合成并共享单次求解会话；开源库指纹库扩充至 43 项。
 
 8 个公开库保留既有签名，解析器摘要保持不变。BOM 继续统一管理版本，接入方式见[在模块里接入](#在模块里接入)。
 
@@ -54,7 +54,7 @@ flowchart LR
 | **多版本稳健度与审计** | `matrix` · `audit` | 多版本矩阵、单点依赖余量分析、Dexlib ↔ DexKit 一致性核验、原生符号与关键路径审计门禁 |
 | **手机端自动热适配** | `runtime` · `android-runtime` · `dexkit` | 内置表直连 → Warm-Start 增量补扫 → 分阶段热替换；按四维身份（包名 / 版本码 / 完整 DEX 摘要 / 引擎指纹）严格校验，绝不误用错表 |
 | **宿主防崩与熔断** | `hooks` | `SafeHook`（自动熔断）、`ActiveHookStack`、`CrashGuard`、`FeatureQuarantineStore`、`BlackBoxFlightRecorder`、`BootGuard`、`MainThreadAnrWatchdog` |
-| **开源库版本与类还原** | `libs` | 识别 31 个主流开源库（含 OkHttp / Retrofit / Coil / Ktor / Room / MMKV 等）版本与包名重定位，还原混淆类对应关系 |
+| **开源库版本与类还原** | `libs` | 识别 43 个主流开源库（含 OkHttp / Retrofit / Coil / Ktor / Room / MMKV / Tink / gRPC / Hilt 等）版本与包名重定位，还原混淆类对应关系 |
 | **AI Agent 自动化协作** | `mcp` · `--envelope` | 全部核心能力封装为标准 MCP 工具与 `MachineEnvelope` 机器信封，支持长任务进度上报与子进程隔离 |
 
 ---
@@ -92,7 +92,7 @@ flowchart LR
 ```kotlin
 // settings.gradle.kts（如需源码复合构建，可追加 includeBuild("../dexadapt")）
 dependencies {
-    implementation(platform("io.github.wzgrx.dexadapt:dexadapt-bom:0.22.0"))
+    implementation(platform("io.github.wzgrx.dexadapt:dexadapt-bom:0.23.0"))
     implementation("io.github.wzgrx.dexadapt:dexadapt-core")
     implementation("io.github.wzgrx.dexadapt:dexadapt-runtime")
     implementation("io.github.wzgrx.dexadapt:dexadapt-android-runtime")

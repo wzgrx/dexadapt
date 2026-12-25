@@ -1,7 +1,13 @@
 package io.github.wzgrx.dexadapt.hooks.stealth
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
 import android.content.ContentResolver
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.provider.Settings
@@ -10,6 +16,7 @@ import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
 import io.github.wzgrx.dexadapt.common.runDiagnosticCallback
 import io.github.wzgrx.dexadapt.runtime.stealth.AdSdkSensorClassifier
 import io.github.wzgrx.dexadapt.runtime.stealth.EnvironmentConcealmentPolicy
+import io.github.wzgrx.dexadapt.runtime.stealth.PackageConcealmentPolicy
 import io.github.wzgrx.dexadapt.runtime.stealth.StackTraceSanitizer
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -31,7 +38,12 @@ object StealthHookInstaller {
         fun proceed(): Any?
     }
 
-    /** 挂载策略配置（全部回调均支持运行期动态热读设置）。 */
+    /** 支持替换入参继续调用原方法的扩展钩子上下文（如 libxposed `Chain.proceed(newArgs)` / Xposed `param.args[i] = ...`）。 */
+    interface ArgumentRewritingHookInvocation : HookInvocation {
+        fun proceedWithArgs(args: Array<out Any?>): Any?
+    }
+
+    /** 挂载策略配置（全部回调均支持运行期动态热读设置；保持既有 10 参主构造器 100% 二进制兼容）。 */
     class Policy(
         val sanitizer: StackTraceSanitizer,
         val sanitizeStackTraces: () -> Boolean = { false },
@@ -43,7 +55,45 @@ object StealthHookInstaller {
         val exemptSensorPrefixes: Set<String> = emptySet(),
         val hiddenAccessibilityPackages: Set<String> = emptySet(),
         val onEvent: (kind: String) -> Unit = {},
-    )
+    ) {
+        var hidePackages: () -> Boolean = { false }
+            private set
+
+        var hostClassLoader: ClassLoader? = null
+            private set
+
+        var hostPackageName: String = "android"
+            private set
+
+        internal var packageConcealmentConfigured: Boolean = false
+            private set
+
+        /**
+         * 附加 `ApplicationPackageManager` 模块与 Root/Hook 环境包可见性隐藏策略（返回带附加配置的新 [Policy] 副本）。
+         */
+        @JvmOverloads
+        fun withPackageConcealment(
+            hidePackages: () -> Boolean,
+            hostClassLoader: ClassLoader? = null,
+            hostPackageName: String = "android",
+        ): Policy = Policy(
+            sanitizer = sanitizer,
+            sanitizeStackTraces = sanitizeStackTraces,
+            hideAccessibility = hideAccessibility,
+            hideDeveloperAndAdb = hideDeveloperAndAdb,
+            blockAdShakeSensors = blockAdShakeSensors,
+            strictBlockAllMotionSensors = strictBlockAllMotionSensors,
+            extraAdSensorPrefixes = extraAdSensorPrefixes,
+            exemptSensorPrefixes = exemptSensorPrefixes,
+            hiddenAccessibilityPackages = hiddenAccessibilityPackages,
+            onEvent = onEvent,
+        ).also { copy ->
+            copy.hidePackages = hidePackages
+            copy.hostClassLoader = hostClassLoader
+            copy.hostPackageName = hostPackageName
+            copy.packageConcealmentConfigured = true
+        }
+    }
 
     private inline fun <T> nonReentrant(
         guard: ThreadLocal<Boolean>,
@@ -144,7 +194,11 @@ object StealthHookInstaller {
             }
         }
 
-        // 2. SensorManager.registerListener 摇一摇 / 扭一扭广告传感器精准拦截
+        // 2. SensorManager.registerListener 摇一摇 / 扭一扭广告传感器精准拦截（预编译分桶零分配匹配）
+        val compiledSensorPolicy = AdSdkSensorClassifier.CompiledPolicy(
+            extraAdPrefixes = policy.extraAdSensorPrefixes,
+            exemptPrefixes = policy.exemptSensorPrefixes,
+        )
         val sensorMethods = catchingNonFatalOrNull {
             SensorManager::class.java.declaredMethods.filter { m ->
                 m.name == "registerListener" &&
@@ -162,13 +216,11 @@ object StealthHookInstaller {
                     if (!AdSdkSensorClassifier.isMotionSensor(sensor.type)) return@nonReentrant call.proceed()
                     val listenerName = call.args.firstOrNull()?.javaClass?.name
                     val frames = Thread.currentThread().stackTrace
-                    val blocked = AdSdkSensorClassifier.shouldBlockRegistration(
+                    val blocked = compiledSensorPolicy.shouldBlock(
                         sensorType = sensor.type,
                         callerFrames = frames,
                         listenerClassName = listenerName,
                         strictBlockAllMotion = policy.strictBlockAllMotionSensors(),
-                        extraAdPrefixes = policy.extraAdSensorPrefixes,
-                        exemptPrefixes = policy.exemptSensorPrefixes,
                     )
                     if (blocked) {
                         runDiagnosticCallback { policy.onEvent("shake_sensor:${sensor.type}") }
@@ -327,6 +379,289 @@ object StealthHookInstaller {
             }
         }
 
+        if (policy.packageConcealmentConfigured) {
+            installedCount += installPackageManagerShieldWithGuard(
+                inGuard = inGuard,
+                sanitizer = policy.sanitizer,
+                hidePackages = policy.hidePackages,
+                hostClassLoader = policy.hostClassLoader,
+                hostPackageName = policy.hostPackageName,
+                onEvent = policy.onEvent,
+                hookMethod = hookMethod,
+            )
+        }
+
         return installedCount
     }
+
+    /**
+     * 独立挂载 `android.app.ApplicationPackageManager` 包可见性与 `Intent` 查询隐藏护盾（兼容 Android 8–16）：
+     * - 单包/组件查询优先通过 [ArgumentRewritingHookInvocation.proceedWithArgs] 将首参替换为宿主子空间哨兵包名，
+     *   由系统原生抛出带真实调用栈的 `NameNotFoundException`；
+     * - 列表查询在未命中敏感包时零分配原样返回引用。
+     */
+    @JvmOverloads
+    fun installPackageManagerShield(
+        sanitizer: StackTraceSanitizer,
+        hidePackages: () -> Boolean,
+        hostClassLoader: ClassLoader? = null,
+        hostPackageName: String = "android",
+        targetClassOverride: Class<*>? = null,
+        onEvent: (kind: String) -> Unit = {},
+        hookMethod: (target: Method, handler: (HookInvocation) -> Any?) -> Unit,
+    ): Int = installPackageManagerShieldWithGuard(
+        inGuard = ThreadLocal(),
+        sanitizer = sanitizer,
+        hidePackages = hidePackages,
+        hostClassLoader = hostClassLoader,
+        hostPackageName = hostPackageName,
+        targetClassOverride = targetClassOverride,
+        onEvent = onEvent,
+        hookMethod = hookMethod,
+    )
+
+    private fun installPackageManagerShieldWithGuard(
+        inGuard: ThreadLocal<Boolean>,
+        sanitizer: StackTraceSanitizer,
+        hidePackages: () -> Boolean,
+        hostClassLoader: ClassLoader?,
+        hostPackageName: String,
+        targetClassOverride: Class<*>? = null,
+        onEvent: (kind: String) -> Unit,
+        hookMethod: (target: Method, handler: (HookInvocation) -> Any?) -> Unit,
+    ): Int {
+        val apmClass = targetClassOverride
+            ?: catchingNonFatalOrNull { Class.forName("android.app.ApplicationPackageManager", false, hostClassLoader) }
+            ?: catchingNonFatalOrNull { Class.forName("android.app.ApplicationPackageManager") }
+            ?: return 0
+
+        val sentinelPkg = PackageConcealmentPolicy.sentinelPackageFor(hostPackageName)
+        var count = 0
+
+        fun tryHookApm(method: Method, handler: (HookInvocation) -> Any?) {
+            if (Modifier.isAbstract(method.modifiers)) return
+            val ok = catchingNonFatalOrNull {
+                hookMethod(method, handler)
+                true
+            } == true
+            if (ok) count++
+        }
+
+        val methods = catchingNonFatalOrNull { apmClass.declaredMethods.toList() }.orEmpty()
+
+        val stringLookupNames = setOf(
+            "getPackageInfo",
+            "getPackageInfoAsUser",
+            "getApplicationInfo",
+            "getApplicationInfoAsUser",
+            "getPackageGids",
+            "getPackageUid",
+            "getPackageUidAsUser",
+            "getInstallerPackageName",
+            "getInstallSourceInfo",
+        )
+        for (m in methods.filter { it.name in stringLookupNames && it.parameterTypes.firstOrNull() == String::class.java }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    if (!hidePackages()) return@nonReentrant call.proceed()
+                    val pkg = call.args.firstOrNull() as? String ?: return@nonReentrant call.proceed()
+                    if (!PackageConcealmentPolicy.shouldConcealPackage(sanitizer, pkg, sentinelPkg)) {
+                        return@nonReentrant call.proceed()
+                    }
+                    runDiagnosticCallback { onEvent("pm_lookup:${m.name}") }
+                    if (call is ArgumentRewritingHookInvocation) {
+                        val rewritten = Array<Any?>(call.args.size) { idx -> if (idx == 0) sentinelPkg else call.args[idx] }
+                        call.proceedWithArgs(rewritten)
+                    } else if (m.name == "getInstallerPackageName") {
+                        null
+                    } else {
+                        throw PackageManager.NameNotFoundException(pkg)
+                    }
+                }
+            }
+        }
+
+        val componentLookupNames = setOf("getActivityInfo", "getServiceInfo", "getReceiverInfo", "getProviderInfo")
+        for (m in methods.filter { it.name in componentLookupNames && it.parameterTypes.firstOrNull() == ComponentName::class.java }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    if (!hidePackages()) return@nonReentrant call.proceed()
+                    val comp = call.args.firstOrNull() as? ComponentName ?: return@nonReentrant call.proceed()
+                    if (!PackageConcealmentPolicy.shouldConcealPackage(sanitizer, comp.packageName, sentinelPkg)) {
+                        return@nonReentrant call.proceed()
+                    }
+                    runDiagnosticCallback { onEvent("pm_component:${m.name}") }
+                    if (call is ArgumentRewritingHookInvocation) {
+                        val rewrittenComp = ComponentName(sentinelPkg, comp.className)
+                        val rewritten = Array<Any?>(call.args.size) { idx -> if (idx == 0) rewrittenComp else call.args[idx] }
+                        call.proceedWithArgs(rewritten)
+                    } else {
+                        throw PackageManager.NameNotFoundException(comp.flattenToString())
+                    }
+                }
+            }
+        }
+
+        val launchIntentNames = setOf("getLaunchIntentForPackage", "getLeanbackLaunchIntentForPackage")
+        for (m in methods.filter { it.name in launchIntentNames && it.parameterTypes.firstOrNull() == String::class.java }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    if (!hidePackages()) return@nonReentrant call.proceed()
+                    val pkg = call.args.firstOrNull() as? String ?: return@nonReentrant call.proceed()
+                    if (!PackageConcealmentPolicy.shouldConcealPackage(sanitizer, pkg, sentinelPkg)) {
+                        return@nonReentrant call.proceed()
+                    }
+                    runDiagnosticCallback { onEvent("pm_launch:${m.name}") }
+                    null
+                }
+            }
+        }
+
+        val installedPkgNames = setOf("getInstalledPackages", "getInstalledPackagesAsUser")
+        for (m in methods.filter { it.name in installedPkgNames }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    val raw = call.proceed()
+                    if (!hidePackages() || raw !is List<*>) return@nonReentrant raw
+                    val filtered = PackageConcealmentPolicy.filterList(raw, sanitizer) { (it as? PackageInfo)?.packageName }
+                    if (filtered !== raw) {
+                        runDiagnosticCallback { onEvent("pm_list:${m.name}") }
+                    }
+                    filtered
+                }
+            }
+        }
+
+        val installedAppNames = setOf("getInstalledApplications", "getInstalledApplicationsAsUser")
+        for (m in methods.filter { it.name in installedAppNames }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    val raw = call.proceed()
+                    if (!hidePackages() || raw !is List<*>) return@nonReentrant raw
+                    val filtered = PackageConcealmentPolicy.filterList(raw, sanitizer) { (it as? ApplicationInfo)?.packageName }
+                    if (filtered !== raw) {
+                        runDiagnosticCallback { onEvent("pm_list:${m.name}") }
+                    }
+                    filtered
+                }
+            }
+        }
+
+        val queryIntentNames = setOf(
+            "queryIntentActivities",
+            "queryIntentActivitiesAsUser",
+            "queryIntentServices",
+            "queryIntentServicesAsUser",
+            "queryBroadcastReceivers",
+            "queryBroadcastReceiversAsUser",
+            "queryIntentContentProviders",
+            "queryIntentContentProvidersAsUser",
+            "queryIntentActivityOptions",
+        )
+        for (m in methods.filter { it.name in queryIntentNames }) {
+            val intentIdx = m.parameterTypes.indexOfFirst { it == Intent::class.java }
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    if (!hidePackages()) return@nonReentrant call.proceed()
+                    val intent = if (intentIdx >= 0) call.args.getOrNull(intentIdx) as? Intent else null
+                    if (intent != null && PackageConcealmentPolicy.shouldConcealIntent(
+                            sanitizer = sanitizer,
+                            intentPackage = intent.`package`,
+                            componentPackage = intent.component?.packageName,
+                            sentinelPackage = sentinelPkg,
+                        )
+                    ) {
+                        runDiagnosticCallback { onEvent("pm_query_shortcircuit:${m.name}") }
+                        return@nonReentrant emptyList<ResolveInfo>()
+                    }
+                    val raw = call.proceed()
+                    if (raw !is List<*>) return@nonReentrant raw
+                    val filtered = PackageConcealmentPolicy.filterList(raw, sanitizer) { item ->
+                        resolveInfoPackage(item as? ResolveInfo)
+                    }
+                    if (filtered !== raw) {
+                        runDiagnosticCallback { onEvent("pm_query_filtered:${m.name}") }
+                    }
+                    filtered
+                }
+            }
+        }
+
+        val resolveSingleNames = setOf(
+            "resolveActivity",
+            "resolveActivityAsUser",
+            "resolveService",
+            "resolveServiceAsUser",
+        )
+        for (m in methods.filter { it.name in resolveSingleNames && it.parameterTypes.firstOrNull() == Intent::class.java }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    if (!hidePackages()) return@nonReentrant call.proceed()
+                    val intent = call.args.firstOrNull() as? Intent
+                    if (intent != null && PackageConcealmentPolicy.shouldConcealIntent(
+                            sanitizer = sanitizer,
+                            intentPackage = intent.`package`,
+                            componentPackage = intent.component?.packageName,
+                            sentinelPackage = sentinelPkg,
+                        )
+                    ) {
+                        runDiagnosticCallback { onEvent("pm_resolve_shortcircuit:${m.name}") }
+                        return@nonReentrant null
+                    }
+                    val raw = call.proceed()
+                    val pkg = resolveInfoPackage(raw as? ResolveInfo)
+                    if (PackageConcealmentPolicy.shouldConcealPackage(sanitizer, pkg, sentinelPkg)) {
+                        runDiagnosticCallback { onEvent("pm_resolve_hidden:${m.name}") }
+                        null
+                    } else {
+                        raw
+                    }
+                }
+            }
+        }
+
+        val resolveProviderNames = setOf("resolveContentProvider", "resolveContentProviderAsUser")
+        for (m in methods.filter { it.name in resolveProviderNames && it.parameterTypes.firstOrNull() == String::class.java }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    val raw = call.proceed()
+                    if (!hidePackages()) return@nonReentrant raw
+                    val providerPkg = (raw as? android.content.pm.ProviderInfo)?.packageName
+                    if (PackageConcealmentPolicy.shouldConcealPackage(sanitizer, providerPkg, sentinelPkg)) {
+                        runDiagnosticCallback { onEvent("pm_provider_hidden:${m.name}") }
+                        null
+                    } else {
+                        raw
+                    }
+                }
+            }
+        }
+
+        for (m in methods.filter {
+            it.name == "checkPermission" &&
+                it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == String::class.java &&
+                it.parameterTypes[1] == String::class.java
+        }) {
+            tryHookApm(m) { call ->
+                nonReentrant(inGuard, { call.proceed() }) {
+                    if (!hidePackages()) return@nonReentrant call.proceed()
+                    val pkg = call.args.getOrNull(1) as? String
+                    if (PackageConcealmentPolicy.shouldConcealPackage(sanitizer, pkg, sentinelPkg)) {
+                        runDiagnosticCallback { onEvent("pm_check_permission") }
+                        PackageManager.PERMISSION_DENIED
+                    } else {
+                        call.proceed()
+                    }
+                }
+            }
+        }
+
+        return count
+    }
+
+    private fun resolveInfoPackage(info: ResolveInfo?): String? =
+        info?.activityInfo?.packageName
+            ?: info?.serviceInfo?.packageName
+            ?: info?.providerInfo?.packageName
 }
