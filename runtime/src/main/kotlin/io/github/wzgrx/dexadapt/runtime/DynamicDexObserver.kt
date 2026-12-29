@@ -105,12 +105,14 @@ class DynamicDexObserver(
         for (reg in listeners) {
             try {
                 reg.listener.onObserved(event)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 // 只读观测回调异常不影响宿主
+            } catch (_: LinkageError) {
             }
         }
         return event

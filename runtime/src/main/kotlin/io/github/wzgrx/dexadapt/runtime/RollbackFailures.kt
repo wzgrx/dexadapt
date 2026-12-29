@@ -11,7 +11,7 @@ internal object RollbackFailures {
         if (primary === secondary) return
         try {
             primary.addSuppressed(secondary)
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // 极端情况下（如自定义不可变 Throwable）绝不因 addSuppressed 覆盖主异常
         }
     }

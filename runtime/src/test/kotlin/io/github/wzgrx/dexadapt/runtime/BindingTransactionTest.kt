@@ -3,6 +3,8 @@ package io.github.wzgrx.dexadapt.runtime
 import io.github.wzgrx.dexadapt.*
 import org.junit.Test
 import org.junit.Assert.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class BindingTransactionTest {
     private fun table(name: String) = SymbolTable(1,"same-code",mapOf("method" to Resolved.Method("Owner",name,emptyList(),"void")),packageName="pkg")
@@ -45,12 +47,57 @@ class BindingTransactionTest {
             val captured=linker.captureReads { linker.clazz(symbol) }
             assertEquals(Int::class.javaObjectType,captured.value);assertEquals(setOf("x"),captured.ids)
             assertEquals(String::class.java,linker.clazz(symbol))
-            // 新进入的嵌套Hook读新表，返回后外层进行中的调用仍读旧表。
-            linker.withSnapshot { assertEquals(Int::class.javaObjectType,linker.clazz(symbol)) }
+            linker.withSnapshot {
+                assertSame(old, linker.table)
+                assertEquals(String::class.java, linker.clazz(symbol))
+            }
             assertEquals(String::class.java,linker.clazz(symbol))
         }
         assertEquals(Int::class.javaObjectType,linker.clazz(symbol))
     }
+    @Test fun `叠加事务提交和回滚都不会覆盖并发换表`() {
+        for (commit in listOf(true, false)) {
+            val old = table("old")
+            val next = table("new").copy(catalog = "new")
+            val linker = SymbolLinker(old, javaClass.classLoader)
+            val node = Node("feature", setOf("method")) { commit || linker.table === old }
+            val started = CountDownLatch(1)
+            val done = CountDownLatch(1)
+            val writer = Thread {
+                started.countDown()
+                linker.replace(next, preserveOverlays = true)
+                done.countDown()
+            }
+            val result = linker.mergeOverlayWithTransaction(table("patch"), "patch", listOf(node)) { paused ->
+                if (paused) {
+                    assertTrue(linker.activeOverlays().isEmpty())
+                    writer.start()
+                    assertTrue(started.await(2, TimeUnit.SECONDS))
+                    assertFalse(done.await(100, TimeUnit.MILLISECONDS))
+                }
+            }
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            assertEquals(commit, result.applied)
+            assertEquals(if (commit) setOf("patch") else emptySet<String>(), linker.activeOverlays())
+            assertEquals("new", linker.table?.catalog)
+            assertEquals(if (commit) table("patch").entries else next.entries, linker.table?.entries)
+        }
+    }
+
+    @Test fun `覆盖符号清除旧元数据且交付更新不能重新带入`() {
+        val base = table("old").copy(
+            dexProofs = mapOf("method" to DexProof("classes.dex", "a".repeat(64))),
+            confidenceScores = mapOf("method" to 0.8),
+            deoptimizeCallers = mapOf("method" to listOf("Owner#call()void")),
+        )
+        val linker = SymbolLinker(base, javaClass.classLoader)
+        val merged = linker.mergeOverlay(table("new"), "patch")
+        assertEquals(table("new"), merged)
+        assertFalse(linker.updateDelivery(merged, merged.copy(dexProofs = base.dexProofs)))
+        assertFalse(linker.updateDelivery(merged, merged.copy(notApplicable = setOf("other"))))
+        assertSame(base, linker.removeOverlay("patch"))
+    }
+
     @Test fun `removed target may cleanly disable a feature without rejecting other bindings`() {
         val old=table("a")
         var current: SymbolTable?=old

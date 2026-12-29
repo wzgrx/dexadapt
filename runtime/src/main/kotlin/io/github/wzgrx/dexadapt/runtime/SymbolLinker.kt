@@ -7,7 +7,6 @@ import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.SymbolTable
-import io.github.wzgrx.dexadapt.isStagedPartial
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
@@ -85,7 +84,8 @@ class SymbolLinker(
     private val extraLoaders = ArrayList<LoaderEntry>()
 
     private var baseTable: SymbolTable? = table
-    private val overlays = LinkedHashMap<String, SymbolTable>()
+    private val writeLock = Any()
+    private var overlays = LinkedHashMap<String, SymbolTable>()
 
     @Volatile
     private var state = State(table, loaderChain)
@@ -98,7 +98,7 @@ class SymbolLinker(
     /** 一次 Hook 里的多次读取绑定同一份表；进行中的旧调用不会读到新旧混合数据。 */
     fun <T> withSnapshot(block: () -> T): T {
         val previous = pinned.get()
-        pinned.set(state)
+        pinned.set(previous ?: state)
         return try {
             block()
         } finally {
@@ -186,44 +186,51 @@ class SymbolLinker(
         loaderChain = combined.toList()
     }
 
-    /** 换成新表（热适配）：连同按旧表查过的结果一起换掉。 */
+    // 事务回调期间只持有写锁，读者和加载器仍可通过实例锁访问已发布的快照。
+    private inline fun <T> write(block: () -> T): T {
+        check(!Thread.holdsLock(writeLock)) { "绑定事务回调中不能重入写表" }
+        return synchronized(writeLock, block)
+    }
+
     @Synchronized
+    private fun publish(base: SymbolTable?, layers: LinkedHashMap<String, SymbolTable>, effective: SymbolTable?) {
+        val next = State(effective, loaderChain)
+        baseTable = base
+        overlays = layers
+        state = next
+    }
+
+    /** 换成新表（热适配）：连同按旧表查过的结果一起换掉。 */
     fun replace(newTable: SymbolTable?) {
         replace(newTable, preserveOverlays = false)
     }
 
     /** 换成新基础表；当 [preserveOverlays] 为 true 时在基础表上重新叠加既有动态 Overlay。 */
-    @Synchronized
-    fun replace(newTable: SymbolTable?, preserveOverlays: Boolean) {
-        baseTable = newTable
-        if (!preserveOverlays) {
-            overlays.clear()
-            state = State(newTable, loaderChain)
-        } else {
-            state = State(composeEffectiveTableLocked(), loaderChain)
-        }
+    fun replace(newTable: SymbolTable?, preserveOverlays: Boolean) = write {
+        val layers = if (preserveOverlays) overlays else LinkedHashMap()
+        publish(newTable, layers, composeEffectiveTable(newTable, layers))
     }
 
     /**
      * 以叠加层（Overlay）方式热合并动态 DEX / 热修复补丁符号表 [overlay]，并标记为 [tag]；
      * 不会破坏基础 APK 主符号表，返回合并后的当前生效符号表。
      */
-    @Synchronized
-    fun mergeOverlay(overlay: SymbolTable, tag: String): SymbolTable {
+    fun mergeOverlay(overlay: SymbolTable, tag: String): SymbolTable = write {
         require(tag.isNotBlank()) { "overlay tag 不能为空" }
-        overlays[tag] = overlay
-        val merged = requireNotNull(composeEffectiveTableLocked()) { "合并 Overlay 后符号表为空" }
-        state = State(merged, loaderChain)
-        return merged
+        val layers = LinkedHashMap(overlays).apply { this[tag] = overlay }
+        val merged = requireNotNull(composeEffectiveTable(baseTable, layers))
+        publish(baseTable, layers, merged)
+        merged
     }
 
     /** 移除名为 [tag] 的叠加层并返回更新后的生效表。 */
-    @Synchronized
-    fun removeOverlay(tag: String): SymbolTable? {
-        if (overlays.remove(tag) == null) return state.table
-        val effective = composeEffectiveTableLocked()
-        state = State(effective, loaderChain)
-        return effective
+    fun removeOverlay(tag: String): SymbolTable? = write {
+        if (tag !in overlays) return@write state.table
+        val layers = LinkedHashMap(overlays)
+        val _ = layers.remove(tag)
+        val effective = composeEffectiveTable(baseTable, layers)
+        publish(baseTable, layers, effective)
+        effective
     }
 
     /** 返回当前已挂载的全部叠加层标签。 */
@@ -239,46 +246,28 @@ class SymbolLinker(
         tag: String,
         nodes: List<BindingTransaction.Node>,
         pause: (Boolean) -> Unit = {},
-    ): BindingTransaction.Result {
+    ): BindingTransaction.Result = write {
         require(tag.isNotBlank()) { "overlay tag 不能为空" }
-        val (previousEffective, previousOverlay, candidate) = synchronized(this) {
-            val prevEffective = state.table
-            val prevOverlay = overlays[tag]
-            overlays[tag] = overlay
-            val merged = requireNotNull(composeEffectiveTableLocked()) { "合并 Overlay 后符号表为空" }
-            // 先恢复原状，交由 BindingTransaction 的 replace 回调原子切换或回滚
-            if (prevOverlay == null) {
-                val _ = overlays.remove(tag)
-            } else {
-                overlays[tag] = prevOverlay
-            }
-            Triple(prevEffective, prevOverlay, merged)
-        }
-        return BindingTransaction.apply(
-            old = previousEffective,
+        val base = baseTable
+        val previous = overlays
+        val layers = LinkedHashMap(previous).apply { this[tag] = overlay }
+        val candidate = requireNotNull(composeEffectiveTable(base, layers))
+        var restoring = false
+        BindingTransaction.apply(
+            old = state.table,
             next = candidate,
             nodes = nodes,
-            replace = { targetTable ->
-                synchronized(this) {
-                    if (targetTable === candidate) {
-                        overlays[tag] = overlay
-                        state = State(candidate, loaderChain)
-                    } else {
-                        if (previousOverlay == null) {
-                            val _ = overlays.remove(tag)
-                        } else {
-                            overlays[tag] = previousOverlay
-                        }
-                        state = State(targetTable, loaderChain)
-                    }
-                }
+            replace = { target ->
+                // 无基础表时，新旧锚点可能是同一实例，按切换顺序区分提交与回滚。
+                val selected = if (restoring) previous else layers
+                restoring = true
+                publish(base, selected, target)
             },
             pause = pause,
         )
     }
 
-    private fun composeEffectiveTableLocked(): SymbolTable? {
-        val base = baseTable
+    private fun composeEffectiveTable(base: SymbolTable?, overlays: Map<String, SymbolTable>): SymbolTable? {
         if (overlays.isEmpty()) return base
         val anchor = base ?: overlays.values.first()
         val entries = LinkedHashMap<String, Resolved>(anchor.entries)
@@ -293,17 +282,24 @@ class SymbolLinker(
 
         val iter = if (base == null) overlays.values.drop(1) else overlays.values
         for (layer in iter) {
-            for ((id, resolved) in layer.entries) {
-                entries[id] = resolved
+            for (id in layer.entries.keys + layer.multiEntries.keys) {
+                val _ = entries.remove(id)
+                val _ = multiEntries.remove(id)
+                val _ = guesses.remove(id)
+                val _ = dexProofs.remove(id)
+                val _ = scores.remove(id)
+                val _ = deoptCallers.remove(id)
                 val _ = missing.remove(id)
                 val _ = absent.remove(id)
                 val _ = notApplicable.remove(id)
             }
+            entries.putAll(layer.entries)
+            multiEntries.putAll(layer.multiEntries)
             for ((id, reason) in layer.missing) {
-                if (id !in entries) missing[id] = reason
+                if (id !in entries && id !in multiEntries) missing[id] = reason
             }
             for (id in layer.absent) {
-                if (id !in entries) {
+                if (id !in entries && id !in multiEntries) {
                     absent += id
                 }
             }
@@ -313,12 +309,6 @@ class SymbolLinker(
                 }
             }
             guesses.putAll(layer.guesses)
-            for ((id, list) in layer.multiEntries) {
-                multiEntries[id] = list
-                val _ = missing.remove(id)
-                val _ = absent.remove(id)
-                val _ = notApplicable.remove(id)
-            }
             dexProofs.putAll(layer.dexProofs)
             scores.putAll(layer.confidenceScores)
             deoptCallers.putAll(layer.deoptimizeCallers)
@@ -337,42 +327,31 @@ class SymbolLinker(
     }
 
     /** 只允许同一内容的交付元数据更新；身份、目录和目标变化必须走正常替换；Overlay 生效期间同步更新锚点避免重组回退。 */
-    @Synchronized
-    fun updateDelivery(expected: SymbolTable, delivered: SymbolTable): Boolean {
-        val old = state
-        if (old.table !== expected || expected.versionCode != delivered.versionCode ||
-            expected.packageName != delivered.packageName || expected.dexSha256 != delivered.dexSha256 ||
-            expected.isStagedPartial != delivered.isStagedPartial || expected.entries != delivered.entries ||
-            expected.multiEntries != delivered.multiEntries ||
-            expected.missing != delivered.missing || expected.absent != delivered.absent || expected.guesses != delivered.guesses ||
-            expected.catalog.isNotEmpty() && expected.catalog != delivered.catalog
-        ) return false
-        syncAnchorMetadataLocked { anchor ->
-            anchor.copy(
-                catalog = delivered.catalog,
-                generator = delivered.generator,
-                generatedAt = delivered.generatedAt,
-                module = delivered.module,
-                apk = delivered.apk,
-                seconds = delivered.seconds,
-                reason = delivered.reason,
-                recoveryToken = delivered.recoveryToken,
-            )
+    fun updateDelivery(expected: SymbolTable, delivered: SymbolTable): Boolean = write {
+        if (state.table !== expected || expected.catalog.isNotEmpty() && expected.catalog != delivered.catalog) {
+            return@write false
         }
-        old.table = delivered
-        return true
+        fun withDelivery(anchor: SymbolTable) = anchor.copy(
+            catalog = delivered.catalog,
+            generator = delivered.generator,
+            generatedAt = delivered.generatedAt,
+            module = delivered.module,
+            apk = delivered.apk,
+            seconds = delivered.seconds,
+            reason = delivered.reason,
+            recoveryToken = delivered.recoveryToken,
+        )
+        if (withDelivery(expected) != delivered) return@write false
+        synchronized(this) {
+            syncAnchorMetadataLocked(::withDelivery)
+            state.table = delivered
+        }
+        true
     }
 
     /** 只改当前表的交付令牌；解析对象和进行中的读取快照保持有效，Overlay 重组时保留最新令牌。 */
-    @Synchronized
-    fun updateRecoveryToken(expected: SymbolTable, token: String): Boolean {
-        val old = state
-        if (old.table !== expected) return false
-        val updated = expected.copy(recoveryToken = token)
-        syncAnchorMetadataLocked { anchor -> anchor.copy(recoveryToken = token) }
-        old.table = updated
-        return true
-    }
+    fun updateRecoveryToken(expected: SymbolTable, token: String): Boolean =
+        updateDelivery(expected, expected.copy(recoveryToken = token))
 
     private fun syncAnchorMetadataLocked(transform: (SymbolTable) -> SymbolTable) {
         val base = baseTable
@@ -572,6 +551,9 @@ class SymbolLinker(
         throw e
     } catch (e: VirtualMachineError) {
         throw e
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw e
     } catch (_: Exception) {
         null
     } catch (_: LinkageError) {
@@ -639,6 +621,9 @@ class SymbolLinker(
         throw e
     } catch (e: VirtualMachineError) {
         throw e
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw e
     } catch (e: Exception) {
         log("symbol $symbolId unavailable: ${e.message}")
         Result.failure(e)
@@ -663,7 +648,7 @@ class SymbolLinker(
         val paramNames = if (paramsPart.isEmpty()) emptyList() else paramsPart.split(',')
         val retName = signature.substring(close + 1)
         val chain = (pinned.get() ?: state).loaders
-        return try {
+        return safeOrNull {
             val owner = load(ownerName, chain)
             val paramClasses = paramNames.map { load(it, chain) }.toTypedArray()
             if (methodName == "<init>") {
@@ -673,12 +658,6 @@ class SymbolLinker(
                 if (retName.isNotEmpty() && m.returnType != load(retName, chain)) return null
                 m
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            null
         }
     }
 

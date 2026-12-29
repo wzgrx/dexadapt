@@ -34,6 +34,96 @@ class IdentityTicketConcurrencyTest {
         cache.ticketName(pkg) != null
 
     @Test
+    fun `同版本覆盖安装不能把旧摘要绑到新安装记录`() {
+        val dir = Files.createTempDirectory("identity-reinstall").toFile()
+        try {
+            val old = InstalledDexIdentityCache.Installation(10L, 100L, listOf(tempApk(dir)))
+            val next = old.copy(lastUpdateTime = 200L)
+            var captures = 0
+            val cache = InstalledDexIdentityCache(
+                snapshot = { if (++captures <= 2) old else next },
+                digest = { if (captures <= 2) sha1 else "b".repeat(64) },
+            )
+            val first = checkNotNull(cache.getOrComputeTicket("pkg"))
+            val second = checkNotNull(cache.getOrComputeTicket("pkg"))
+            assertEquals(sha1, first.dexSha256)
+            assertEquals("b".repeat(64), second.dexSha256)
+            assertFalse(first.installation == second.installation)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `等待共享摘要超时或中断后不再读通道`() {
+        val dir = Files.createTempDirectory("identity-await").toFile()
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val reads = AtomicInteger()
+        val apk = tempApk(dir)
+        val cache = InstalledDexIdentityCache(
+            snapshot = { InstalledDexIdentityCache.Installation(1L, 1L, listOf(apk)) },
+            digest = {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                sha1
+            },
+        ).withTickets(read = { reads.incrementAndGet(); null })
+        val producer = Thread { val _ = cache.current("pkg") }
+        producer.start()
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            val before = reads.get()
+            assertNull(cache.awaitTicket("pkg", 20L))
+            val interrupted = AtomicBoolean()
+            val waiter = Thread {
+                try {
+                    val _ = cache.awaitTicket("pkg")
+                } catch (_: InterruptedException) {
+                    interrupted.set(Thread.currentThread().isInterrupted)
+                }
+            }
+            waiter.start()
+            waiter.interrupt()
+            waiter.join(1_000)
+            assertTrue(interrupted.get())
+            assertEquals(before, reads.get())
+        } finally {
+            release.countDown()
+            producer.join(2_000)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `通道读后复核安装记录且慢读取受总预算限制`() {
+        val dir = Files.createTempDirectory("identity-channel").toFile()
+        try {
+            val old = InstalledDexIdentityCache.Installation(1L, 1L, listOf(tempApk(dir)))
+            val producer = InstalledDexIdentityCache(snapshot = { old }, digest = { sha1 })
+            if (!supportsReusableTickets(producer, "pkg")) return
+            val raw = checkNotNull(producer.getOrComputeTicket("pkg")).toJson()
+            val installed = AtomicReference(old)
+            val reader = InstalledDexIdentityCache(snapshot = { installed.get() }).withTickets(read = {
+                installed.set(old.copy(lastUpdateTime = 2L))
+                raw
+            })
+            assertNull(reader.awaitTicket("pkg"))
+            assertEquals(2L, installed.get().lastUpdateTime)
+
+            val slow = InstalledDexIdentityCache(snapshot = { old }).withTickets(read = {
+                val _ = CountDownLatch(1).await(3, TimeUnit.SECONDS)
+                raw
+            })
+            val start = System.nanoTime()
+            assertNull(slow.awaitTicket("pkg", 50L))
+            assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(1))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun interruptBeforeDigest_noRead() {
         val dir = Files.createTempDirectory("da20-12-pre").toFile()
         try {
