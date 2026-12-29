@@ -3,7 +3,6 @@ package io.github.wzgrx.dexadapt.apk
 import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.TreeSet
 import java.util.concurrent.CancellationException
 import java.util.zip.ZipFile
@@ -32,7 +31,6 @@ object Arm64AotSignatureScanner {
     private const val STT_FUNC: Int = 2
     /** Dart `Snapshot::kMagicValue = 0xdcdcf5f5`（小端文件字节序为 `F5 F5 DC DC`）。 */
     private const val DART_SNAPSHOT_MAGIC_LE: Int = 0xdcdcf5f5.toInt()
-    private const val ADRP_WINDOW_INSNS: Int = 4
     private const val MAX_CANDIDATES: Int = 64
     private const val MAX_SYMBOLS: Long = 262_144L
 
@@ -620,80 +618,19 @@ object Arm64AotSignatureScanner {
 
     private fun scanArm64StringRefs(elf: ParsedElf64, targetStringVaddrs: Set<Long>): CandidateSet {
         val hits = TreeSet<Long>()
-        val regPage = LongArray(31)
-        val regAdrpIdx = LongArray(31) { -100L }
-
         for (seg in elf.loads) {
             if (!seg.isExecutable || seg.fileSize < 4L) continue
             val startOff = seg.fileOffset.toInt()
             val endOff = (seg.fileOffset + seg.fileSize).toInt()
-            regAdrpIdx.fill(-100L)
-            var idx = 0L
+            val tracker = Arm64InsnDecoder.AddressTracker(dartAot = true)
             var off = startOff + ((-seg.vaddr.toInt()) and 3)
             while (off <= endOff - 4) {
                 val pc = safeAdd(seg.vaddr, (off - startOff).toLong()) ?: break
-                val insn = elf.buf.getInt(off)
-                when {
-                    // ADRP Xd, label
-                    (insn and 0x9F000000.toInt()) == 0x90000000.toInt() -> {
-                        val rd = insn and 0x1F
-                        if (rd < 31) {
-                            val immlo = (insn ushr 29) and 0x3
-                            val immhi = (insn shl 8) shr 13
-                            val immPages = ((immhi.toLong() shl 2) or immlo.toLong()) shl 12
-                            val page = safeAdd(pc and -4096L, immPages)
-                            if (page != null && page >= 0L) {
-                                regPage[rd] = page
-                                regAdrpIdx[rd] = idx
-                            } else {
-                                regAdrpIdx[rd] = -100L
-                            }
-                        }
-                    }
-                    // ADR Xd, label
-                    (insn and 0x9F000000.toInt()) == 0x10000000 -> {
-                        val rd = insn and 0x1F
-                        val immlo = (insn ushr 29) and 0x3
-                        val immhi = (insn shl 8) shr 13
-                        val target = safeAdd(pc, (immhi.toLong() shl 2) or immlo.toLong())
-                        if (target != null && target in targetStringVaddrs) {
-                            val _ = hits.add(pc)
-                            if (hits.size > MAX_CANDIDATES) return CandidateSet(hits, truncated = true)
-                        }
-                        if (rd < 31) regAdrpIdx[rd] = -100L
-                    }
-                    // ADD Xd, Xn, #imm12 (sh == 0)
-                    (insn and 0xFFC00000.toInt()) == 0x91000000.toInt() -> {
-                        val rd = insn and 0x1F
-                        val rn = (insn ushr 5) and 0x1F
-                        val imm12 = (insn ushr 10) and 0xFFF
-                        if (rn < 31 && (idx - regAdrpIdx[rn]) in 1L..ADRP_WINDOW_INSNS.toLong()) {
-                            val target = safeAdd(regPage[rn], imm12.toLong())
-                            if (target != null && target in targetStringVaddrs) {
-                                val _ = hits.add(pc)
-                                if (hits.size > MAX_CANDIDATES) return CandidateSet(hits, truncated = true)
-                            }
-                        }
-                        if (rd < 31) regAdrpIdx[rd] = -100L
-                    }
-                    // 64-bit / 32-bit unsigned offset LDR Xt, [Xn, #pimm]
-                    (insn and 0xFFC00000.toInt()) == 0xF9400000.toInt() ||
-                        (insn and 0xFFC00000.toInt()) == 0xB9400000.toInt() -> {
-                        val rt = insn and 0x1F
-                        val rn = (insn ushr 5) and 0x1F
-                        val scale = if ((insn and 0xFFC00000.toInt()) == 0xF9400000.toInt()) 3 else 2
-                        val pimm = ((insn ushr 10) and 0xFFF) shl scale
-                        if (rn < 31 && (idx - regAdrpIdx[rn]) in 1L..ADRP_WINDOW_INSNS.toLong()) {
-                            val target = safeAdd(regPage[rn], pimm.toLong())
-                            if (target != null && target in targetStringVaddrs) {
-                                val _ = hits.add(pc)
-                                if (hits.size > MAX_CANDIDATES) return CandidateSet(hits, truncated = true)
-                            }
-                        }
-                        if (rt < 31) regAdrpIdx[rt] = -100L
-                    }
+                val target = tracker.decode(elf.buf.getInt(off), pc)
+                if (target != null && target in targetStringVaddrs) {
+                    val _ = hits.add(pc)
+                    if (hits.size > MAX_CANDIDATES) return CandidateSet(hits, truncated = true)
                 }
-                idx++
                 off += 4
             }
         }
@@ -709,9 +646,9 @@ object Arm64AotSignatureScanner {
             var off = startOff + ((-seg.vaddr.toInt()) and 3)
             while (off <= endOff - 4) {
                 val insn = elf.buf.getInt(off)
-                if ((insn and 0xFC000000.toInt()) == 0x94000000.toInt()) {
+                if (Arm64InsnDecoder.isBl(insn)) {
                     val pc = safeAdd(seg.vaddr, (off - startOff).toLong()) ?: break
-                    val dest = safeAdd(pc, ((insn shl 6) shr 6).toLong() * 4L)
+                    val dest = safeAdd(pc, Arm64InsnDecoder.branchOffset(insn))
                     if (dest == targetFnVaddr) {
                         val _ = callers.add(pc)
                         if (callers.size > MAX_CANDIDATES) return CandidateSet(callers, truncated = true)
@@ -748,53 +685,11 @@ object Arm64AotSignatureScanner {
         val segStartOff = seg.fileOffset.toInt()
         val segEndOff = (seg.fileOffset + seg.fileSize).toInt()
         val queryOff = (seg.fileOffset + (insnVaddr - seg.vaddr)).toInt()
-        val maxBackBytes = safeMul(maxBacktrackInsns.toLong(), 4L) ?: Long.MAX_VALUE
-        val availBackBytes = (queryOff - segStartOff).toLong()
-        val minOff = queryOff - minOf(maxBackBytes, availBackBytes).toInt()
-        var off = queryOff
-        while (off >= minOff) {
-            val insn = elf.buf.getInt(off)
-            if (isBti(insn) && off <= segEndOff - 8) {
-                val next = elf.buf.getInt(off + 4)
-                if (isPac(next) || isFrameSetup(elf.buf, off + 4, segEndOff, next)) {
-                    return safeAdd(seg.vaddr, (off - segStartOff).toLong())
-                }
-            }
-            if (isPac(insn) || isFrameSetup(elf.buf, off, segEndOff, insn)) {
-                var entryOff = off
-                if (!isPac(insn) && entryOff - 4 >= segStartOff && isPac(elf.buf.getInt(entryOff - 4))) {
-                    entryOff -= 4
-                }
-                if (entryOff - 4 >= segStartOff && isBti(elf.buf.getInt(entryOff - 4))) {
-                    entryOff -= 4
-                }
-                return safeAdd(seg.vaddr, (entryOff - segStartOff).toLong())
-            }
-            off -= 4
-        }
-        return null
-    }
-
-    private fun isPac(insn: Int): Boolean =
-        insn == 0xD503233F.toInt() || insn == 0xD503237F.toInt()
-
-    private fun isBti(insn: Int): Boolean =
-        insn == 0xD503245F.toInt() || insn == 0xD50324DF.toInt()
-
-    private fun isFrameSetup(buf: ByteBuffer, off: Int, limitOff: Int, insn: Int): Boolean {
-        val pairMask = 0xFFC07FFF.toInt()
-        // STP X29, X30, [SP, #-imm]! 或 Dart AOT STP X29, X30, [X15, #-imm]!
-        if ((insn and pairMask) == 0xA9807BFD.toInt() && (insn and 0x200000) != 0) return true
-        if ((insn and pairMask) == 0xA98079FD.toInt() && (insn and 0x200000) != 0) return true
-        // SUB SP, SP, #imm 后 4 条内保存 X29/X30
-        if ((insn and 0xFF8003FF.toInt()) != 0xD10003FF.toInt() || (insn and 0x3FFC00) == 0) return false
-        var p = off + 4
-        val end = minOf(off.toLong() + 16L, limitOff.toLong() - 4L)
-        while (p.toLong() <= end) {
-            if ((buf.getInt(p) and pairMask) == 0xA9007BFD.toInt()) return true
-            p += 4
-        }
-        return false
+        val minOff = maxOf(segStartOff.toLong(), queryOff - maxBacktrackInsns * 4L).toInt()
+        val entry = Arm64InsnDecoder.findPrologue(
+            elf.buf, queryOff, minOff, segStartOff, segEndOff, dartAot = true,
+        ) ?: return null
+        return safeAdd(seg.vaddr, (entry - segStartOff).toLong())
     }
 
     private fun matchesAt(data: ByteArray, offset: Int, pattern: MaskedPattern): Boolean {
@@ -861,7 +756,7 @@ object Arm64AotSignatureScanner {
         ) return ElfParseOutcome.Invalid("not_arm64_elf64")
         // EI_CLASS == ELFCLASS64 (2), EI_DATA == ELFDATA2LSB (1)
         if (data[4].toInt() != 2 || data[5].toInt() != 1) return ElfParseOutcome.Invalid("not_arm64_elf64")
-        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = Arm64InsnDecoder.littleEndian(data)
         val machine = buf.getShort(18).toInt() and 0xFFFF
         if (machine != EM_AARCH64) return ElfParseOutcome.Invalid("not_arm64_elf64")
 

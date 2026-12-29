@@ -16,7 +16,7 @@ import java.util.TreeMap
  */
 object Arm64XrefScanner {
     /** `ADRP` 后允许追踪 `ADD` / `LDR` 的最大邻近指令距离。 */
-    const val ADRP_WINDOW_INSNS: Int = 4
+    const val ADRP_WINDOW_INSNS: Int = Arm64InsnDecoder.ADRP_WINDOW_INSNS
 
     /** Dart ObjectPool 大偏移 `ADD Xtmp, X27, #hi, LSL #12` 后允许追踪 `LDR` 的最大邻近指令距离。 */
     const val DART_PP_ADD_WINDOW_INSNS: Int = 4
@@ -89,16 +89,13 @@ object Arm64XrefScanner {
             while (pos < region.size) {
                 val count = minOf(CHUNK_SIZE.toLong(), region.size - pos).toInt()
                 val bytes = ElfPatternScanner.readSlice(channel, baseOffset + region.offset + pos, count)
-                val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                val buf = Arm64InsnDecoder.littleEndian(bytes)
                 while (buf.remaining() >= 4) {
                     val pc = region.vaddr + pos + buf.position()
                     val insn = buf.int
-                    val link = when (insn and 0xFC000000.toInt()) {
-                        0x94000000.toInt() -> true
-                        0x14000000 -> if (includeUnconditionalJump) false else continue
-                        else -> continue
-                    }
-                    val target = pc + ((insn shl 6) shr 6).toLong() * 4L
+                    val link = Arm64InsnDecoder.isBl(insn)
+                    if (!link && (!includeUnconditionalJump || !Arm64InsnDecoder.isB(insn))) continue
+                    val target = pc + Arm64InsnDecoder.branchOffset(insn)
                     if (target !in targetVaddrs) continue
                     val callers = hits.getOrPut(target) { TreeMap() }
                     if (callers.size == maxRefsPerTarget && pc >= callers.lastKey()) continue
@@ -157,38 +154,13 @@ object Arm64XrefScanner {
             val count = (until - from).toInt()
             val bytes = ElfPatternScanner.readSlice(channel, baseOffset + region.offset + from, count)
             if (bytes.size != count) return null
-            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            for (off in (end - from).toInt() - 4 downTo (start - from).toInt() step 4) {
-                val insn = buf.getInt(off)
-                if (isBti(insn) && off + 8 <= buf.limit()) {
-                    val next = buf.getInt(off + 4)
-                    if (isPac(next) || isFrameSetup(buf, off + 4, next)) return region.vaddr + from + off
-                }
-                if (!isPac(insn) && !isFrameSetup(buf, off, insn)) continue
-                var entry = off
-                if (!isPac(insn) && entry >= 4 && isPac(buf.getInt(entry - 4))) entry -= 4
-                if (entry >= 4 && isBti(buf.getInt(entry - 4))) entry -= 4
-                return region.vaddr + from + entry
-            }
+            val entry = Arm64InsnDecoder.findPrologue(
+                Arm64InsnDecoder.littleEndian(bytes), (end - from).toInt() - 4, (start - from).toInt(),
+            )
+            if (entry != null) return region.vaddr + from + entry
             end = start
         }
         return null
-    }
-
-    // PACIASP / PACIBSP 与 BTI c / BTI jc。
-    private fun isPac(insn: Int) = insn == 0xD503233F.toInt() || insn == 0xD503237F.toInt()
-    private fun isBti(insn: Int) = insn == 0xD503245F.toInt() || insn == 0xD50324DF.toInt()
-
-    private fun isFrameSetup(buf: ByteBuffer, off: Int, insn: Int): Boolean {
-        // STP X29, X30, [SP, #-imm]!，有符号 imm7 的最高位为 1。
-        val pairMask = 0xFFC07FFF.toInt()
-        if (insn and pairMask == 0xA9807BFD.toInt() && insn and 0x200000 != 0) return true
-        // SUB SP, SP, #imm（可带 LSL #12）后四条内需要保存 FP/LR，排除普通栈调整。
-        if (insn and 0xFF8003FF.toInt() != 0xD10003FF.toInt() || insn and 0x3FFC00 == 0) return false
-        for (i in off + 4..minOf(off + 16, buf.limit() - 4) step 4) {
-            if (buf.getInt(i) and pairMask == 0xA9007BFD.toInt()) return true
-        }
-        return false
     }
 
     private data class CodeRegion(val offset: Long, val vaddr: Long, val size: Long)
@@ -260,18 +232,12 @@ object Arm64XrefScanner {
             }
         }
 
-        // 流式扫描可执行段，每个连续区段独立维护 31 个通用寄存器的 ADRP 页基址窗口
-        val adrpPage = LongArray(31)
-        val adrpPc = LongArray(31)
-        val adrpIdx = LongArray(31) { -100L }
-
         for ((regOff, regLen) in ElfPatternScanner.executableRegions(elf, length)) {
             val regBaseVa = elf.fileOffsetToVaddr(regOff) ?: continue
             // 4 字节对齐起始偏移
             val alignSkip = ((4L - (regBaseVa and 3L)) and 3L)
             var pos = alignSkip
-            var instIndex = 0L
-            for (r in 0 until 31) adrpIdx[r] = -100L
+            val tracker = Arm64InsnDecoder.AddressTracker()
 
             while (pos + 4L <= regLen) {
                 val rawToRead = minOf(CHUNK_SIZE.toLong(), regLen - pos).toInt()
@@ -280,79 +246,11 @@ object Arm64XrefScanner {
                 val chunk = ElfPatternScanner.readSlice(channel, baseOffset + regOff + pos, alignedToRead)
                 val usable = chunk.size and 3.inv()
                 if (usable < 4) break
-                val buf = ByteBuffer.wrap(chunk, 0, usable).order(ByteOrder.LITTLE_ENDIAN)
-                var off = 0
-                while (off + 4 <= usable) {
-                    val pc = regBaseVa + pos + off
-                    val insn = buf.getInt(off)
-                    val topOp = insn and 0x9F000000.toInt()
-                    when {
-                        // ADRP Xd, label
-                        topOp == 0x90000000.toInt() -> {
-                            val rd = insn and 0x1F
-                            if (rd < 31) {
-                                val immlo = (insn ushr 29) and 0x3
-                                val immhi = (insn ushr 5) and 0x7FFFF
-                                val imm21 = (immhi shl 2) or immlo
-                                val signedImm21 = (imm21 shl 11) shr 11
-                                adrpPage[rd] = (pc and -4096L) + (signedImm21.toLong() shl 12)
-                                adrpPc[rd] = pc
-                                adrpIdx[rd] = instIndex
-                            }
-                        }
-                        // ADR Xd, label（短距 PC 相对寻址）
-                        topOp == 0x10000000 -> {
-                            val rd = insn and 0x1F
-                            val immlo = (insn ushr 29) and 0x3
-                            val immhi = (insn ushr 5) and 0x7FFFF
-                            val imm21 = (immhi shl 2) or immlo
-                            val signedImm21 = (imm21 shl 11) shr 11
-                            val targetVa = pc + signedImm21.toLong()
-                            if (targetVa in vaToStrings) {
-                                recordHit(targetVa, pc, pc)
-                            }
-                            if (rd < 31) adrpIdx[rd] = -100L
-                        }
-                        // ADD Xd, Xn, #imm12 {, LSL #0|#12}
-                        (insn and 0xFF800000.toInt()) == 0x91000000.toInt() -> {
-                            val rn = (insn ushr 5) and 0x1F
-                            val rd = insn and 0x1F
-                            if (rn < 31 && (instIndex - adrpIdx[rn]) in 1L..ADRP_WINDOW_INSNS.toLong()) {
-                                val sh = (insn ushr 22) and 1
-                                val imm12 = ((insn ushr 10) and 0xFFF).toLong() shl (if (sh == 1) 12 else 0)
-                                val targetVa = adrpPage[rn] + imm12
-                                if (targetVa in vaToStrings) {
-                                    recordHit(targetVa, adrpPc[rn], pc)
-                                }
-                            }
-                            if (rd < 31) adrpIdx[rd] = -100L
-                        }
-                        // LDR Xt / Wt / Ht / Bt, [Xn, #pimm]
-                        else -> {
-                            val ldrOp = insn and 0xFFC00000.toInt()
-                            val scale = when (ldrOp) {
-                                0xF9400000.toInt() -> 3 // 64-bit LDR Xt
-                                0xB9400000.toInt() -> 2 // 32-bit LDR Wt
-                                0x79400000 -> 1 // 16-bit LDRH Wt
-                                0x39400000 -> 0 // 8-bit LDRB Wt
-                                else -> -1
-                            }
-                            if (scale >= 0) {
-                                val rn = (insn ushr 5) and 0x1F
-                                val rt = insn and 0x1F
-                                if (rn < 31 && (instIndex - adrpIdx[rn]) in 1L..ADRP_WINDOW_INSNS.toLong()) {
-                                    val imm = ((insn ushr 10) and 0xFFF).toLong() shl scale
-                                    val targetVa = adrpPage[rn] + imm
-                                    if (targetVa in vaToStrings) {
-                                        recordHit(targetVa, adrpPc[rn], pc)
-                                    }
-                                }
-                                if (rt < 31) adrpIdx[rt] = -100L
-                            }
-                        }
-                    }
-                    instIndex++
-                    off += 4
+                val buf = Arm64InsnDecoder.littleEndian(chunk)
+                while (buf.remaining() >= 4) {
+                    val pc = regBaseVa + pos + buf.position()
+                    val target = tracker.decode(buf.int, pc) ?: continue
+                    recordHit(target, tracker.adrpPc, pc)
                 }
                 if (chunk.size < alignedToRead) break
                 pos += usable
@@ -571,50 +469,32 @@ object Arm64XrefScanner {
             val chunk = ElfPatternScanner.readSlice(channel, baseOffset + regionFileOffset + pos, alignedToRead)
             val usable = chunk.size and 3.inv()
             if (usable < 4) break
-            val buf = ByteBuffer.wrap(chunk, 0, usable).order(ByteOrder.LITTLE_ENDIAN)
+            val buf = Arm64InsnDecoder.littleEndian(chunk)
             var off = 0
             while (off + 4 <= usable) {
                 val pc = regionVaddr + pos + off
                 val insn = buf.getInt(off)
-                val opWithRn = insn and 0xFFC003E0.toInt()
+                val rn = (insn ushr 5) and 31
+                val rd = insn and 31
+                val lo = Arm64InsnDecoder.ldrOffset(insn, allowNarrow = false)
                 when {
-                    // 64 位直址加载：LDR Xt, [X27, #imm12*8]
-                    opWithRn == 0xF9400360.toInt() -> {
-                        val poolOff = ((insn ushr 10) and 0xFFF) shl 3
-                        collector.record(poolOff, pc)
-                        val rt = insn and 0x1F
-                        if (rt < 31) ppHiIdx[rt] = INVALID_INSN_INDEX
+                    // LDR Xt/Wt 直接引用 X27，或使用邻近 ADD 形成的大偏移基址。
+                    lo >= 0 -> {
+                        if (rn == 27) {
+                            collector.record(lo, pc)
+                        } else if (rn < 31 && instIndex - ppHiIdx[rn] in 1L..DART_PP_ADD_WINDOW_INSNS.toLong()) {
+                            collector.record(ppHiOffset[rn] + lo, pc)
+                        }
+                        if (rd < 31) ppHiIdx[rd] = INVALID_INSN_INDEX
                     }
-                    // 32 位压缩指针加载：LDR Wt, [X27, #imm12*4]
-                    opWithRn == 0xB9400360.toInt() -> {
-                        val poolOff = ((insn ushr 10) and 0xFFF) shl 2
-                        collector.record(poolOff, pc)
-                        val rt = insn and 0x1F
-                        if (rt < 31) ppHiIdx[rt] = INVALID_INSN_INDEX
-                    }
-                    // 大偏移高 12 位页基址：ADD Xtmp, X27, #imm12, LSL #12
-                    opWithRn == 0x91400360.toInt() -> {
-                        val rd = insn and 0x1F
+                    // ADD Xtmp, X27, #imm12, LSL #12
+                    insn and 0xFFC003E0.toInt() == 0x91400360.toInt() -> {
                         if (rd < 31) {
-                            ppHiOffset[rd] = ((insn ushr 10) and 0xFFF) shl 12
+                            ppHiOffset[rd] = Arm64InsnDecoder.addOffset(insn)
                             ppHiIdx[rd] = instIndex
                         }
                     }
-                    else -> {
-                        val ldrOp = insn and 0xFFC00000.toInt()
-                        if (ldrOp == 0xF9400000.toInt() || ldrOp == 0xB9400000.toInt()) {
-                            val rn = (insn ushr 5) and 0x1F
-                            val rt = insn and 0x1F
-                            if (rn < 31 && (instIndex - ppHiIdx[rn]) in 1L..DART_PP_ADD_WINDOW_INSNS.toLong()) {
-                                val shift = if (ldrOp == 0xF9400000.toInt()) 3 else 2
-                                val lo = ((insn ushr 10) and 0xFFF) shl shift
-                                collector.record(ppHiOffset[rn] + lo, pc)
-                            }
-                            if (rt < 31) ppHiIdx[rt] = INVALID_INSN_INDEX
-                        } else {
-                            invalidateWrittenGpRegs(insn, ppHiIdx)
-                        }
-                    }
+                    else -> invalidateWrittenGpRegs(insn, ppHiIdx)
                 }
                 instIndex++
                 off += 4

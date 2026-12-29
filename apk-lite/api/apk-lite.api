@@ -191,6 +191,33 @@ public final class io/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanSco
 	public static fun values ()[Lio/github/wzgrx/dexadapt/apk/Arm64AotSignatureScanner$ScanScope;
 }
 
+public final class io/github/wzgrx/dexadapt/apk/Arm64InsnDecoder {
+	public static final field ADRP_WINDOW_INSNS I
+	public static final field INSTANCE Lio/github/wzgrx/dexadapt/apk/Arm64InsnDecoder;
+	public final fun addOffset (IZ)I
+	public static synthetic fun addOffset$default (Lio/github/wzgrx/dexadapt/apk/Arm64InsnDecoder;IZILjava/lang/Object;)I
+	public final fun branchOffset (I)J
+	public final fun findPrologue (Ljava/nio/ByteBuffer;IIIIZ)Ljava/lang/Integer;
+	public static synthetic fun findPrologue$default (Lio/github/wzgrx/dexadapt/apk/Arm64InsnDecoder;Ljava/nio/ByteBuffer;IIIIZILjava/lang/Object;)Ljava/lang/Integer;
+	public final fun isB (I)Z
+	public final fun isBl (I)Z
+	public final fun isBti (I)Z
+	public final fun isFrameSetup (Ljava/nio/ByteBuffer;IIZ)Z
+	public static synthetic fun isFrameSetup$default (Lio/github/wzgrx/dexadapt/apk/Arm64InsnDecoder;Ljava/nio/ByteBuffer;IIZILjava/lang/Object;)Z
+	public final fun isPac (I)Z
+	public final fun ldrOffset (IZ)I
+	public static synthetic fun ldrOffset$default (Lio/github/wzgrx/dexadapt/apk/Arm64InsnDecoder;IZILjava/lang/Object;)I
+	public final fun littleEndian ([B)Ljava/nio/ByteBuffer;
+}
+
+public final class io/github/wzgrx/dexadapt/apk/Arm64InsnDecoder$AddressTracker {
+	public fun <init> ()V
+	public fun <init> (Z)V
+	public synthetic fun <init> (ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun decode (IJ)Ljava/lang/Long;
+	public final fun getAdrpPc ()J
+}
+
 public final class io/github/wzgrx/dexadapt/apk/ArscTable {
 	public static final field Companion Lio/github/wzgrx/dexadapt/apk/ArscTable$Companion;
 	public static final field DEFAULT_MAX_BYTES I

@@ -53,11 +53,27 @@ class Elf private constructor(
         val filesz: Long,
         val memsz: Long,
         val flags: Int = 0,
+        val align: Long = 0L,
     ) {
+        // 保留旧构造器、copy 及其 Kotlin 默认参数入口。
+        constructor(vaddr: Long, offset: Long, filesz: Long, memsz: Long, flags: Int = 0) :
+            this(vaddr, offset, filesz, memsz, flags, 0L)
+
+        fun copy(
+            vaddr: Long = this.vaddr, offset: Long = this.offset, filesz: Long = this.filesz,
+            memsz: Long = this.memsz, flags: Int = this.flags,
+        ): LoadSegment = LoadSegment(vaddr, offset, filesz, memsz, flags, align)
+
         val isExecutable: Boolean get() = (flags and PF_X) != 0
         val isWritable: Boolean get() = (flags and PF_W) != 0
         val isReadable: Boolean get() = (flags and PF_R) != 0
     }
+
+    /** 仅当 ELF64 存在 PT_LOAD 且所有段都满足 16 KiB 页对齐要求时为真。 */
+    val is16KbPageAligned: Boolean
+        get() = is64 && loads.isNotEmpty() && loads.all {
+            it.align >= PAGE_SIZE_16K && it.offset % PAGE_SIZE_16K == it.vaddr % PAGE_SIZE_16K
+        }
 
     /** ELF 节头元数据（识别 `.text` / `.rodata` / `.plt` / `.got` / `.init_array` / `.rela.plt` / `.rel.plt` 等）。 */
     data class Section(
@@ -187,6 +203,7 @@ class Elf private constructor(
     )
 
     companion object {
+        private const val PAGE_SIZE_16K = 16384L
         const val EM_386: Int = 3
         const val EM_MIPS: Int = 8
         const val EM_ARM: Int = 40
@@ -357,8 +374,6 @@ class Elf private constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             null
         }
@@ -475,7 +490,14 @@ class Elf private constructor(
                         val filesz = if (is64) phBuf.getLong(ph + 0x20) else phBuf.getInt(ph + 0x10).toLong() and 0xffffffffL
                         val memsz = if (is64) phBuf.getLong(ph + 0x28) else phBuf.getInt(ph + 0x14).toLong() and 0xffffffffL
                         when (type) {
-                            1 -> loads += LoadSegment(vaddr, off, filesz, memsz, flags) // PT_LOAD
+                            1 -> { // PT_LOAD
+                                val align = when {
+                                    !is64 -> phBuf.getInt(ph + 0x1c).toLong() and 0xffffffffL
+                                    phentsize >= 0x38 -> phBuf.getLong(ph + 0x30)
+                                    else -> 0L
+                                }
+                                loads += LoadSegment(vaddr, off, filesz, memsz, flags, align)
+                            }
                             2 -> if (dynamic == null) dynamic = off to filesz // PT_DYNAMIC
                             4 -> if (filesz in 12..MAX_NOTE_BYTES) noteRanges += off to filesz // PT_NOTE
                         }
