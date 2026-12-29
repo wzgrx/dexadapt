@@ -31,14 +31,17 @@ tasks.jar {
     manifest { attributes("Implementation-Title" to "dexadapt", "Implementation-Version" to project.version) }
 }
 
-// 离线分发附带本次源码对应的说明，不附带宿主APK或研究记录。
+// 离线分发附带本次源码对应的说明，不附带宿主APK或研究记录；缺失文档直接构建失败，禁止静默漏打。
+val distRootDocs = listOf("README.md", "CHANGELOG.md").map { rootProject.file(it) }
+val distSubDocs = listOf("docs/SPEC.md", "docs/DESIGN.md", "docs/UPGRADE_RUNTIME.md").map { rootProject.file(it) }
+(distRootDocs + distSubDocs).forEach { doc ->
+    check(doc.isFile) { "离线分发缺少必需文档：${doc.absolutePath}" }
+}
 distributions {
     main {
         contents {
-            from(rootProject.file("README.md"))
-            from(rootProject.file("CHANGELOG.md"))
-            from(rootProject.file("LICENSE"))
-            into("docs") { from(rootProject.file("docs/SPEC.md"));from(rootProject.file("docs/DESIGN.md"));from(rootProject.file("docs/UPGRADE_RUNTIME.md")) }
+            distRootDocs.forEach { from(it) }
+            into("docs") { distSubDocs.forEach { from(it) } }
         }
     }
 }

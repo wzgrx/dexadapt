@@ -35,7 +35,7 @@ include(":diff")
 include(":synth")
 include(":libs")
 include(":runtime")
-// Hook 框架适配要编译期的 android.jar（Android SDK）；没有 SDK 或显式关闭时仅构建 12 个 JVM 模块
+// Hook 框架适配要编译期的 android.jar（Android SDK）；没有 SDK 或显式关闭时仅构建 13 个 JVM 模块
 val resolvedAndroidSdk = AndroidSdkSettingsPlugin.resolveForGradle()
 val resolvedAndroidJar = resolvedAndroidSdk?.jar
 if (resolvedAndroidSdk != null) {
@@ -48,8 +48,16 @@ if (resolvedAndroidSdk != null) {
 include(":cli")
 include(":jadx-plugin")
 
-/** 兼容旧调用名的入口包装。 */
-fun androidJar(): File? = AndroidSdkSettingsPlugin.resolveForGradle()?.jar
-
+// 全部 8 个公开库模块（供根工程 ABI 守卫与 :bom 统一引用，单一真相源）
+gradle.extra["publicLibraryModules"] = listOf(
+    "core",
+    "runtime",
+    "android-runtime",
+    "dexkit",
+    "dexlib",
+    "apk-lite",
+    "apk",
+    "hooks",
+)
 gradle.extra["androidJar"] = resolvedAndroidJar?.path
 gradle.extra["androidPlatformId"] = resolvedAndroidSdk?.platformId

@@ -15,9 +15,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 路径 1：纯 JVM 构建与测试门禁（显式关闭 Android SDK，验证无 SDK 环境下精确 12 个 JVM 模块完整通过）
+  # 路径 1：纯 JVM 构建与测试门禁（显式关闭 Android SDK，验证无 SDK 环境下精确 13 个 JVM 模块完整通过）
   jvm-only:
-    name: JVM-only (12 modules)
+    name: JVM-only (13 modules)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -31,19 +31,14 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
-      - name: Verify exact 12 JVM-only modules
+      - name: Verify exact 13 JVM-only modules
         shell: bash
         run: |
           set -euo pipefail
           ./gradlew projects --console=plain | tee projects-jvm.log
           grep -q "mode=jvm-only\|模式=jvm-only" projects-jvm.log
-          EXPECTED="android-runtime" # 明确禁止出现
-          if grep -q "Project ':hooks'" projects-jvm.log || grep -q "Project ':$EXPECTED'" projects-jvm.log; then
-            echo "jvm-only 模式下不应纳入 :hooks 或 :android-runtime"
-            exit 1
-          fi
           ACTUAL_MODS="$(grep -oE "Project ':[a-z0-9-]+'" projects-jvm.log | sed -E "s/Project ':([a-z0-9-]+)'/\1/" | sort -u)"
-          EXPECTED_MODS="$(printf '%s\n' apk apk-lite cli core dexkit dexkit-desktop dexlib diff jadx-plugin libs runtime synth | sort -u)"
+          EXPECTED_MODS="$(printf '%s\n' apk apk-lite bom cli core dexkit dexkit-desktop dexlib diff jadx-plugin libs runtime synth | sort -u)"
           if [ "$ACTUAL_MODS" != "$EXPECTED_MODS" ]; then
             echo "jvm-only 模块集合不匹配！"
             diff -u <(printf '%s\n' "$EXPECTED_MODS") <(printf '%s\n' "$ACTUAL_MODS") || true
@@ -58,7 +53,7 @@ jobs:
           path: '**/build/reports/tests/'
           retention-days: 7
 
-  # 路径 2：完整 Android-enabled 门禁（Linux + Windows 均强制要求 SDK、D8 与精确 14 模块集合，绝不静默跳过）
+  # 路径 2：完整 Android-enabled 门禁（Linux + Windows 均强制要求 SDK、D8 与精确 15 模块集合，绝不静默跳过）
   android-enabled:
     name: Android-enabled (${{ matrix.os }})
     strategy:
@@ -76,7 +71,7 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
-      - name: Verify Android SDK and exact 14 modules (Linux)
+      - name: Verify Android SDK and exact 15 modules (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -89,13 +84,13 @@ jobs:
           ./gradlew projects --console=plain | tee projects-linux.log
           grep -q "已选中 Android SDK 平台" projects-linux.log
           ACTUAL_MODS="$(grep -oE "Project ':[a-z0-9-]+'" projects-linux.log | sed -E "s/Project ':([a-z0-9-]+)'/\1/" | sort -u)"
-          EXPECTED_MODS="$(printf '%s\n' android-runtime apk apk-lite cli core dexkit dexkit-desktop dexlib diff hooks jadx-plugin libs runtime synth | sort -u)"
+          EXPECTED_MODS="$(printf '%s\n' android-runtime apk apk-lite bom cli core dexkit dexkit-desktop dexlib diff hooks jadx-plugin libs runtime synth | sort -u)"
           if [ "$ACTUAL_MODS" != "$EXPECTED_MODS" ]; then
             echo "android-enabled Linux 模块集合不匹配！"
             diff -u <(printf '%s\n' "$EXPECTED_MODS") <(printf '%s\n' "$ACTUAL_MODS") || true
             exit 1
           fi
-      - name: Verify Android SDK and exact 14 modules (Windows)
+      - name: Verify Android SDK and exact 15 modules (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -113,7 +108,7 @@ jobs:
             throw "未输出选中的 Android SDK 平台与 android.jar 路径"
           }
           $actualMods = @([regex]::Matches(($out -join "`n"), "Project ':([a-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-          $expectedMods = @("android-runtime","apk","apk-lite","cli","core","dexkit","dexkit-desktop","dexlib","diff","hooks","jadx-plugin","libs","runtime","synth")
+          $expectedMods = @("android-runtime","apk","apk-lite","bom","cli","core","dexkit","dexkit-desktop","dexlib","diff","hooks","jadx-plugin","libs","runtime","synth")
           if (($actualMods -join ",") -ne ($expectedMods -join ",")) {
             throw "android-enabled Windows 模块集合不匹配！期望：$($expectedMods -join ',')，实际：$($actualMods -join ',')"
           }
@@ -137,7 +132,7 @@ jobs:
 
   # 路径 3：发布产物完整性、独立 Maven 消费者与离线工具分发校验
   release-verify:
-    name: Release Verify (14 modules + Maven consumer)
+    name: Release Verify (15 modules + Maven consumer)
     needs: [jvm-only, android-enabled]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -150,13 +145,13 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
-      - name: Verify exact 14 modules and planned artifacts
+      - name: Verify exact 15 modules and planned artifacts
         shell: bash
         run: |
           set -euo pipefail
           ./gradlew projects --console=plain | tee projects-release.log
           ACTUAL_MODS="$(grep -oE "Project ':[a-z0-9-]+'" projects-release.log | sed -E "s/Project ':([a-z0-9-]+)'/\1/" | sort -u)"
-          EXPECTED_MODS="$(printf '%s\n' android-runtime apk apk-lite cli core dexkit dexkit-desktop dexlib diff hooks jadx-plugin libs runtime synth | sort -u)"
+          EXPECTED_MODS="$(printf '%s\n' android-runtime apk apk-lite bom cli core dexkit dexkit-desktop dexlib diff hooks jadx-plugin libs runtime synth | sort -u)"
           if [ "$ACTUAL_MODS" != "$EXPECTED_MODS" ]; then
             echo "release-verify 模块集合不匹配！"
             diff -u <(printf '%s\n' "$EXPECTED_MODS") <(printf '%s\n' "$ACTUAL_MODS") || true
@@ -165,6 +160,9 @@ jobs:
           ./gradlew check publishToMavenLocal :cli:installDist :jadx-plugin:pluginJar --console=plain
           test -f jadx-plugin/build/libs/dexadapt-jadx-plugin.jar
           test -x cli/build/install/dexadapt/bin/dexadapt
+          for doc in README.md CHANGELOG.md docs/SPEC.md docs/DESIGN.md docs/UPGRADE_RUNTIME.md; do
+            test -s "cli/build/install/dexadapt/$doc"
+          done
       - name: Verify isolated Maven consumer & apk-lite zero apksig
         run: bash scripts/verify-maven-consumer.sh
       - if: failure()
