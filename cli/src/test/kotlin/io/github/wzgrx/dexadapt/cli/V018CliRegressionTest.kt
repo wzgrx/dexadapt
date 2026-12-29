@@ -24,7 +24,6 @@ import io.github.wzgrx.dexadapt.resolve.MarginReport
 import io.github.wzgrx.dexadapt.runtime.SharedTables
 import io.github.wzgrx.dexadapt.spec.Spec
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -159,7 +158,7 @@ class V018CliRegressionTest {
     }
 
     @Test
-    fun `Mcp registers align_dex, handles non-object JSON and worker Error cleanly, formats argfile, and keeps outputDirectory compat with outputFile`() {
+    fun `Mcp registers align_dex, handles non-object JSON and worker Error cleanly, formats argfile, and uses outputFile exclusively for file tools`() {
         assertTrue("align_dex" in Mcp.toolNames)
         val argfile = Mcp.formatClasspathArgfile("""C:\Program Files\a.jar;C:\dir with "quote"\b.jar""")
         assertTrue(argfile.startsWith("-cp\n\""))
@@ -184,15 +183,11 @@ class V018CliRegressionTest {
         val byId = replies.drop(1).associateBy { requireNotNull(it["id"]?.jsonPrimitive?.content) }
         assertEquals("-32602", byId.getValue("1")["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
         val probeStructured = requireNotNull(byId.getValue("2")["result"]?.jsonObject?.get("structuredContent")?.jsonObject)
-        assertTrue("文件输出工具必须提供新字段 outputFile", probeStructured.containsKey("outputFile"))
-        assertTrue("P0-05 文件输出工具必须向后兼容保留 outputDirectory", probeStructured.containsKey("outputDirectory"))
-        assertEquals(
-            probeStructured["outputFile"]?.jsonPrimitive?.content,
-            probeStructured["outputDirectory"]?.jsonPrimitive?.content,
-        )
+        assertTrue("文件输出工具必须提供字段 outputFile", probeStructured.containsKey("outputFile"))
+        assertFalse("文件输出工具在 v0.24.0 已退役旧字段 outputDirectory", probeStructured.containsKey("outputDirectory"))
         assertEquals("-32603", byId.getValue("3")["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
 
-        // P0-05：验证 tools/list outputSchema 对文件输出型工具同时声明 outputFile 与已弃用的 outputDirectory
+        // 验证 tools/list outputSchema 对文件输出型工具仅声明 outputFile（目录输出工具仅声明 outputDirectory）
         val toolsList = requireNotNull(byId.getValue("4")["result"]?.jsonObject?.get("tools")?.jsonArray)
         val toolsByName = toolsList.associateBy { requireNotNull(it.jsonObject["name"]?.jsonPrimitive?.content) }
         for (fileTool in listOf("resolve", "align_dex", "probe", "export")) {
@@ -200,8 +195,7 @@ class V018CliRegressionTest {
                 toolsByName.getValue(fileTool).jsonObject["outputSchema"]?.jsonObject?.get("properties")?.jsonObject,
             )
             assertTrue("$fileTool schema 必须声明 outputFile", props.containsKey("outputFile"))
-            assertTrue("$fileTool schema 必须兼容声明 outputDirectory", props.containsKey("outputDirectory"))
-            assertEquals(true, props["outputDirectory"]?.jsonObject?.get("deprecated")?.jsonPrimitive?.booleanOrNull)
+            assertFalse("$fileTool schema 不再声明已退役字段 outputDirectory", props.containsKey("outputDirectory"))
         }
         val auditProps = requireNotNull(
             toolsByName.getValue("audit").jsonObject["outputSchema"]?.jsonObject?.get("properties")?.jsonObject,
@@ -253,12 +247,12 @@ class V018CliRegressionTest {
     }
 
     @Test
-    fun `P0-03 DexDumpAlign and NameTable retain exact v0_17 JVM descriptors and Kotlin default bridges`() {
+    fun `DexDumpAlign and NameTable retain JvmOverloads descriptors`() {
         val validDex = buildMinimalDex()
         val rawFile = temp.newFile("legacy-compat.dex").apply { writeBytes(validDex) }
         val outFile = File(temp.root, "legacy-compat-out.dex")
 
-        // 1. DexDumpAlign.alignBytes(ByteArray, Boolean) 与 alignBytes$default(..., ByteArray, Boolean, int, Object)
+        // 1. DexDumpAlign.alignBytes(ByteArray, Boolean) 经 @JvmOverloads 可直接调用
         val alignBytesLegacy = DexDumpAlign::class.java.getDeclaredMethod(
             "alignBytes",
             ByteArray::class.java,
@@ -267,20 +261,9 @@ class V018CliRegressionTest {
         @Suppress("UNCHECKED_CAST")
         val r1 = alignBytesLegacy.invoke(DexDumpAlign, validDex, true) as Pair<ByteArray, DexDumpAlign.AlignResult>
         assertEquals(validDex.size, r1.first.size)
+        assertEquals(validDex.size, DexDumpAlign.alignBytes(validDex, recomputeChecksums = false).first.size)
 
-        val alignBytesDefault = DexDumpAlign::class.java.getDeclaredMethod(
-            "alignBytes\$default",
-            DexDumpAlign::class.java,
-            ByteArray::class.java,
-            Boolean::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            Any::class.java,
-        )
-        @Suppress("UNCHECKED_CAST")
-        val r2 = alignBytesDefault.invoke(null, DexDumpAlign, validDex, false, 0b10, null) as Pair<ByteArray, DexDumpAlign.AlignResult>
-        assertEquals(validDex.size, r2.first.size)
-
-        // 2. DexDumpAlign.alignFile(File, File, Boolean) 与 alignFile$default(..., File, File, Boolean, int, Object)
+        // 2. DexDumpAlign.alignFile(File, File, Boolean) 经 @JvmOverloads 可直接调用
         val alignFileLegacy = DexDumpAlign::class.java.getDeclaredMethod(
             "alignFile",
             File::class.java,
@@ -290,20 +273,9 @@ class V018CliRegressionTest {
         val f1 = alignFileLegacy.invoke(DexDumpAlign, rawFile, outFile, true) as DexDumpAlign.AlignResult
         assertEquals(validDex.size, f1.alignedSize)
         assertTrue(outFile.isFile)
+        assertEquals(validDex.size, DexDumpAlign.alignFile(rawFile, recomputeChecksums = false).alignedSize)
 
-        val alignFileDefault = DexDumpAlign::class.java.getDeclaredMethod(
-            "alignFile\$default",
-            DexDumpAlign::class.java,
-            File::class.java,
-            File::class.java,
-            Boolean::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            Any::class.java,
-        )
-        val f2 = alignFileDefault.invoke(null, DexDumpAlign, rawFile, null, false, 0b110, null) as DexDumpAlign.AlignResult
-        assertEquals(validDex.size, f2.alignedSize)
-
-        // 3. NameTable 兼容 v0.17.0 四参构造器
+        // 3. NameTable 兼容四参构造器
         val nameTableLegacy = NameTable::class.java.getDeclaredConstructor(
             Long::class.javaPrimitiveType,
             String::class.java,

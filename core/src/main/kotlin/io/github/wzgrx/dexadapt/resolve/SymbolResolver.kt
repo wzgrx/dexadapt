@@ -189,8 +189,6 @@ class SymbolResolver internal constructor(
     } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()
         throw e
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (e: Exception) {
         Result.failure(e)
     } catch (e: LinkageError) {

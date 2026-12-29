@@ -209,28 +209,12 @@ class MavenTest {
     }
 
     @Test
-    fun `P0-03 保留 v0_17 Maven 双参构造器与 Kotlin default 桥接构造器`() {
+    fun `Maven 支持 JvmOverloads 零参、单参与双参构造器`() {
         val cache = temp.newFolder("compat-maven-cache")
-        val markerClass = Class.forName("kotlin.jvm.internal.DefaultConstructorMarker")
-
-        // 1. 精确匹配 v0.17.0 双参构造器 Maven(File, List)
-        val legacyTwoArg = Maven::class.java.getDeclaredConstructor(File::class.java, List::class.java)
-        val m1 = legacyTwoArg.newInstance(cache, listOf("https://repo1.maven.org/maven2"))
-        assertTrue(m1 is Maven)
-
-        // 2. 精确匹配 v0.17.0 Kotlin 默认参数桥接构造器 Maven(File, List, int, DefaultConstructorMarker)
-        val legacyDefault = Maven::class.java.getDeclaredConstructor(
-            File::class.java,
-            List::class.java,
-            Int::class.javaPrimitiveType,
-            markerClass,
-        )
-        // mask = 0b11 表示两个参数均使用默认值
-        val m2 = legacyDefault.newInstance(null, null, 0b11, null)
-        assertTrue(m2 is Maven)
-
-        // 3. Java 零参与单参重载同样可用
+        val twoArg = Maven::class.java.getDeclaredConstructor(File::class.java, List::class.java)
+        assertTrue(twoArg.newInstance(cache, listOf("https://repo1.maven.org/maven2")) is Maven)
         assertTrue(Maven::class.java.getDeclaredConstructor().newInstance() is Maven)
         assertTrue(Maven::class.java.getDeclaredConstructor(File::class.java).newInstance(cache) is Maven)
+        org.junit.Assert.assertNotNull(Maven(cache))
     }
 }

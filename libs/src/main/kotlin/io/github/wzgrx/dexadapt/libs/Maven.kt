@@ -20,22 +20,10 @@ import java.util.concurrent.CancellationException
 class Maven @JvmOverloads constructor(
     private val cache: File = defaultCache(),
     private val repos: List<String> = DEFAULT_REPOS,
-    private val allowLoopbackHttp: Boolean,
+    private val allowLoopbackHttp: Boolean = false,
     private val maxMetadataBytes: Long = DEFAULT_MAX_METADATA_BYTES,
     private val maxArtifactBytes: Long = DEFAULT_MAX_ARTIFACT_BYTES,
 ) {
-    /** 兼容 v0.17.0 双参默认构造器及 Kotlin `$default` 桥接签名。 */
-    @JvmOverloads
-    constructor(
-        cache: File = defaultCache(),
-        repos: List<String> = DEFAULT_REPOS,
-    ) : this(
-        cache = cache,
-        repos = repos,
-        allowLoopbackHttp = false,
-        maxMetadataBytes = DEFAULT_MAX_METADATA_BYTES,
-        maxArtifactBytes = DEFAULT_MAX_ARTIFACT_BYTES,
-    )
     private val validatedRepos: List<Pair<String, URI>> = repos.map { raw ->
         val trimmed = raw.trimEnd('/')
         val uri = parseAndValidateRepoUri(trimmed)
@@ -135,8 +123,6 @@ class Maven @JvmOverloads constructor(
                 throw e
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 return null
             }
@@ -169,8 +155,6 @@ class Maven @JvmOverloads constructor(
                 res.body().use { body -> readBounded(body, maxBytes) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 null
             }
@@ -197,8 +181,6 @@ class Maven @JvmOverloads constructor(
         try {
             stream.close()
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             // 忽略关闭底层响应流时的非致命异常

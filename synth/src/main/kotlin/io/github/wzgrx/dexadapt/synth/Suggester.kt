@@ -33,14 +33,8 @@ import io.github.wzgrx.dexadapt.type
 class Suggester @JvmOverloads constructor(
     private val source: SymbolSource,
     private val others: List<SymbolSource> = emptyList(),
-    private val validator: ((candidate: Symbol, extra: List<Symbol>) -> Boolean)?,
+    private val validator: ((candidate: Symbol, extra: List<Symbol>) -> Boolean)? = null,
 ) {
-    /** 兼容 v0.17.0 双参默认构造器及 Kotlin `$default` 桥接签名。 */
-    @JvmOverloads
-    constructor(
-        source: SymbolSource,
-        others: List<SymbolSource> = emptyList(),
-    ) : this(source, others, validator = null)
     data class Suggestion(
         /** 生成的查询；null 表示没找到能唯一定位的组合。 */
         val query: Symbol?,

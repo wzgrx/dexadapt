@@ -144,8 +144,6 @@ class AndroidUpgradeEvents(
                 enqueue(pkg, UpgradeCoordinator.Trigger.HOST_PACKAGE_CHANGED)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 // 广播主线程隔离非致命投递异常，避免击穿宿主或模块进程
             }
@@ -169,8 +167,6 @@ class AndroidUpgradeEvents(
             try {
                 unregisterHandle(handle)
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (_: IllegalArgumentException) {
                 // 接收器已提前解绑
@@ -206,8 +202,6 @@ class AndroidUpgradeEvents(
                     context.packageManager.getPackageInfo(packageName, 0)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
                 } catch (_: PackageManager.NameNotFoundException) {
                     return null
                 } catch (_: SecurityException) {
@@ -226,8 +220,6 @@ class AndroidUpgradeEvents(
             val identity = try {
                 HostCodeIdentity.of(packageName, before.first.versionCode, before.first.apks)
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (_: java.io.IOException) {
                 return null

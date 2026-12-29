@@ -512,8 +512,6 @@ class InstalledDexIdentityCache(
     } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()
         throw e
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (_: Exception) {
         null
     }

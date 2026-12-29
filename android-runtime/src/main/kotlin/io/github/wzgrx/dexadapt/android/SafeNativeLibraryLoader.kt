@@ -77,8 +77,6 @@ class SafeNativeLibraryLoader @JvmOverloads constructor(
                 true
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: UnsatisfiedLinkError) {
                 false
             } catch (_: SecurityException) {

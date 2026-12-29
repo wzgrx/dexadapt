@@ -258,8 +258,6 @@ class FeatureQuarantineStore(
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             false
         } catch (_: LinkageError) {
@@ -279,8 +277,6 @@ class FeatureQuarantineStore(
             throw e
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             false
@@ -324,8 +320,6 @@ class FeatureQuarantineStore(
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             DiskReadResult.Failed
         } catch (_: LinkageError) {
@@ -347,8 +341,6 @@ class FeatureQuarantineStore(
             throw e
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             null

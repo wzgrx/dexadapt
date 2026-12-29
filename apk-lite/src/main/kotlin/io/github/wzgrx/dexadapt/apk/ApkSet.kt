@@ -333,8 +333,6 @@ class ApkSet private constructor(val source: File, val files: List<File>) {
                 ZipFile(file).use { it.getEntry(entryName) != null }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 false
             }

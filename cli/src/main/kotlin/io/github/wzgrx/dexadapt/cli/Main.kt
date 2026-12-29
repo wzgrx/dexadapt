@@ -491,8 +491,6 @@ private fun runMatrix(opts: Opts): MatrixRun {
                 SymbolTable.fromJson(it.table)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 null
             }?.takeIf { t ->
@@ -610,13 +608,11 @@ private fun runMatrix(opts: Opts): MatrixRun {
     AtomicFiles.writeText(File(out, "manifest.json"), kotlinx.serialization.json.JsonArray(manifest).toString() + "\n")
     val uniqueCodes = tables.keys.groupBy { it.versionCode }.filterValues { it.size == 1 }
     for ((code, builds) in tables.keys.groupBy { it.versionCode }) {
-        val legacy = File(out, "tables/$code.json")
+        val byCode = File(out, "tables/$code.json")
         if (builds.size == 1) {
-            AtomicFiles.writeText(legacy, tables.getValue(builds.single()).toJson() + "\n")
-        } else if (legacy.isFile) {
-            val backup = File(out, "legacy-conflicts/$code-${java.util.UUID.randomUUID()}.json")
-            AtomicFiles.writeBytes(backup, legacy.readBytes(), fsync = true)
-            val _ = Files.deleteIfExists(legacy.toPath())
+            AtomicFiles.writeText(byCode, tables.getValue(builds.single()).toJson() + "\n")
+        } else if (byCode.isFile) {
+            val _ = Files.deleteIfExists(byCode.toPath())
         }
     }
     val marginReport = if (uniqueCodes.size == tables.size) {
@@ -681,8 +677,6 @@ private fun runDiff(opts: Opts): io.github.wzgrx.dexadapt.diff.DiffReport {
                 nativeSymbols = try {
                     io.github.wzgrx.dexadapt.diff.NativeDiff.of(a.set.files, b.set.files)
                 } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
                     throw e
                 } catch (e: Exception) {
                     System.err.println("原生库比较失败：${e.message}")
@@ -827,8 +821,6 @@ private fun decompile(opts: Opts): Int {
             val code = try {
                 c.code
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (e: Exception) {
                 "// 反编译失败：${e.message}"
@@ -1072,8 +1064,6 @@ private fun runPairRepair(opts: Opts): RepairRun {
                     try {
                         target(g, b.source)
                     } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: VirtualMachineError) {
                         throw e
                     } catch (_: Exception) {
                         null

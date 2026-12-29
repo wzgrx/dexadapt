@@ -549,8 +549,6 @@ class SymbolLinker(
         block()
     } catch (e: CancellationException) {
         throw e
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()
         throw e
@@ -618,8 +616,6 @@ class SymbolLinker(
         s.ids[built] = symbolId
         Result.success(built)
     } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
         throw e
     } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()

@@ -62,8 +62,6 @@ object Engines {
             ArscTable.fromApkSet(set)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             null
         }
@@ -98,8 +96,6 @@ object Engines {
         for (bridge in bridges) {
             try {
                 bridge.close()
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (e: CancellationException) {
                 if (primary != null) {
                     primary.addSuppressed(e)
@@ -138,8 +134,6 @@ object Engines {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 // 非法或不可读 ZIP 不阻断主流程
             }
@@ -158,8 +152,6 @@ object Engines {
     internal fun canonicalPathKey(file: File): String = try {
         file.canonicalPath
     } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
         throw e
     } catch (_: Exception) {
         file.absoluteFile.normalize().path

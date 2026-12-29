@@ -261,8 +261,6 @@ object Mcp {
                     value.destroy()
                     if (!value.waitFor(1, TimeUnit.SECONDS)) value.destroyForcibly()
                     children.filter { it.isAlive }.forEach { it.destroyForcibly() }
-                } catch (e: VirtualMachineError) {
-                    throw e
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -291,8 +289,6 @@ object Mcp {
                 val parsed = try {
                     json.parseToJsonElement(line)
                 } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
                     throw e
                 } catch (_: Exception) {
                     send(output, error(JsonNull, -32700, "无法解析的 JSON")); continue
@@ -349,8 +345,6 @@ object Mcp {
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: VirtualMachineError) {
-                        throw e
                     } catch (e: Exception) {
                         error(id, -32603, e.message ?: e.toString())
                     }
@@ -368,8 +362,6 @@ object Mcp {
             }
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdown)
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (_: IllegalStateException) {
@@ -406,11 +398,6 @@ object Mcp {
                     putJsonObject("outputFile") {
                         put("type", "string")
                         put("description", "输出文件绝对路径")
-                    }
-                    putJsonObject("outputDirectory") {
-                        put("type", "string")
-                        put("deprecated", true)
-                        put("description", "已弃用（兼容 v0.17.0）：与 outputFile 相同，文件输出型工具请改用 outputFile")
                     }
                 } else {
                     putJsonObject("outputDirectory") { put("type", "string") }
@@ -512,8 +499,6 @@ object Mcp {
         if (tool.name == "audit" && expectedReport != null && expectedReport.isFile) {
             staleReportUnremoved = try {
                 !Files.deleteIfExists(expectedReport.toPath())
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -618,8 +603,6 @@ object Mcp {
                 val abs = File(it).absolutePath
                 if (tool.outputIsFile) {
                     put("outputFile", abs)
-                    // 过渡版本兼容 v0.17.0 线协议客户端：同步保留旧字段 outputDirectory（已在 schema 标记弃用）
-                    put("outputDirectory", abs)
                 } else {
                     put("outputDirectory", abs)
                 }
@@ -819,8 +802,6 @@ object Mcp {
             }
             try {
                 Files.deleteIfExists(argFile)
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 // 临时 argfile 清理失败不影响主结果
             }

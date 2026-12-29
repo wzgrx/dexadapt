@@ -137,8 +137,6 @@ object RecyclableScan {
             for (bridge in list) {
                 try {
                     destroy(bridge)
-                } catch (e: VirtualMachineError) {
-                    throw e
                 } catch (e: CancellationException) {
                     if (deferredCancel == null) deferredCancel = e else deferredCancel.addSuppressed(e)
                 } catch (_: Exception) {
@@ -217,8 +215,6 @@ object RecyclableScan {
             try {
                 acquireBridges(tag, codeApks, completeDigest)
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (e: Exception) {
                 warn("DexKitCacheBridge unavailable, falling back", e)

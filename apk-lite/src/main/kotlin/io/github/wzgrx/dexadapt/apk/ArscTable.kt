@@ -138,8 +138,6 @@ class ArscTable private constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (e: IllegalArgumentException) {
                 throw e
             } catch (_: Exception) {

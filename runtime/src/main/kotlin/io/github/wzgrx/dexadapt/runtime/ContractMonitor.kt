@@ -53,8 +53,6 @@ class ContractMonitor(
             store?.load(this.tableKey).orEmpty()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             emptyMap()
         }
@@ -104,8 +102,6 @@ class ContractMonitor(
             throw e
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (e: Exception) {
             "检查出错：${e.message}"
         } catch (e: LinkageError) {
@@ -140,8 +136,6 @@ class ContractMonitor(
             throw e
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             // 日志回调失败不得阻断后续持久化
         }
@@ -163,8 +157,6 @@ class ContractMonitor(
                 Thread.currentThread().interrupt()
                 throw e
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (e: Exception) {
                 safeLog("contract verdicts not saved: ${e.message}")
@@ -197,8 +189,6 @@ class ContractMonitor(
                     Thread.currentThread().interrupt()
                     throw e
                 } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
                     throw e
                 } catch (e: Exception) {
                     Result.failure(e)

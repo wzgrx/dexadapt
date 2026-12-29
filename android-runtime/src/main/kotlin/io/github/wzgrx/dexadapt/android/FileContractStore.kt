@@ -34,8 +34,6 @@ class FileContractStore(
             json.decodeFromString(mapSerializer, file.readText(Charsets.UTF_8))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             emptyMap()
         }
@@ -57,8 +55,6 @@ class FileContractStore(
         try {
             Files.deleteIfExists(fileFor(tableKey).toPath())
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             false
@@ -86,8 +82,6 @@ class FileContractStore(
             val deleted = try {
                 Files.deleteIfExists(candidate.toPath())
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (_: Exception) {
                 false

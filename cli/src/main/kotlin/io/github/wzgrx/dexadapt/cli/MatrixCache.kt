@@ -88,8 +88,6 @@ internal object MatrixCache {
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (_: Exception) {
         null
     }

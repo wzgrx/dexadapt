@@ -180,8 +180,6 @@ internal fun runAuditWithGates(opts: Opts): AuditOutcome {
                 FlutterSnapshotInspector.inspectApk(o.set)?.snapshotHash
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 null
             }

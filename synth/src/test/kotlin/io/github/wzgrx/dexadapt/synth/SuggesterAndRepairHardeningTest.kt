@@ -165,20 +165,13 @@ class SuggesterAndRepairHardeningTest {
     }
 
     @Test
-    fun `P0-03 Suggester retains v0_17 two-arg and Kotlin default constructors`() {
+    fun `Suggester supports JvmOverloads one-arg and two-arg constructors`() {
         val idx = DexIndex.of(listOf(ClassInfo("com.demo.CompatTarget", "java.lang.Object", emptyList(), AccessFlag.PUBLIC)))
-        val markerClass = Class.forName("kotlin.jvm.internal.DefaultConstructorMarker")
         val twoArg = Suggester::class.java.getDeclaredConstructor(
             io.github.wzgrx.dexadapt.resolve.SymbolSource::class.java,
             List::class.java,
         )
         assertNotNull(twoArg.newInstance(idx, emptyList<io.github.wzgrx.dexadapt.resolve.SymbolSource>()))
-        val legacyDefault = Suggester::class.java.getDeclaredConstructor(
-            io.github.wzgrx.dexadapt.resolve.SymbolSource::class.java,
-            List::class.java,
-            Int::class.javaPrimitiveType,
-            markerClass,
-        )
-        assertNotNull(legacyDefault.newInstance(idx, null, 0b10, null))
+        assertNotNull(Suggester(idx))
     }
 }

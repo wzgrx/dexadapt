@@ -140,8 +140,6 @@ internal object IncrementalMargins {
         record.snapshot
     } catch (e: CancellationException) {
         throw e
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (_: Exception) {
         null
     }

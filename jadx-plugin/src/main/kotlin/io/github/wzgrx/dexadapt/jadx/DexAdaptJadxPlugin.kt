@@ -170,8 +170,6 @@ class DexAdaptJadxPlugin : JadxPlugin {
                 return@Thread
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (e: Exception) {
                 val msg = "出错：${e.message ?: e.toString()}"
                 GeneratedQuery(
@@ -364,8 +362,6 @@ class DexAdaptJadxPlugin : JadxPlugin {
             file.canonicalPath
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             file.absolutePath
         }
@@ -414,8 +410,6 @@ class DexAdaptJadxPlugin : JadxPlugin {
                     val extractedCodeApks = try {
                         ApkSet.open(bundleArchive).files.filter(::isZipWithDex)
                     } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: VirtualMachineError) {
                         throw e
                     } catch (_: Exception) {
                         emptyList()
@@ -484,8 +478,6 @@ class DexAdaptJadxPlugin : JadxPlugin {
             ZipFile(apk).use { it.getEntry("AndroidManifest.xml") != null }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             false
         }
@@ -493,8 +485,6 @@ class DexAdaptJadxPlugin : JadxPlugin {
         private fun isZipWithDex(apk: File): Boolean = try {
             DexDigest.hasCode(apk)
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             false

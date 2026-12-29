@@ -182,8 +182,6 @@ object ApkInspector {
         ApkVerifier.Builder(file).build().verify()
     } catch (e: CancellationException) {
         throw e
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (_: Exception) {
         null
     }
@@ -261,8 +259,6 @@ object ApkInspector {
                     Manifest.of(BinaryXml.parse(bytes))
                 }
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (_: Exception) {
                 null

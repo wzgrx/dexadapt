@@ -48,8 +48,6 @@ class DirectoryAdaptationStore @JvmOverloads constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             null
         }
@@ -88,8 +86,6 @@ class DirectoryAdaptationStore @JvmOverloads constructor(
             val deleted = try {
                 Files.deleteIfExists(candidate.toPath())
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (_: Exception) {
                 false

@@ -520,8 +520,6 @@ class DexIndex private constructor(
                 DexDigest.of(apk)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 null
             }
@@ -578,8 +576,6 @@ class DexIndex private constructor(
                 input.read(sig) == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4b.toByte()
             }
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             false

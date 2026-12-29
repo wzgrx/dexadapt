@@ -19,8 +19,6 @@ class ScanTiming(
             emit(Sample(phase, elapsed.coerceAtLeast(0), cpu?.coerceAtLeast(0), symbol, cached, selfNanos, count))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             // 观察者普通失败不影响适配正确性
         }
@@ -58,8 +56,6 @@ class ScanTiming(
         clock()
     } catch (e: CancellationException) {
         throw e
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (_: Exception) {
         null
     }
@@ -67,8 +63,6 @@ class ScanTiming(
     private fun safeCpu(): Long? = try {
         cpuClock()
     } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
         throw e
     } catch (_: Exception) {
         null

@@ -122,8 +122,6 @@ object NativeSymbolResolver {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: VirtualMachineError) {
-                throw e
             } catch (_: Exception) {
                 FlutterSnapshotInspector.FlutterEngineInfo()
             }
@@ -146,8 +144,6 @@ object NativeSymbolResolver {
                             verifyParsed(sym, soKey.abi, ctx, ch, baseOff, len, libFlutterPresent, engineInfo)
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (e: VirtualMachineError) {
-                            throw e
                         } catch (e: Exception) {
                             null to "verification failed for ${sym.query.library} (${soKey.abi}): ${e.message}"
                         }
@@ -155,8 +151,6 @@ object NativeSymbolResolver {
                     }
                 }
             } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
                 throw e
             } catch (e: Exception) {
                 for (sym in groupSyms) {

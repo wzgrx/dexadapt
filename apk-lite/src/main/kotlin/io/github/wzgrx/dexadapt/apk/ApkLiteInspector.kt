@@ -61,8 +61,6 @@ object ApkLiteInspector {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             false
         }
@@ -95,8 +93,6 @@ object ApkLiteInspector {
                 CachedManifest(parseManifestSummary(root), splitAttr, bytes.size)
             }
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             return null

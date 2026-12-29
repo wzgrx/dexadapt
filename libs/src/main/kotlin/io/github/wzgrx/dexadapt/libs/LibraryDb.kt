@@ -198,12 +198,10 @@ data class LibraryDb(
     fun with(lib: Library) = copy(libraries = libraries.filter { it.id != lib.id } + lib)
 
     companion object {
-        /** 旧版 64 位掩码格式版本号（只读兼容，含内置 `/dexadapt/libs.json.gz`）。 */
+        /** 旧版 64 位掩码格式版本号（只读反序列化兼容）。 */
         const val FORMAT_V2 = 2
         /** 当前格式版本号（变长 BitSet 位图 + 类结构消歧提示）。 */
         const val FORMAT = 3
-        /** 已解除 63/64 版本上限限制，保留常量名兼容旧引用方。 */
-        const val MAX_VERSIONS = Int.MAX_VALUE
         private val SUPPORTED_FORMATS = setOf(FORMAT_V2, FORMAT)
         private val json = Json { ignoreUnknownKeys = true }
 

@@ -125,8 +125,6 @@ class DexKitSource(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (e: Exception) {
             warn("batch class string lookup failed, falling back to method lookup", e)
         }
@@ -149,8 +147,6 @@ class DexKitSource(
                 }
             }
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (e: Exception) {
             warn("batch method string lookup ($matchType) failed, falling back to single queries", e)

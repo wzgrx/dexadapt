@@ -221,7 +221,7 @@ class CrossEntryContractTest {
         }
         assertEquals(stripElapsed(diagEnv.result), stripElapsed(diagStructured["data"]))
 
-        // 5. align-dex / align_dex：CLI --envelope vs MCP（校验文件输出型工具同时保留 outputFile 与 outputDirectory）
+        // 5. align-dex / align_dex：CLI --envelope vs MCP（文件输出型工具使用 outputFile，不含旧 outputDirectory）
         val (alignCode, alignEnvText) = captureCli(
             listOf("align-dex", rawDex.path, "--out", alignedCli.path, "--envelope"),
         )
@@ -240,7 +240,7 @@ class CrossEntryContractTest {
         val alignStructured = requireNotNull(alignMcp["structuredContent"]?.jsonObject)
         assertLegacyStructuredFields(alignStructured, expectedTool = "align_dex", expectedExitCode = 0)
         assertEquals(alignedMcp.absolutePath, alignStructured["outputFile"]?.jsonPrimitive?.content)
-        assertEquals(alignedMcp.absolutePath, alignStructured["outputDirectory"]?.jsonPrimitive?.content)
+        assertFalse(alignStructured.containsKey("outputDirectory"))
         assertEquals(
             requireNotNull(alignEnv.result?.jsonObject).getValue("alignedSize"),
             requireNotNull(alignStructured["data"]?.jsonObject).getValue("alignedSize"),

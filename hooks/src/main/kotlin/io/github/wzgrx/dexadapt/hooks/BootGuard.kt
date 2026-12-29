@@ -262,8 +262,6 @@ class BootGuard @JvmOverloads constructor(
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             null
         } catch (_: LinkageError) {
@@ -280,8 +278,6 @@ class BootGuard @JvmOverloads constructor(
             throw e
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             null
@@ -310,8 +306,6 @@ class BootGuard @JvmOverloads constructor(
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             empty
         } catch (_: LinkageError) {
@@ -335,8 +329,6 @@ class BootGuard @JvmOverloads constructor(
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw e
-        } catch (e: VirtualMachineError) {
-            throw e
         } catch (_: Exception) {
             false
         } catch (_: LinkageError) {
@@ -353,8 +345,6 @@ class BootGuard @JvmOverloads constructor(
             throw e
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw e
-        } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
             // 落盘已提交，附加权限调整失败不得回滚或否定已落盘状态

@@ -93,8 +93,6 @@ object KnownLibraries {
                         throw err
                     } catch (err: CancellationException) {
                         throw err
-                    } catch (err: VirtualMachineError) {
-                        throw err
                     } catch (err: Exception) {
                         log("${e.id}:$v 跳过（${err.message ?: err.javaClass.simpleName}）")
                     }
@@ -108,8 +106,6 @@ object KnownLibraries {
                 Thread.currentThread().interrupt()
                 throw err
             } catch (err: CancellationException) {
-                throw err
-            } catch (err: VirtualMachineError) {
                 throw err
             } catch (err: Exception) {
                 log("${e.id}: 构建失败已跳过（${err.message ?: err.javaClass.simpleName}）")

@@ -127,8 +127,6 @@ object NativeDiff {
                     FlutterSnapshotInspector.inspectParsed(elf, ch, off, len, abi, emptyList(), false).snapshotHash
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
                 } catch (_: Exception) {
                     null
                 }
@@ -138,8 +136,6 @@ object NativeDiff {
             ParsedLib(elf, flutterHash)
         }
     } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
         throw e
     } catch (_: Exception) {
         null

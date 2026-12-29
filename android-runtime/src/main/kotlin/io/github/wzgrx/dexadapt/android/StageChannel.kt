@@ -285,8 +285,6 @@ object StageChannel {
                                 } catch (e: InterruptedException) {
                                     Thread.currentThread().interrupt()
                                     throw e
-                                } catch (e: VirtualMachineError) {
-                                    throw e
                                 } catch (_: Exception) {
                                     // 仅移除失效或权限异常的单个对端，绝不连坐中断同包其他存活进程广播
                                     remove(pkg, target)

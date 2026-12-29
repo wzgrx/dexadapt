@@ -47,13 +47,6 @@ object DexDumpAlign {
         return ver.takeIf { it in SUPPORTED_STANDARD_VERSIONS || it == CONTAINER_DEX_VERSION }
     }
 
-    /** 兼容 v0.17.0 双参签名与 Kotlin `$default` 桥接（默认不强制按过期头部裁剪非零尾部）。 */
-    @JvmOverloads
-    fun alignBytes(
-        raw: ByteArray,
-        recomputeChecksums: Boolean = true,
-    ): Pair<ByteArray, AlignResult> = alignBytes(raw, recomputeChecksums, trimToHeader = false)
-
     /**
      * 对运行态 Dump 得到的 DEX 字节数组执行 4 字节尾对齐与头部修复，返回 `(对齐后字节, 报告)`。
      * - 仅当 `header.file_size` 位于 `112 until raw.size` 且满足下列任一条件时按头部尺寸裁剪：
@@ -63,10 +56,11 @@ object DexDumpAlign {
      *   否则保留全部 [raw] 数据并向上补零至 4 字节对齐，杜绝过期头部裁毁有效 DEX 内容；
      * - [recomputeChecksums] 为 true 时同时校验 SHA-1 与 Adler-32，任一失效即重算。
      */
+    @JvmOverloads
     fun alignBytes(
         raw: ByteArray,
         recomputeChecksums: Boolean = true,
-        trimToHeader: Boolean,
+        trimToHeader: Boolean = false,
     ): Pair<ByteArray, AlignResult> {
         val version = dexVersion(raw)
             ?: throw IllegalArgumentException("输入文件不是支持的 DEX 头部（需满足 dex\\nNNN\\0 魔数且版本属于 ${SUPPORTED_STANDARD_VERSIONS.joinToString()}，长度 >= 112 字节）")
@@ -123,20 +117,13 @@ object DexDumpAlign {
         )
     }
 
-    /** 兼容 v0.17.0 三参签名与 Kotlin `$default` 桥接（默认原地原子覆盖，施加 256 MiB 上限）。 */
+    /** 原子修复磁盘上的运行态 Dump DEX 文件并写出到 [output]（默认原地原子覆盖，施加 256 MiB 上限）。 */
     @JvmOverloads
     fun alignFile(
         input: File,
         output: File = input,
         recomputeChecksums: Boolean = true,
-    ): AlignResult = alignFile(input, output, recomputeChecksums, trimToHeader = false)
-
-    /** 原子修复磁盘上的运行态 Dump DEX 文件并写出到 [output]（默认原地原子覆盖，施加 256 MiB 上限）。 */
-    fun alignFile(
-        input: File,
-        output: File = input,
-        recomputeChecksums: Boolean = true,
-        trimToHeader: Boolean,
+        trimToHeader: Boolean = false,
     ): AlignResult {
         require(input.isFile) { "输入 DEX 文件不存在：${input.path}" }
         val fileLen = input.length()
