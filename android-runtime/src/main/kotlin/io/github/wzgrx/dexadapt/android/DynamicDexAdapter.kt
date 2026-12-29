@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.android
 
-import java.util.concurrent.CancellationException
+import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
+import io.github.wzgrx.dexadapt.common.runDiagnosticCallback
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -92,12 +93,8 @@ class DynamicDexAdapter @JvmOverloads constructor(
             val runnable = Runnable {
                 if (!isActive()) return@Runnable
                 val result = try {
-                    probe()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
-                } catch (_: Throwable) {
+                    catchingNonFatalOrNull(probe)
+                } catch (_: LinkageError) {
                     null
                 }
                 if (!isActive()) {
@@ -139,13 +136,9 @@ class DynamicDexAdapter @JvmOverloads constructor(
                     scheduleNext(attempt + 1, overridePolicy.delayAfterAttempt(attempt))
                 }
             }
-            val scheduledFuture = try {
+            val scheduledFuture = catchingNonFatalOrNull {
                 scheduler.schedule(runnable, delayMs, TimeUnit.MILLISECONDS)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Exception) {
+            } ?: run {
                 // 调度器已关闭时安静中止
                 synchronized(stateLock) { completed = true }
                 return
@@ -214,15 +207,7 @@ class DynamicDexAdapter @JvmOverloads constructor(
     }
 
     private fun safeAttempt(cb: (AttemptStatus) -> Unit, status: AttemptStatus) {
-        try {
-            cb(status)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            // 观测回调异常不中断轮询
-        }
+        runDiagnosticCallback { cb(status) }
     }
 
     companion object {

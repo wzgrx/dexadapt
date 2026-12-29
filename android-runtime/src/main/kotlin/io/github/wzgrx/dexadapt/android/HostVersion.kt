@@ -4,9 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.apk.ApkLiteInspector
+import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
 import io.github.wzgrx.dexadapt.runtime.InstalledDexIdentityCache
 import java.io.File
-import java.util.concurrent.CancellationException
+import java.lang.reflect.InvocationTargetException
 
 /**
  * Android 宿主版本、安装身份与早期上下文读取工具（兼容 API 33+ 与 Android 16/17 HiddenAPI 收紧）：
@@ -137,42 +138,28 @@ object HostVersion {
     /**
      * 安全尝试获取当前进程或目标包 [Context]：
      * 反射 `android.app.ActivityThread` 失败时（如 Android 16/17 HiddenAPI 限制或早期启动阶段）绝不抛出异常，安全返回 null；
-     * 对 `InvocationTargetException` 解包并透传 [CancellationException] 与 [VirtualMachineError]。
+     * 解包 [InvocationTargetException] 后统一处理取消、中断和致命错误。
      */
     @SuppressLint("PrivateApi")
     fun ownContext(packageName: String? = null): Context? {
-        val app = try {
-            val atClass = Class.forName("android.app.ActivityThread")
-            val curApp = atClass.getDeclaredMethod("currentApplication").apply { isAccessible = true }.invoke(null) as? Context
-            curApp ?: run {
-                val thread = atClass.getDeclaredMethod("currentActivityThread").apply { isAccessible = true }.invoke(null)
-                thread?.let {
-                    atClass.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(it) as? Context
+        val app = catchingNonFatalOrNull {
+            try {
+                val atClass = Class.forName("android.app.ActivityThread")
+                val curApp = atClass.getDeclaredMethod("currentApplication").apply { isAccessible = true }.invoke(null) as? Context
+                curApp ?: run {
+                    val thread = atClass.getDeclaredMethod("currentActivityThread").apply { isAccessible = true }.invoke(null)
+                    thread?.let {
+                        atClass.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(it) as? Context
+                    }
                 }
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
             }
-        } catch (e: java.lang.reflect.InvocationTargetException) {
-            when (val cause = e.targetException) {
-                is CancellationException -> throw cause
-                is VirtualMachineError -> throw cause
-                else -> null
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            null
         } ?: return null
 
         if (packageName.isNullOrBlank() || app.packageName == packageName) return app
-        return try {
+        return catchingNonFatalOrNull {
             app.createPackageContext(packageName, Context.CONTEXT_IGNORE_SECURITY)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            app
-        }
+        } ?: app
     }
 }

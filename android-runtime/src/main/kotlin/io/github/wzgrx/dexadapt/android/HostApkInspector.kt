@@ -7,9 +7,9 @@ import android.os.Build
 import io.github.wzgrx.dexadapt.apk.ApkLiteInspector
 import io.github.wzgrx.dexadapt.apk.ArscTable
 import io.github.wzgrx.dexadapt.apk.ManifestSummary
+import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
 import io.github.wzgrx.dexadapt.runtime.InstalledDexIdentityCache
 import java.io.File
-import java.util.concurrent.CancellationException
 
 /**
  * 轻量级 Android 宿主安装包探测器（基于零 `apksig` 的 `:apk-lite` + `PackageManager`）：
@@ -88,18 +88,12 @@ object HostApkInspector {
     }
 
     @Suppress("DEPRECATION")
-    internal fun getPackageInfoCompat(pm: PackageManager, packageName: String): PackageInfo? = try {
+    internal fun getPackageInfoCompat(pm: PackageManager, packageName: String): PackageInfo? = catchingNonFatalOrNull {
         if (Build.VERSION.SDK_INT >= 33) {
             pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
         } else {
             pm.getPackageInfo(packageName, 0)
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Throwable) {
-        null
     }
 
     @Suppress("DEPRECATION")

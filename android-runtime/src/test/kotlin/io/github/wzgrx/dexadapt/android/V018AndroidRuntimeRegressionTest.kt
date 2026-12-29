@@ -15,16 +15,72 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class V018AndroidRuntimeRegressionTest {
     @get:Rule
     val temp = TemporaryFolder()
+
+    @Test
+    fun `定位后 APK 改名仍能单次流式提取并校验缓存`() {
+        val payload = ByteArray(131_073) { it.toByte() }
+        val apk = temp.newFile("module.apk")
+        ZipOutputStream(apk.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("lib/arm64-v8a/libdemo.so"))
+            zip.write(payload)
+        }
+        val moved = File(temp.root, "moved.apk")
+        val ops = object : SafeNativeLibraryLoader.OsOps {
+            override fun myUid(): Int {
+                // 定位后移走原路径，重新打开 ZipFile 会失败。
+                if (apk.exists()) Files.move(apk.toPath(), moved.toPath())
+                return 1
+            }
+            override fun verifyOwnedNonSymlink(path: File, expectedUid: Int) = true
+            override fun setReadOnly0400(path: File) = Unit
+        }
+        val loader = SafeNativeLibraryLoader(temp.newFolder(), ops, systemLoadPath = {
+            assertTrue(payload.contentEquals(File(it).readBytes()))
+        }, supportedAbis = { listOf("arm64-v8a") })
+        fun load(file: File) = loader.load("demo", null, listOf(file), trySystemLoadLibrary = false)
+        val first = load(apk)
+        assertFalse(first.extractedFromCache)
+        assertEquals(DigestChannel.sha256Hex(payload), first.sha256)
+        assertEquals(first.copy(extractedFromCache = true), load(moved))
+        val cached = File(requireNotNull(first.loadedPath))
+        cached.writeBytes(ByteArray(payload.size))
+        assertFalse(load(moved).extractedFromCache)
+        assertTrue(requireNotNull(cached.parentFile?.listFiles()).none { it.extension == "tmp" })
+    }
+
+    @Test
+    fun `ELF64 逐个检查 PT_LOAD 的页对齐与页内偏移`() {
+        val file = temp.newFile("libdemo.so")
+        val elf = ByteBuffer.allocate(64 + 2 * 56).order(ByteOrder.LITTLE_ENDIAN)
+        elf.put(byteArrayOf(0x7f, 69, 76, 70, 2, 1))
+        elf.putLong(32, 64).putShort(54, 56).putShort(56, 2)
+        elf.putInt(64, 1).putLong(64 + 48, 16_384)
+        val second = 64 + 56
+        elf.putInt(second, 1).putLong(second + 8, 4096)
+        fun aligned(align: Long, address: Long): Boolean? {
+            elf.putLong(second + 48, align).putLong(second + 16, address)
+            file.writeBytes(elf.array())
+            return SafeNativeLibraryLoader.isElf64AlignedFor16K(file)
+        }
+        assertEquals(true, aligned(16_384, 20_480))
+        assertEquals(false, aligned(4096, 20_480))
+        assertEquals(false, aligned(16_384, 16_384))
+    }
 
     @Test
     fun `DA-1 P0-01 and P0-02 FileContractStore isolates unrelated JSON and survives concurrent maxEntries=1`() {
