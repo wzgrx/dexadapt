@@ -3,6 +3,7 @@ package io.github.wzgrx.dexadapt.hooks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -15,8 +16,14 @@ import java.util.concurrent.atomic.AtomicReference
 class JavaCrashBlackboxHandlerTest {
     private val preallocatedOom = OutOfMemoryError("preallocated-simulated-oom")
 
+    @get:org.junit.Rule val temp = org.junit.rules.TemporaryFolder()
+
+    private fun JavaCrashBlackboxHandler.assertOomPropagated(original: Throwable) =
+        assertSame(preallocatedOom, assertThrows(OutOfMemoryError::class.java) { uncaughtException(Thread.currentThread(), original) })
+
     private fun createHandler(
         initialPrev: Thread.UncaughtExceptionHandler?,
+        stack: ActiveHookStack? = null,
         quarantineStore: FeatureQuarantineStore? = null,
         breadcrumbProvider: () -> CrashGuard.Breadcrumb? = { null },
         onRecord: (JavaCrashBlackboxHandler.BlackboxRecord) -> Unit = {},
@@ -25,6 +32,7 @@ class JavaCrashBlackboxHandlerTest {
     ): Pair<JavaCrashBlackboxHandler, AtomicReference<Thread.UncaughtExceptionHandler?>> {
         val handler = JavaCrashBlackboxHandler(
             moduleClassLoader = javaClass.classLoader ?: ClassLoader.getSystemClassLoader(),
+            activeStack = stack,
             quarantineStore = quarantineStore,
             recentBreadcrumbProvider = breadcrumbProvider,
             onBlackboxRecord = onRecord,
@@ -42,7 +50,7 @@ class JavaCrashBlackboxHandlerTest {
         val (handler, _) = createHandler(prev, onRecord = { throw preallocatedOom })
         handler.install()
         val original = IllegalStateException("host-boom")
-        handler.uncaughtException(Thread.currentThread(), original)
+        handler.assertOomPropagated(original)
         assertSame(original, delivered.get())
     }
 
@@ -53,7 +61,7 @@ class JavaCrashBlackboxHandlerTest {
         val (handler, _) = createHandler(prev, clockMs = { throw preallocatedOom })
         handler.install()
         val original = RuntimeException("clock-oom-boom")
-        handler.uncaughtException(Thread.currentThread(), original)
+        handler.assertOomPropagated(original)
         assertSame(original, delivered.get())
     }
 
@@ -64,7 +72,7 @@ class JavaCrashBlackboxHandlerTest {
         val (handler, _) = createHandler(prev, breadcrumbProvider = { throw preallocatedOom })
         handler.install()
         val original = RuntimeException("crumb-oom-boom")
-        handler.uncaughtException(Thread.currentThread(), original)
+        handler.assertOomPropagated(original)
         assertSame(original, delivered.get())
     }
 
@@ -90,7 +98,7 @@ class JavaCrashBlackboxHandlerTest {
             handler.install()
             val original = IllegalStateException("quarantine-oom-boom")
             try {
-                handler.uncaughtException(Thread.currentThread(), original)
+                handler.assertOomPropagated(original)
             } finally {
                 stack.pop(tok)
             }
@@ -112,7 +120,7 @@ class JavaCrashBlackboxHandlerTest {
         }
         handler.install()
         val original = IllegalArgumentException("thread-local-oom")
-        handler.uncaughtException(Thread.currentThread(), original)
+        handler.assertOomPropagated(original)
         assertSame(original, delivered.get())
     }
 
@@ -150,14 +158,30 @@ class JavaCrashBlackboxHandlerTest {
         }
         val (handler, _) = createHandler(prev)
         handler.install()
-        var caught: Throwable? = null
-        try {
-            handler.uncaughtException(Thread.currentThread(), RuntimeException("orig"))
-        } catch (t: Throwable) {
-            caught = t
-        }
-        assertSame(delegateBoom, caught)
+        handler.uncaughtException(Thread.currentThread(), RuntimeException("orig"))
         assertEquals("代理抛出异常后禁止重复调用同一代理", 1, delegateCalls.get())
+    }
+
+    @Test
+    fun failingDelegateFallsBackAndUninstalledReferenceOnlyForwards() {
+        val stack = ActiveHookStack()
+        val store = FeatureQuarantineStore(temp.newFile(), strikesToQuarantine = 1)
+        val delivered = mutableListOf<Throwable>()
+        val prev = Thread.UncaughtExceptionHandler { _, e -> delivered += e }
+        val events = mutableListOf<String>()
+        val (handler, holder) = createHandler(prev, stack, store, onRecord = { events += "记录" })
+        handler.install()
+        holder.set(Thread.UncaughtExceptionHandler { _, _ -> events += "委派"; error("委派故障") })
+        assertTrue(handler.ensureTopOfChain())
+        val first = IllegalStateException()
+        handler.uncaughtException(Thread.currentThread(), first)
+        assertSame(first, delivered.single())
+        handler.uninstall()
+        val second = IllegalArgumentException()
+        stack.withFrame("f", "s") { handler.uncaughtException(Thread.currentThread(), second) }
+        assertEquals(listOf(first, second), delivered)
+        assertEquals(listOf("记录", "委派"), events)
+        assertFalse(store.isQuarantined("f", 10_000L))
     }
 
     @Test
@@ -307,7 +331,7 @@ class JavaCrashBlackboxHandlerTest {
         }
 
         val original = IllegalStateException("persistent-tl-oom")
-        handler.uncaughtException(Thread.currentThread(), original)
+        handler.assertOomPropagated(original)
         assertEquals("相位存储不可用时应直接转发可信最初前任一次", 1, initialCalls.get())
         assertEquals("相位存储不可用时不得重新进入后装代理链造成无限回流", 0, lateDelegateCalls.get())
         assertSame(original, delivered.get())
@@ -368,7 +392,7 @@ class JavaCrashBlackboxHandlerTest {
         }
 
         val original = IllegalStateException("null-initial-read-oom")
-        handler.uncaughtException(Thread.currentThread(), original)
+        handler.assertOomPropagated(original)
         assertSame("initial 为空且 readPhase OOM 时必须转发给后装 primaryDelegate", original, delivered.get())
         assertEquals("经零分配线程环路守卫后装代理必须仅调用一次", 1, lateDelegateCalls.get())
     }
@@ -403,7 +427,7 @@ class JavaCrashBlackboxHandlerTest {
         }
 
         val original = IllegalArgumentException("null-initial-write-oom")
-        handler.uncaughtException(Thread.currentThread(), original)
+        handler.assertOomPropagated(original)
         assertSame("initial 为空且 writePhase(FORWARDING) OOM 时必须转发给后装 primaryDelegate", original, delivered.get())
         assertEquals("经零分配线程环路守卫后装代理必须仅调用一次", 1, lateDelegateCalls.get())
     }
