@@ -5,7 +5,6 @@ import io.github.wzgrx.dexadapt.dexlib.DexIndex
 import io.github.wzgrx.dexadapt.dexlib.FieldInfo
 import io.github.wzgrx.dexadapt.dexlib.MethodInfo
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -101,10 +100,13 @@ class LibraryV017EnhancementsTest {
         assertEquals(listOf("2.0"), hits.single().versions)
         assertEquals("x.a", hits.single().classes.single().apk)
 
-        // 内置 /dexadapt/libs.json.gz 必须无缝可读
-        val bundled = LibraryDb.bundled()
-        assertNotNull(bundled)
-        assertTrue(bundled!!.libraries.isNotEmpty())
+        // 内置 /dexadapt/libs.json.gz 必须无缝可读、为 FORMAT 3 且完整覆盖全部 43 项 KnownLibraries.ALL
+        val bundled = checkNotNull(LibraryDb.bundled())
+        assertEquals(LibraryDb.FORMAT, bundled.format)
+        assertEquals(
+            KnownLibraries.ALL.map { it.id }.toSet(),
+            bundled.libraries.map { it.id }.toSet(),
+        )
         assertTrue(bundled.libraries.any { it.id == "com.squareup.okhttp3:okhttp" })
     }
 
