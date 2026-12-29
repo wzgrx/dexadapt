@@ -5,8 +5,8 @@ plugins {
 }
 
 /**
- * 各 Hook 框架发布的是 AAR（libxposed、YukiHookAPI、EzXHelper）：用 artifact transform 取出里面的 classes.jar，
- * 只用来编译（compileOnly）；使用方自己依赖框架，DexAdapt 不打包任何框架。
+ * libxposed API 102 以 AAR 形式发布：用 artifact transform 取出里面的 classes.jar，
+ * 只用来编译（compileOnly）；使用方自己依赖框架，DexAdapt 不打包任何 Hook 框架。
  */
 abstract class AarClasses : TransformAction<TransformParameters.None> {
     @get:InputArtifact
@@ -32,18 +32,12 @@ dependencies {
         to.attribute(artifactType, "aar-classes")
     }
     aar("${libs.libxposed.api.get()}@aar")
-    aar("${libs.yukihookapi.get()}@aar")
-    aar("${libs.ezxhelper.get()}@aar")
 
     api(project(":runtime"))
     val aarClasses = files(aar.incoming.artifactView { attributes.attribute(artifactType, "aar-classes") }.files)
     compileOnly(aarClasses)
-    compileOnly(libs.xposed.api)
-    compileOnly(libs.kavaref.core)
     compileOnly(files(gradle.extra["androidJar"] as String))
     testImplementation(libs.junit)
     testImplementation(aarClasses)
-    testImplementation(libs.xposed.api)
-    testImplementation(libs.kavaref.core)
     testImplementation(files(gradle.extra["androidJar"] as String))
 }

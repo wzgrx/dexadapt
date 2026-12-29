@@ -8,10 +8,7 @@ import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.ValueRule
 import io.github.wzgrx.dexadapt.hooks.android.AndroidUpgradeEvents
-import io.github.wzgrx.dexadapt.hooks.ezxhelper.EzHookScope
 import io.github.wzgrx.dexadapt.hooks.libxposed.hook
-import io.github.wzgrx.dexadapt.hooks.xposed.OPEN_EXTRA
-import io.github.wzgrx.dexadapt.hooks.yuki.YukiHookScope
 import io.github.wzgrx.dexadapt.runtime.ContractMonitor
 import io.github.wzgrx.dexadapt.runtime.SymbolHooks
 import io.github.wzgrx.dexadapt.runtime.SymbolLinker
@@ -136,27 +133,5 @@ class HooksAdapterTest {
         assertFalse(AndroidUpgradeEvents.shouldNotifyPackageEvent(AndroidUpgradeEvents.ACTION_REPLACED, "com.other.app", replacing = false, hosts))
         assertFalse(AndroidUpgradeEvents.shouldNotifyPackageEvent("android.intent.action.BOOT_COMPLETED", "com.tencent.mm", replacing = false, hosts))
         assertFalse(AndroidUpgradeEvents.shouldNotifyPackageEvent(AndroidUpgradeEvents.ACTION_REPLACED, null, replacing = false, hosts))
-    }
-
-    @Test
-    fun `YukiHookScope, EzHookScope and Xposed OPEN_EXTRA are properly wired`() {
-        val yuki = YukiHookScope()
-        assertNull(yuki.before)
-        assertNull(yuki.after)
-        yuki.before {}
-        yuki.after {}
-        assertNotNull(yuki.before)
-        assertNotNull(yuki.after)
-
-        val ez = EzHookScope()
-        assertNull(ez.before)
-        assertNull(ez.after)
-        ez.before {}
-        ez.after {}
-        assertNotNull(ez.before)
-        assertNotNull(ez.after)
-
-        assertEquals("__da_g", OPEN_EXTRA)
-        assertFalse(OPEN_EXTRA.contains("dexadapt"))
     }
 }

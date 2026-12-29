@@ -147,11 +147,7 @@ FORBIDDEN_FRAMEWORKS = [
 ]
 
 EXPECTED_HOOKS_RULES = [
-    "-dontwarn de.robv.android.xposed.**",
     "-dontwarn io.github.libxposed.api.**",
-    "-dontwarn com.highcapable.yukihookapi.**",
-    "-dontwarn com.highcapable.kavaref.**",
-    "-dontwarn com.github.kyuubiran.ezxhelper.**",
 ]
 
 def artifact_path(artifact, ext):
@@ -960,11 +956,7 @@ if not os.path.isfile(cfg_path):
 with open(cfg_path, "r", encoding="utf-8") as f:
     txt = f.read()
 for rule in (
-    "-dontwarn de.robv.android.xposed.**",
     "-dontwarn io.github.libxposed.api.**",
-    "-dontwarn com.highcapable.yukihookapi.**",
-    "-dontwarn com.highcapable.kavaref.**",
-    "-dontwarn com.github.kyuubiran.ezxhelper.**",
 ):
     if rule not in txt:
         raise SystemExit(f"R8 合并配置未生效规则：{rule}")

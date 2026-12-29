@@ -21,19 +21,15 @@ class ConsumerProguardRulesTest {
     }
 
     @Test
-    fun consumerRules_coverAllFiveOptionalHookFrameworks() {
+    fun consumerRules_coverLibXposedApiOptionalFramework() {
         val lines = readRulesLines()
         val expected = listOf(
-            "-dontwarn de.robv.android.xposed.**",
             "-dontwarn io.github.libxposed.api.**",
-            "-dontwarn com.highcapable.yukihookapi.**",
-            "-dontwarn com.highcapable.kavaref.**",
-            "-dontwarn com.github.kyuubiran.ezxhelper.**",
         )
         for (rule in expected) {
             assertTrue("缺少必需的 R8 消费规则：$rule（实际：$lines）", rule in lines)
         }
-        assertTrue("消费者规则仅应包含明确登记的五组可选框架规则", lines.size == expected.size)
+        assertTrue("消费者规则仅应包含明确登记的 libxposed API 规则", lines.size == expected.size)
     }
 
     @Test

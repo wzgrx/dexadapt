@@ -4,19 +4,11 @@ import io.github.libxposed.api.XposedInterface
 import io.github.wzgrx.dexadapt.AliasSymbol
 import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.ClassSymbol
-import io.github.wzgrx.dexadapt.FieldQuery
-import io.github.wzgrx.dexadapt.FieldSymbol
 import io.github.wzgrx.dexadapt.MethodQuery
 import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.Resolved
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.TypeRef
-import io.github.wzgrx.dexadapt.hooks.kavaref.kavaClass
-import io.github.wzgrx.dexadapt.hooks.kavaref.kavaConstructor
-import io.github.wzgrx.dexadapt.hooks.kavaref.kavaField
-import io.github.wzgrx.dexadapt.hooks.kavaref.kavaFieldOrNull
-import io.github.wzgrx.dexadapt.hooks.kavaref.kavaMethod
-import io.github.wzgrx.dexadapt.hooks.kavaref.kavaMethodOrNull
 import io.github.wzgrx.dexadapt.hooks.libxposed.ctorInvoker
 import io.github.wzgrx.dexadapt.hooks.libxposed.deoptimize
 import io.github.wzgrx.dexadapt.hooks.libxposed.deoptimizeAll
@@ -26,11 +18,9 @@ import io.github.wzgrx.dexadapt.hooks.libxposed.hookSafe
 import io.github.wzgrx.dexadapt.hooks.libxposed.invoker
 import io.github.wzgrx.dexadapt.hooks.libxposed.methodInvoker
 import io.github.wzgrx.dexadapt.hooks.libxposed.replaceHook
-import io.github.wzgrx.dexadapt.hooks.yuki.YukiGateStateStore
 import io.github.wzgrx.dexadapt.runtime.HookCircuitBreaker
 import io.github.wzgrx.dexadapt.runtime.SymbolHooks
 import io.github.wzgrx.dexadapt.runtime.SymbolLinker
-import io.github.wzgrx.dexadapt.runtime.SymbolUnavailable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -442,60 +432,5 @@ class V017HooksTest {
         val recoverCall = SafeHook.ChainCall(null, emptyList()) { _, _ -> "orig" }
         assertEquals("recovered", SafeHook.execute("feat.ho", "sym.ho", recoverCall, breaker = halfOpenBreaker) { "recovered" })
         assertEquals(HookCircuitBreaker.BreakerState.CLOSED, halfOpenBreaker.state(key))
-    }
-
-    @Test
-    fun `YukiGateStateStore prevents state leakage across exception and recursive paths`() {
-        val store = YukiGateStateStore()
-        val p1 = Any()
-        val p2 = Any()
-        store.putKeyForTest(p1, true)
-        store.putKeyForTest(p2, false)
-        // 模拟 p1 before 抛异常清理，不影响 p2 状态
-        store.clearKeyForTest(p1)
-        assertNull(store.takeKeyForTest(p1))
-        assertEquals(false, store.takeKeyForTest(p2))
-        assertEquals(0, store.fallbackSizeForTest())
-    }
-
-    @Test
-    fun `KavaRefBridge resolves Class, Method, Constructor, Field and AliasSymbol through KavaRef`() {
-        val clsSym = ClassSymbol("kr.cls", ClassQuery(name = KavaSample::class.java.name))
-        val ctorSym = MethodSymbol("kr.ctor", MethodQuery(owner = TypeRef.Of(clsSym)))
-        val computeSym = MethodSymbol("kr.compute", MethodQuery(owner = TypeRef.Of(clsSym)))
-        val labelSym = FieldSymbol("kr.label", FieldQuery(TypeRef.Of(clsSym)))
-        val missingSym = MethodSymbol("kr.missing", MethodQuery(owner = TypeRef.Of(clsSym)))
-        val aliasCompute = AliasSymbol("kr.computeAlias", computeSym)
-        val aliasLabel = AliasSymbol("kr.labelAlias", labelSym)
-
-        val table = SymbolTable(
-            versionCode = 1,
-            dexSha256 = "b".repeat(64),
-            entries = mapOf(
-                "kr.cls" to Resolved.Class(KavaSample::class.java.name),
-                "kr.ctor" to Resolved.Method(KavaSample::class.java.name, "<init>", listOf("int"), "void"),
-                "kr.compute" to Resolved.Method(KavaSample::class.java.name, "compute", listOf("int"), "int"),
-                "kr.label" to Resolved.Field(KavaSample::class.java.name, "label", "java.lang.String"),
-            ),
-            missing = mapOf("kr.missing" to "no match"),
-        )
-        val linker = SymbolLinker(table, KavaSample::class.java.classLoader!!)
-
-        // kavaClass + kavaConstructor + kavaMethod + kavaField
-        assertNotNull(linker.kavaClass(clsSym))
-        val instance = linker.kavaConstructor(ctorSym).create(20) as KavaSample
-        assertEquals(25, linker.kavaMethod(computeSym).of(instance).invoke(5))
-        assertEquals(27, linker.kavaMethod(aliasCompute).of(instance).invoke(7))
-
-        val fieldResolver = linker.kavaField(labelSym).of(instance)
-        assertEquals("init-20", fieldResolver.get())
-        linker.kavaField(aliasLabel).of(instance).set("updated")
-        assertEquals("updated", instance.currentLabel())
-
-        // 错误类型成员与缺失符号严格遵循 SymbolUnavailable 语义
-        assertThrows(SymbolUnavailable::class.java) { val _ = linker.kavaMethod(ctorSym) }
-        assertThrows(SymbolUnavailable::class.java) { val _ = linker.kavaConstructor(computeSym) }
-        assertNull(linker.kavaMethodOrNull(missingSym))
-        assertNull(linker.kavaFieldOrNull(FieldSymbol("kr.none", FieldQuery(TypeRef.Of(clsSym)))))
     }
 }

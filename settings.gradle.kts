@@ -17,8 +17,6 @@ dependencyResolutionManagement {
     repositories {
         mavenCentral()
         google()
-        // 传统 Xposed API（de.robv.android.xposed:api:82）只在这里有
-        maven("https://api.xposed.info/") { content { includeGroup("de.robv.android.xposed") } }
     }
 }
 

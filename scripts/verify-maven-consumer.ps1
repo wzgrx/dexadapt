@@ -84,11 +84,7 @@ $ForbiddenOptionalFrameworks = @(
 )
 
 $ExpectedHooksConsumerRules = @(
-    "-dontwarn de.robv.android.xposed.**",
-    "-dontwarn io.github.libxposed.api.**",
-    "-dontwarn com.highcapable.yukihookapi.**",
-    "-dontwarn com.highcapable.kavaref.**",
-    "-dontwarn com.github.kyuubiran.ezxhelper.**"
+    "-dontwarn io.github.libxposed.api.**"
 )
 
 function Get-PomModel {
@@ -1049,7 +1045,7 @@ class R8NegActivity : Activity() {
             throw "R8 合并配置未生效 dexadapt-hooks 消费者规则：$rule"
         }
     }
-    Write-Host "  [6a] app-ok Release R8 PASSED（APK 含 classes.dex，合并 configuration.txt 已自动注入全部 5 条 dexadapt-hooks.pro 规则，零手写 -dontwarn）"
+    Write-Host "  [6a] app-ok Release R8 PASSED（APK 含 classes.dex，合并 configuration.txt 已自动注入全部 dexadapt-hooks.pro 规则，零手写 -dontwarn）"
 
     Write-Host "  [6b] 执行负向 Android Release R8 构建（app-neg，引用未声明无关缺失类必须失败）..."
     $NegOutput = & $Gradlew -p $ProjectDir --no-daemon --no-watch-fs --no-configuration-cache --console=plain "-Pkotlin.session.logger.root.path=$FusDir" ":app-neg:assembleRelease" 2>&1

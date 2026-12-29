@@ -552,44 +552,6 @@ public final class io/github/wzgrx/dexadapt/hooks/android/AndroidUpgradeEvents$C
 	public fun toString ()Ljava/lang/String;
 }
 
-public final class io/github/wzgrx/dexadapt/hooks/ezxhelper/EzHookScope {
-	public fun <init> ()V
-	public final fun after (Lkotlin/jvm/functions/Function1;)V
-	public final fun before (Lkotlin/jvm/functions/Function1;)V
-}
-
-public final class io/github/wzgrx/dexadapt/hooks/ezxhelper/EzXHelperHooksKt {
-	public static final fun createHook (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun createHook (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;ILkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun createHook (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun createHook$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun createHook$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;ILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun createHook$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun createHookSafe (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun createHookSafe (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun createHookSafe$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun createHookSafe$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-}
-
-public final class io/github/wzgrx/dexadapt/hooks/kavaref/KavaRefBridgeKt {
-	public static final fun kavaClass (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/KavaRef$MemberScope;
-	public static final fun kavaClass (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/ClassSymbol;)Lcom/highcapable/kavaref/KavaRef$MemberScope;
-	public static final fun kavaClassOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/KavaRef$MemberScope;
-	public static final fun kavaClassOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/ClassSymbol;)Lcom/highcapable/kavaref/KavaRef$MemberScope;
-	public static final fun kavaConstructor (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/resolver/ConstructorResolver;
-	public static final fun kavaConstructor (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/MethodSymbol;)Lcom/highcapable/kavaref/resolver/ConstructorResolver;
-	public static final fun kavaConstructorOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/resolver/ConstructorResolver;
-	public static final fun kavaConstructorOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/MethodSymbol;)Lcom/highcapable/kavaref/resolver/ConstructorResolver;
-	public static final fun kavaField (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/resolver/FieldResolver;
-	public static final fun kavaField (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/FieldSymbol;)Lcom/highcapable/kavaref/resolver/FieldResolver;
-	public static final fun kavaFieldOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/resolver/FieldResolver;
-	public static final fun kavaFieldOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/FieldSymbol;)Lcom/highcapable/kavaref/resolver/FieldResolver;
-	public static final fun kavaMethod (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/resolver/MethodResolver;
-	public static final fun kavaMethod (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/MethodSymbol;)Lcom/highcapable/kavaref/resolver/MethodResolver;
-	public static final fun kavaMethodOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lcom/highcapable/kavaref/resolver/MethodResolver;
-	public static final fun kavaMethodOrNull (Lio/github/wzgrx/dexadapt/runtime/SymbolLinker;Lio/github/wzgrx/dexadapt/MethodSymbol;)Lcom/highcapable/kavaref/resolver/MethodResolver;
-}
-
 public final class io/github/wzgrx/dexadapt/hooks/libxposed/LibXposedHooksKt {
 	public static final fun ctorInvoker (Lio/github/libxposed/api/XposedInterface;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;)Lio/github/libxposed/api/XposedInterface$CtorInvoker;
 	public static final fun ctorInvoker (Lio/github/libxposed/api/XposedInterface;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;)Lio/github/libxposed/api/XposedInterface$CtorInvoker;
@@ -665,37 +627,5 @@ public final class io/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$P
 	public final fun withPackageConcealment (Lkotlin/jvm/functions/Function0;Ljava/lang/ClassLoader;)Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$Policy;
 	public final fun withPackageConcealment (Lkotlin/jvm/functions/Function0;Ljava/lang/ClassLoader;Ljava/lang/String;)Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$Policy;
 	public static synthetic fun withPackageConcealment$default (Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$Policy;Lkotlin/jvm/functions/Function0;Ljava/lang/ClassLoader;Ljava/lang/String;ILjava/lang/Object;)Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$Policy;
-}
-
-public final class io/github/wzgrx/dexadapt/hooks/xposed/XposedHooksKt {
-	public static final fun hookMethod (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun hookMethod (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun hookMethod (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun hookMethod$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun hookMethod$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun hookMethod$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun hookMethodSafe (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static final fun hookMethodSafe (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun hookMethodSafe$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-	public static synthetic fun hookMethodSafe$default (Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lde/robv/android/xposed/XC_MethodHook$Unhook;
-}
-
-public final class io/github/wzgrx/dexadapt/hooks/yuki/YukiHookScope {
-	public fun <init> ()V
-	public final fun after (Lkotlin/jvm/functions/Function1;)V
-	public final fun before (Lkotlin/jvm/functions/Function1;)V
-}
-
-public final class io/github/wzgrx/dexadapt/hooks/yuki/YukiHooksKt {
-	public static final fun hookSymbol (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZLcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static final fun hookSymbol (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Lcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static final fun hookSymbol (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZLcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static synthetic fun hookSymbol$default (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZLcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static synthetic fun hookSymbol$default (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Lcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static synthetic fun hookSymbol$default (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;ZLcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static final fun hookSymbolSafe (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;Lcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static final fun hookSymbolSafe (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;Lcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static synthetic fun hookSymbolSafe$default (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/AliasSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;Lcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
-	public static synthetic fun hookSymbolSafe$default (Lcom/highcapable/yukihookapi/hook/param/PackageParam;Lio/github/wzgrx/dexadapt/runtime/SymbolHooks;Lio/github/wzgrx/dexadapt/MethodSymbol;Ljava/lang/String;ZLio/github/wzgrx/dexadapt/hooks/SafeHook$Circuit;Lio/github/wzgrx/dexadapt/hooks/ActiveHookStack;Lcom/highcapable/yukihookapi/hook/core/api/priority/YukiHookPriority;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/highcapable/yukihookapi/hook/core/YukiMemberHookCreator$MemberHookCreator$Result;
 }
 
