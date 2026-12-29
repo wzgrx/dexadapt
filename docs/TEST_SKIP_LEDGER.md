@@ -11,7 +11,7 @@
 |---|---|---|
 | `dexlib` · `IndexCacheTest#record round trips the whole index` | 依赖 `DEXADAPT_SAMPLES/cn-9500803-device.apk` | 无外部样本时自动回落至 `OpenApkFixtures` 自建多 DEX 开放 APK，并在独立临时缓存目录 100% 实跑 |
 
-## 当前登记的环境门控跳过账本（共 24 项，方法级精确双向对齐）
+## 当前登记的环境门控跳过账本（共 25 项，方法级精确双向对齐）
 
 | 序号 | 模块 | 测试类与用例 | 跳过分类 | 适用平台 / 触发条件 | 开放夹具替代覆盖 |
 |---:|---|---|---|---|---|
@@ -36,6 +36,7 @@
 | 19 | `runtime` | `InstallationReuseTest#distinctInstancesMergeConcurrentColdReadsAndUnwritableStoreFallsBack` | POSIX 文件属性 (`unix:fileKey`/`ctime`) | Linux/macOS 必跑，Windows NTFS 跳过 | `IdentityAndCacheContractTest`（全平台必跑） |
 | 20 | `runtime` | `TrustedDigestTest#separatePrivateCachesReuseOnlyACompleteTicketForTheCurrentInstallation` | POSIX 文件属性 (`unix:fileKey`/`ctime`) | Linux/macOS 必跑，Windows NTFS 跳过 | `AndroidIdentityAndCacheContractTest`（全平台必跑） |
 | 21 | `runtime` | `TrustedDigestTest#pendingReadIsMergedAndFailedOrForgedDocumentsCannotProduceIdentity` | POSIX 文件属性 (`unix:fileKey`/`ctime`) | Linux/macOS 必跑，Windows NTFS 跳过 | `AndroidIdentityAndCacheContractTest`（全平台必跑） |
-| 22 | `synth` | `SynthBenchmarkTest#repair finds the real 9_50_0 fix for attachBrowser` | 外部专有历史修复基准 | 需 `DEXADAPT_SAMPLES` | `BuildAwareRepairTest`、`SuggesterAndRepairHardeningTest` |
-| 23 | `synth` | `SynthBenchmarkTest#suggest writes a query for hideOverlay that survives the upgrade` | 外部专有历史修复基准 | 需 `DEXADAPT_SAMPLES` | `BuildAwareRepairTest`、`SuggesterAndRepairHardeningTest` |
-| 24 | `synth` | `SynthBenchmarkTest#suggested class queries land on the right class in the other version` | 外部专有历史修复基准 | 需 `DEXADAPT_SAMPLES` | `BuildAwareRepairTest`、`SuggesterAndRepairHardeningTest` |
+| 22 | `runtime` | `IdentityTicketConcurrencyTest#通道读后复核安装记录且慢读取受总预算限制` | POSIX 文件属性 (`unix:fileKey`/`ctime`) | Linux/macOS 必跑，Windows NTFS 跳过 | `IdentityTicketConcurrencyTest` 同文件其余并发用例 |
+| 23 | `synth` | `SynthBenchmarkTest#repair finds the real 9_50_0 fix for attachBrowser` | 外部专有历史修复基准 | 需 `DEXADAPT_SAMPLES` | `BuildAwareRepairTest`、`SuggesterAndRepairHardeningTest` |
+| 24 | `synth` | `SynthBenchmarkTest#suggest writes a query for hideOverlay that survives the upgrade` | 外部专有历史修复基准 | 需 `DEXADAPT_SAMPLES` | `BuildAwareRepairTest`、`SuggesterAndRepairHardeningTest` |
+| 25 | `synth` | `SynthBenchmarkTest#suggested class queries land on the right class in the other version` | 外部专有历史修复基准 | 需 `DEXADAPT_SAMPLES` | `BuildAwareRepairTest`、`SuggesterAndRepairHardeningTest` |

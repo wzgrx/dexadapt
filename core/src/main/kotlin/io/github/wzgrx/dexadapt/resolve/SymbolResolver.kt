@@ -26,6 +26,7 @@ import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.TypeRef
 import io.github.wzgrx.dexadapt.spec.SpecLint
+import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
@@ -34,6 +35,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 按查询在一个 APK（[source]）里找符号：只有恰好一个成员匹配才算找到（多命中符号 [MultiSymbol] 除外）。
@@ -69,7 +71,8 @@ class SymbolResolver internal constructor(
     ) : this(source, versionCode, pinFor, skip, log, null, null, true)
 
     private val done = ConcurrentHashMap<String, Result<Resolved>>()
-    private val recordedDiagnostics = ConcurrentHashMap<String, ResolutionFunnel>()
+    private val sessionDiagnostics = ConcurrentHashMap<String, ResolutionFunnel>()
+    private val recordedDiagnostics = AtomicReference<Map<String, ResolutionFunnel>>()
     private val classStringsCache = ConcurrentHashMap<String, Set<String>>()
     private val subclassCache = ConcurrentHashMap<Pair<String, String>, Boolean>()
     private val cacheCounts = ConcurrentHashMap<String, AtomicLong>()
@@ -244,9 +247,10 @@ class SymbolResolver internal constructor(
         isAbsentInBuild(symbol, build, channel, versionCode)
 
     /** 获取最近一次解析中记录的结构化诊断快照（按符号 ID 确定性排序）。 */
-    fun diagnosticsSnapshot(): Map<String, ResolutionFunnel> = recordedDiagnostics.toSortedMap()
+    fun diagnosticsSnapshot(): Map<String, ResolutionFunnel> =
+        recordedDiagnostics.get() ?: Collections.unmodifiableMap(sessionDiagnostics.toSortedMap())
 
-    fun lastDiagnostic(symbolId: String): ResolutionFunnel? = recordedDiagnostics[symbolId]
+    fun lastDiagnostic(symbolId: String): ResolutionFunnel? = (recordedDiagnostics.get() ?: sessionDiagnostics)[symbolId]
 
     /** 创建单次目录解析隔离会话，杜绝同一解析器先后处理不同 Catalog 时的配置与缓存残留（DA20-10）。 */
     private fun createCatalogSession(catalog: Catalog): SymbolResolver {
@@ -286,8 +290,7 @@ class SymbolResolver internal constructor(
     ): SymbolTable {
         val session = createCatalogSession(catalog)
         val result = session.tableWithVerifiedEntries(catalog.symbols, verifiedEntries, onProgress)
-        recordedDiagnostics.clear()
-        recordedDiagnostics.putAll(session.recordedDiagnostics)
+        recordedDiagnostics.set(session.diagnosticsSnapshot())
         return result
     }
 
@@ -307,8 +310,7 @@ class SymbolResolver internal constructor(
     ): SymbolTable {
         val session = createCatalogSession(catalog)
         val result = session.runIncrementalSession(catalog, seed, priorityIds, onStage, onProgress)
-        recordedDiagnostics.clear()
-        recordedDiagnostics.putAll(session.recordedDiagnostics)
+        recordedDiagnostics.set(session.diagnosticsSnapshot())
         return result
     }
 
@@ -321,6 +323,8 @@ class SymbolResolver internal constructor(
     ): SymbolTable {
         context.checkCancelled()
         val graph = ResolutionDependencyGraph.build(catalog)
+        // 验证会话只增量写入已证明的依赖，失败诊断和临时缓存不进入正式求解。
+        val verifier = createCatalogSession(catalog)
         val validation = WarmStart.validate(
             catalog = catalog,
             graph = graph,
@@ -329,14 +333,13 @@ class SymbolResolver internal constructor(
             timing = timing,
             isSkipped = ::isSkipped,
             hasPin = { s -> pinFor(s) != null },
-            verifySingleInCompleteSpace = { sym, candidate, verifiedSoFar ->
-                verifyCandidateInCompleteSpace(sym, candidate, verifiedSoFar)
-            },
+            checkCancelled = context::checkCancelled,
+            onVerified = { id, resolved -> verifier.done[id] = Result.success(resolved) },
+            verifySingleInCompleteSpace = verifier::verifyCandidateInCompleteSpace,
         )
-        // 清空验证阶段的临时状态，仅写入经过闭包冻结的已验证集合
-        done.clear()
-        recordedDiagnostics.clear()
+        // 闭包收敛后一次性提交，回滚的候选仍走标准求解。
         for ((id, resolved) in validation.verifiedEntries) {
+            context.checkCancelled()
             done[id] = Result.success(resolved)
         }
 
@@ -406,7 +409,7 @@ class SymbolResolver internal constructor(
                             { entries[s.id] = it },
                             { err ->
                                 missing[s.id] = err.message ?: err.toString()
-                                val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[s.id]
+                                val funnel = (err as? Unresolved)?.funnel ?: sessionDiagnostics[s.id]
                                 if (funnel != null) diagOut[s.id] = funnel
                             },
                         )
@@ -420,7 +423,7 @@ class SymbolResolver internal constructor(
                             { multiOut[ms.id] = it },
                             { err ->
                                 missing[ms.id] = err.message ?: err.toString()
-                                val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[ms.id]
+                                val funnel = (err as? Unresolved)?.funnel ?: sessionDiagnostics[ms.id]
                                 if (funnel != null) diagOut[ms.id] = funnel
                             },
                         )
@@ -487,11 +490,6 @@ class SymbolResolver internal constructor(
         candidate: Resolved,
         verifiedSoFar: Map<String, Resolved>,
     ): Boolean {
-        done.clear()
-        recordedDiagnostics.clear()
-        for ((id, resolved) in verifiedSoFar) {
-            done[id] = Result.success(resolved)
-        }
         return safeResolveCatch {
             when (symbol) {
                 is ClassSymbol -> {
@@ -587,7 +585,7 @@ class SymbolResolver internal constructor(
                 { entries[s.id] = it },
                 { err ->
                     missing[s.id] = err.message ?: err.toString()
-                    val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[s.id]
+                    val funnel = (err as? Unresolved)?.funnel ?: sessionDiagnostics[s.id]
                     if (funnel != null) diagOut[s.id] = funnel
                 },
             )
@@ -694,7 +692,7 @@ class SymbolResolver internal constructor(
                         { multiOut[ms.id] = it },
                         { err ->
                             missing[ms.id] = err.message ?: err.toString()
-                            val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[ms.id]
+                            val funnel = (err as? Unresolved)?.funnel ?: sessionDiagnostics[ms.id]
                             if (funnel != null) diagOut[ms.id] = funnel
                         },
                     )
@@ -732,19 +730,13 @@ class SymbolResolver internal constructor(
                         summary = reason,
                     )
                     diagOut[ms.id] = funnel
-                    recordedDiagnostics[ms.id] = funnel
+                    sessionDiagnostics[ms.id] = funnel
                 }
             }
         }
 
-        // 同步最终共享诊断快照，清除已被最终解覆盖的阶段性历史诊断
-        for (id in entries.keys) {
-            val _ = recordedDiagnostics.remove(id)
-        }
-        for (id in multiOut.keys) {
-            val _ = recordedDiagnostics.remove(id)
-        }
-        recordedDiagnostics.putAll(diagOut)
+        // 只发布本次求解的最终诊断，保留内部锚点，避免后续裁剪改变快照。
+        val snapshot = Collections.unmodifiableMap(diagOut.toSortedMap())
 
         // 6. 裁剪内部锚点（internal = true）：不落入最终 entries / missing / absent / diagnostics / confidenceScores / deoptimizeCallers
         val internalIds = symbols.filter { it.internal }.mapTo(HashSet()) { it.id }
@@ -776,6 +768,7 @@ class SymbolResolver internal constructor(
         }
 
         flushCacheCounts()
+        recordedDiagnostics.set(snapshot)
         return SymbolTable(
             versionCode = versionCode,
             dexSha256 = source.dexSha256,
@@ -919,7 +912,7 @@ class SymbolResolver internal constructor(
                         { entries[s.id] = it },
                         { err ->
                             missing[s.id] = err.message ?: err.toString()
-                            val funnel = (err as? Unresolved)?.funnel ?: recordedDiagnostics[s.id]
+                            val funnel = (err as? Unresolved)?.funnel ?: sessionDiagnostics[s.id]
                             if (funnel != null) diagOut[s.id] = funnel
                         },
                     )
@@ -1007,7 +1000,7 @@ class SymbolResolver internal constructor(
                             confidence = Confidence.UNRESOLVED,
                             summary = reason,
                         )
-                        recordedDiagnostics[member.id] = funnel
+                        sessionDiagnostics[member.id] = funnel
                         done[member.id] = Result.failure(Unresolved(reason, funnel = funnel))
                     }
                 }
@@ -1089,7 +1082,7 @@ class SymbolResolver internal constructor(
                         ambiguityDiffs = diffs,
                         summary = outcome.reason,
                     )
-                    recordedDiagnostics[member.id] = funnel
+                    sessionDiagnostics[member.id] = funnel
                     done[member.id] = Result.failure(Unresolved(outcome.reason, cause = domainError[0], funnel = funnel))
                 }
             }
@@ -1149,7 +1142,7 @@ class SymbolResolver internal constructor(
                         r8Merged = r8Merged,
                         r8MergedHint = r8Merged,
                     )
-                    if (recordGlobally) recordedDiagnostics[id] = funnel
+                    if (recordGlobally) sessionDiagnostics[id] = funnel
                     diagOut[id] = funnel
                 }
             }
@@ -1173,7 +1166,7 @@ class SymbolResolver internal constructor(
                         confidence = Confidence.UNRESOLVED,
                         summary = cascadeReason,
                     )
-                    if (recordGlobally) recordedDiagnostics[childId] = funnel
+                    if (recordGlobally) sessionDiagnostics[childId] = funnel
                     diagOut[childId] = funnel
                     queue.addLast(childId)
                 }
@@ -1229,7 +1222,7 @@ class SymbolResolver internal constructor(
                         confidence = Confidence.UNRESOLVED,
                         summary = reason,
                     )
-                    if (recordGlobally) recordedDiagnostics[id] = funnel
+                    if (recordGlobally) sessionDiagnostics[id] = funnel
                     diagOut[id] = funnel
                 }
             }
@@ -1252,7 +1245,7 @@ class SymbolResolver internal constructor(
                         confidence = Confidence.UNRESOLVED,
                         summary = cascadeReason,
                     )
-                    if (recordGlobally) recordedDiagnostics[childId] = funnel
+                    if (recordGlobally) sessionDiagnostics[childId] = funnel
                     diagOut[childId] = funnel
                     queue.addLast(childId)
                 }
@@ -1340,7 +1333,7 @@ class SymbolResolver internal constructor(
         if (resolved.size < symbol.minMatches) {
             val reason = "multi-match underflow: got ${resolved.size}, expected at least ${symbol.minMatches}"
             val funnel = ResolutionFunnel(symbol.id, "no_match", Confidence.UNRESOLVED, summary = reason)
-            recordedDiagnostics[symbol.id] = funnel
+            sessionDiagnostics[symbol.id] = funnel
             throw Unresolved(reason, funnel = funnel)
         }
         if (resolved.size > symbol.maxMatches) {
@@ -1352,7 +1345,7 @@ class SymbolResolver internal constructor(
                 ambiguityDiffs = resolved.take(4).map { CandidateDiff(describeResolved(it)) },
                 summary = reason,
             )
-            recordedDiagnostics[symbol.id] = funnel
+            sessionDiagnostics[symbol.id] = funnel
             throw Unresolved(reason, funnel = funnel)
         }
         resolved
@@ -1635,12 +1628,12 @@ class SymbolResolver internal constructor(
         if (found.size == 1) return found[0]
         if (found.isEmpty()) {
             val funnel = diagnoseClass(symbol, q, System.nanoTime(), precomputedPool = buffered)
-            recordedDiagnostics[symbol.id] = funnel
+            sessionDiagnostics[symbol.id] = funnel
             log("  ${symbol.id}: 0 matches (${funnel.compactSummary()})")
             throw Unresolved("no match (${funnel.compactSummary()})", funnel = funnel)
         }
         val funnel = buildClassAmbiguityFunnel(symbol, found)
-        recordedDiagnostics[symbol.id] = funnel
+        sessionDiagnostics[symbol.id] = funnel
         log("  ${symbol.id}: ${found.size} matches")
         val detail = funnel.compactSummary().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
         throw Unresolved("${found.size} matches: " + found.take(4).joinToString { describe(it) } + detail, funnel = funnel)
@@ -1655,13 +1648,13 @@ class SymbolResolver internal constructor(
         1 -> found[0]
         0 -> {
             val funnel = diagnoseMethod(symbol, q, System.nanoTime(), precomputedPool = precomputedPool)
-            recordedDiagnostics[symbol.id] = funnel
+            sessionDiagnostics[symbol.id] = funnel
             log("  ${symbol.id}: 0 matches (${funnel.compactSummary()})")
             throw Unresolved("no match (${funnel.compactSummary()})", funnel = funnel)
         }
         else -> {
             val funnel = buildMethodAmbiguityFunnel(symbol, found)
-            recordedDiagnostics[symbol.id] = funnel
+            sessionDiagnostics[symbol.id] = funnel
             log("  ${symbol.id}: ${found.size} matches")
             val detail = funnel.compactSummary().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
             throw Unresolved("${found.size} matches: " + found.take(4).joinToString { describe(it) } + detail, funnel = funnel)
@@ -1672,13 +1665,13 @@ class SymbolResolver internal constructor(
         1 -> found[0]
         0 -> {
             val funnel = diagnoseField(symbol, symbol.query, System.nanoTime())
-            recordedDiagnostics[symbol.id] = funnel
+            sessionDiagnostics[symbol.id] = funnel
             log("  ${symbol.id}: 0 matches (${funnel.compactSummary()})")
             throw Unresolved("no match (${funnel.compactSummary()})", funnel = funnel)
         }
         else -> {
             val funnel = buildFieldAmbiguityFunnel(symbol, found)
-            recordedDiagnostics[symbol.id] = funnel
+            sessionDiagnostics[symbol.id] = funnel
             log("  ${symbol.id}: ${found.size} matches")
             val detail = funnel.compactSummary().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
             throw Unresolved("${found.size} matches: " + found.take(4).joinToString { describe(it) } + detail, funnel = funnel)
@@ -2446,7 +2439,7 @@ class SymbolResolver internal constructor(
             summary = "$reason across method shapes: $summary",
             score = 0.0,
         )
-        recordedDiagnostics[symbol.id] = funnel
+        sessionDiagnostics[symbol.id] = funnel
         throw Unresolved("$reason across method shapes: $summary", funnel = funnel)
     }
 

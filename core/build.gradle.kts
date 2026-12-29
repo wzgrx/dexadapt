@@ -15,7 +15,6 @@ dependencies {
 val generateEngineInfo = tasks.register("generateEngineInfo") {
     val outDir = layout.buildDirectory.dir("generated/source/engine/kotlin")
     val engineVersion = project.version.toString()
-    val defaultDexkitVersion = libs.versions.dexkit.get()
     val resolverFiles = listOf(
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/Catalog.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/Queries.kt",
@@ -24,19 +23,30 @@ val generateEngineInfo = tasks.register("generateEngineInfo") {
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolGraph.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/ResolutionFunnel.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolResolver.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/WarmStart.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/JointSolver.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/QueryHelpers.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/MemberRefs.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/IncrementalResolutionPlan.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/ResolutionDependencyGraph.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/CandidateLookup.kt",
         "dexkit/src/main/kotlin/io/github/wzgrx/dexadapt/dexkit/DexKitSource.kt",
+        "dexkit/src/main/kotlin/io/github/wzgrx/dexadapt/dexkit/DexKitMatches.kt",
+        "dexkit/src/main/kotlin/io/github/wzgrx/dexadapt/dexkit/DexKitCandidateLookup.kt",
     ).map { it to rootProject.file(it) }
 
     inputs.property("engineVersion", engineVersion)
-    inputs.property("defaultDexkitVersion", defaultDexkitVersion)
-    inputs.files(resolverFiles.map { it.second }.filter { it.isFile })
+    inputs.files(resolverFiles.map { (relPath, file) ->
+        check(file.isFile) { "解析器摘要输入文件缺失：$relPath (${file.absolutePath})" }
+        file
+    })
     outputs.dir(outDir)
 
     doLast {
         val md = MessageDigest.getInstance("SHA-256")
         md.update("dexadapt-resolver-digest-v1\n".toByteArray(Charsets.UTF_8))
         for ((relPath, file) in resolverFiles) {
-            if (!file.isFile) continue
+            check(file.isFile) { "解析器摘要输入文件缺失：$relPath (${file.absolutePath})" }
             val normalized = file.readText(Charsets.UTF_8).replace("\r\n", "\n").replace('\r', '\n')
             md.update(relPath.toByteArray(Charsets.UTF_8))
             md.update('\n'.code.toByte())
@@ -54,7 +64,6 @@ val generateEngineInfo = tasks.register("generateEngineInfo") {
             internal object DexAdaptBuildInfo {
                 const val VERSION: String = "$engineVersion"
                 const val RESOLVER_DIGEST: String = "$digest"
-                const val DEFAULT_DEXKIT_VERSION: String = "$defaultDexkitVersion"
             }
             """.trimIndent() + "\n",
             Charsets.UTF_8,

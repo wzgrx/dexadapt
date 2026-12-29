@@ -19,9 +19,13 @@ internal data class WarmStartMetrics(
     val verifiedCandidates: Int = 0,
     val candidateMissing: Int = 0,
     val candidateRejected: Int = 0,
+    /** 验证时因前置依赖未通过而跳过的候选数。 */
     val dependencyInvalidated: Int = 0,
+    /** 闭包涉及的耦合组与联合求解组总数，按组计。 */
     val groupInvalidated: Int = 0,
     val rescannedSymbols: Int = 0,
+    /** 初验通过后被失效闭包撤销的候选数。 */
+    val closureInvalidated: Int = 0,
 )
 
 /**
@@ -47,48 +51,57 @@ internal object WarmStart {
         timing: ScanTiming,
         isSkipped: (Symbol) -> Boolean,
         hasPin: (Symbol) -> Boolean,
+        checkCancelled: () -> Unit = {},
+        onVerified: (String, Resolved) -> Unit = { _, _ -> },
         verifySingleInCompleteSpace: (Symbol, Resolved, Map<String, Resolved>) -> Boolean,
     ): ValidationOutcome {
-        if (seed == null) {
-            return ValidationOutcome(emptyMap(), WarmStartMetrics(rescannedSymbols = catalog.symbols.count { !isSkipped(it) }))
+        fun coldScan(): ValidationOutcome {
+            val active = catalog.symbols.count {
+                checkCancelled()
+                !isSkipped(it)
+            }
+            return ValidationOutcome(emptyMap(), WarmStartMetrics(rescannedSymbols = active))
         }
+        checkCancelled()
+        if (seed == null) return coldScan()
         // 1. 校验历史表适用范围：必须是完整表且内部集合无冲突
         val seedUsable = timing.measure("warm_seed_validation") {
             !seed.isStagedPartial && isSeedStructurallyValid(seed)
         }
-        if (!seedUsable) {
-            return ValidationOutcome(emptyMap(), WarmStartMetrics(rescannedSymbols = catalog.symbols.count { !isSkipped(it) }))
-        }
+        if (!seedUsable) return coldScan()
 
         // 2. 数据源必须声明可信的候选存在性查询能力（CandidateLookup）；未知能力回退标准求解
-        val lookup = source as? CandidateLookup
-            ?: return ValidationOutcome(emptyMap(), WarmStartMetrics(rescannedSymbols = catalog.symbols.count { !isSkipped(it) }))
+        val lookup = source as? CandidateLookup ?: return coldScan()
 
         val seedAbsent = seed.absent.toHashSet()
-        val jointMemberIds = catalog.jointGroups.flatMapTo(HashSet()) { jg -> jg.members.map { it.id } }
+        val jointMemberIds = graph.jointGroupsByMember.keys
 
         // 按 DAG 拓扑序遍历，使上游符号先完成验证供下游（Method/Field/Alias）使用
         val topoOrder = SymbolGraph.topologicalLevels(catalog.symbols).flatten()
         val provisionallyVerified = LinkedHashMap<String, Resolved>()
-        val initialInvalid = LinkedHashSet<String>()
+        val invalid = LinkedHashSet<String>()
 
+        var activeCount = 0
         var seedCandidates = 0
         var candidateMissing = 0
         var candidateRejected = 0
+        var dependencyInvalidated = 0
 
         for (symbol in topoOrder) {
+            checkCancelled()
             if (isSkipped(symbol)) {
                 // 当前版本已跳过，不纳入复用候选
                 continue
             }
+            activeCount++
             // 历史 missing 或 absent 绝不直接继承
             if (symbol.id in seed.missing || symbol.id in seedAbsent) {
-                initialInvalid.add(symbol.id)
+                invalid.add(symbol.id)
                 continue
             }
             val candidate = seed.entries[symbol.id]
             if (candidate == null) {
-                initialInvalid.add(symbol.id)
+                invalid.add(symbol.id)
                 continue
             }
             seedCandidates++
@@ -96,14 +109,14 @@ internal object WarmStart {
             // 带手工 pin 的符号直接走标准 checkPin（本身已是 O(1) classByName）
             if (hasPin(symbol)) {
                 candidateRejected++
-                initialInvalid.add(symbol.id)
+                invalid.add(symbol.id)
                 continue
             }
 
             // 联合求解组成员：任一成员存在域变化或竞争风险，均需整组重新求解以保证 AC-3 语义 100% 等价
             if (symbol.id in jointMemberIds) {
                 candidateRejected++
-                initialInvalid.add(symbol.id)
+                invalid.add(symbol.id)
                 continue
             }
 
@@ -117,14 +130,15 @@ internal object WarmStart {
             }
             if (!kindMatches) {
                 candidateRejected++
-                initialInvalid.add(symbol.id)
+                invalid.add(symbol.id)
                 continue
             }
 
             // 前置依赖必须全部已在本轮验证通过（若有任何依赖被失效，先记为失效等待闭包处理）
             val deps = graph.forwardDeps[symbol.id].orEmpty()
             if (deps.any { it !in provisionallyVerified }) {
-                initialInvalid.add(symbol.id)
+                dependencyInvalidated++
+                invalid.add(symbol.id)
                 continue
             }
 
@@ -137,8 +151,6 @@ internal object WarmStart {
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
                 } catch (_: Exception) {
                     null
                 } catch (_: LinkageError) {
@@ -148,12 +160,12 @@ internal object WarmStart {
             when (exists) {
                 false -> {
                     candidateMissing++
-                    initialInvalid.add(symbol.id)
+                    invalid.add(symbol.id)
                     continue
                 }
                 null -> {
                     candidateRejected++
-                    initialInvalid.add(symbol.id)
+                    invalid.add(symbol.id)
                     continue
                 }
                 true -> Unit
@@ -172,39 +184,48 @@ internal object WarmStart {
             }
             if (proven) {
                 provisionallyVerified[symbol.id] = candidate
+                onVerified(symbol.id, candidate)
             } else {
                 candidateRejected++
-                initialInvalid.add(symbol.id)
+                invalid.add(symbol.id)
             }
         }
 
-        // 3. O(V + E) 依赖与原子组失效闭包传播
-        val invalidClosure = timing.measure("warm_dependency_closure") {
-            graph.computeInvalidationClosure(initialInvalid)
-        }
-        val finalVerified = LinkedHashMap<String, Resolved>()
-        var depOrGroupInvalidated = 0
-        for ((id, resolved) in provisionallyVerified) {
-            if (id in invalidClosure) {
-                depOrGroupInvalidated++
-            } else {
-                finalVerified[id] = resolved
+        // 与 ResolutionDependencyGraph.computeInvalidationClosure 同向传播，逐节点检查取消并撤销初验结果。
+        val beforeClosure = provisionallyVerified.size
+        timing.measure("warm_dependency_closure") {
+            checkCancelled()
+            val queue = ArrayDeque(invalid)
+            fun enqueue(id: String) {
+                if (invalid.add(id)) queue.addLast(id)
+            }
+            for (multi in catalog.multiSymbols) {
+                checkCancelled()
+                enqueue(multi.id)
+            }
+            while (queue.isNotEmpty()) {
+                checkCancelled()
+                val id = queue.removeFirst()
+                val _ = provisionallyVerified.remove(id)
+                graph.reverseDeps[id]?.forEach(::enqueue)
+                graph.coupledPeers[id]?.forEach(::enqueue)
+                graph.jointPeers[id]?.forEach(::enqueue)
+                graph.canonicalToAliases[id]?.forEach(::enqueue)
             }
         }
 
-        val activeCount = catalog.symbols.count { !isSkipped(it) }
-        val rescanned = (activeCount - finalVerified.size).coerceAtLeast(0)
         return ValidationOutcome(
-            verifiedEntries = finalVerified,
+            verifiedEntries = provisionallyVerified,
             metrics = WarmStartMetrics(
                 seedCandidates = seedCandidates,
-                verifiedCandidates = finalVerified.size,
+                verifiedCandidates = provisionallyVerified.size,
                 candidateMissing = candidateMissing,
                 candidateRejected = candidateRejected,
-                dependencyInvalidated = depOrGroupInvalidated,
-                groupInvalidated = catalog.coupledGroups.count { cg -> cg.symbolIds.any { it in invalidClosure } } +
-                    catalog.jointGroups.count { jg -> jg.members.any { it.id in invalidClosure } },
-                rescannedSymbols = rescanned,
+                dependencyInvalidated = dependencyInvalidated,
+                closureInvalidated = beforeClosure - provisionallyVerified.size,
+                groupInvalidated = catalog.coupledGroups.count { cg -> cg.symbolIds.any { it in invalid } } +
+                    catalog.jointGroups.count { jg -> jg.members.any { it.id in invalid } },
+                rescannedSymbols = activeCount - provisionallyVerified.size,
             ),
         )
     }

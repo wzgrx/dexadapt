@@ -14,14 +14,19 @@ import io.github.wzgrx.dexadapt.MethodShape
 import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.MultiClassSymbol
 import io.github.wzgrx.dexadapt.Resolved
+import io.github.wzgrx.dexadapt.ScanContext
+import io.github.wzgrx.dexadapt.ScanTiming
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.TypeRef
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import kotlin.random.Random
 
 class WarmStartEquivalenceTest {
@@ -120,9 +125,9 @@ class WarmStartEquivalenceTest {
     fun unchangedCandidate_revalidatedWithoutRedundantPrefetch() {
         val clsSym = ClassSymbol("c.main", ClassQuery(name = "com.host.Main"))
         val mSym = MethodSymbol("m.run", MethodQuery(owner = TypeRef.Of(clsSym), shape = MethodShape(strings = listOf("run_anchor"))))
-        val fSym = FieldSymbol("f.flag", FieldQuery(owner = TypeRef.Of(clsSym), type = TypeRef.Exact("boolean")))
         val aliasSym = AliasSymbol("m.alias", mSym)
-        val catalog = Catalog(listOf(clsSym, mSym, fSym, aliasSym))
+        val fSym = FieldSymbol("f.flag", FieldQuery(owner = TypeRef.OwnerOf(aliasSym), type = TypeRef.Exact("boolean")))
+        val catalog = Catalog(listOf(fSym, aliasSym, mSym, clsSym))
 
         val classes = listOf(
             FakeClass(
@@ -137,7 +142,61 @@ class WarmStartEquivalenceTest {
         val cold = coldResolve(LookupFakeSource(classes, "2".repeat(64)), catalog)
 
         assertSemanticallyEqual(cold, warm, "unchanged")
+        assertEquals(4, warm.entries.size)
         assertTrue("全部已验证符号不应再触发字符串预取：${newSrc.prefetchedStrings}", newSrc.prefetchedStrings.isEmpty())
+    }
+
+    @Test
+    fun cancellationStopsBeforeNextCandidateAndDuringClosure() {
+        val classes = List(32) { FakeClass("p.C$it") }
+        val catalog = Catalog(classes.map { ClassSymbol(it.name, ClassQuery(name = it.name)) })
+        val seed = coldResolve(FakeSource(classes), catalog)
+        var lookups = 0
+        val source = LookupFakeSource(classes) { _, _ -> ++lookups > 0 }
+        val resolver = SymbolResolver(source, 1).withContext(ScanContext(isCancelled = { lookups > 0 }))
+        assertThrows(CancellationException::class.java) {
+            resolver.tableIncrementally(catalog, seed, emptySet(), {}, { _, _ -> })
+        }
+        assertEquals(1, lookups)
+
+        var visited = 0
+        var closureChecks = 0
+        assertThrows(CancellationException::class.java) {
+            WarmStart.validate(catalog, ResolutionDependencyGraph.build(catalog), seed, source, ScanTiming.NONE,
+                isSkipped = { false }, hasPin = { visited++; true },
+                checkCancelled = {
+                    if (visited == classes.size && ++closureChecks == 3) throw CancellationException()
+                },
+            ) { _, _, _ -> error("带 pin 的符号不应验证") }
+        }
+    }
+
+    @Test
+    fun concurrentReadersOnlySeeCompleteCatalogDiagnostics() {
+        fun catalog(prefix: String) = Catalog(List(16) { ClassSymbol("$prefix.$it", ClassQuery(name = "p.Missing")) })
+        val a = catalog("a")
+        val b = catalog("b")
+        val resolver = SymbolResolver(FakeSource(emptyList()), 1)
+        val aIds = resolver.table(a).diagnostics.keys
+        val bIds = b.symbols.mapTo(HashSet()) { it.id }
+        assertEquals(16, aIds.size)
+        val first = resolver.diagnosticsSnapshot()
+        val start = CountDownLatch(1)
+        val writer = CompletableFuture.runAsync {
+            start.await()
+            repeat(64) {
+                resolver.tableIncrementally(b, null, emptySet(), {}, { _, _ -> })
+                resolver.table(a)
+            }
+        }
+        start.countDown()
+        do {
+            val ids = resolver.diagnosticsSnapshot().keys
+            assertTrue("读到了不完整的目录诊断 $ids", ids == aIds || ids == bIds)
+        } while (!writer.isDone)
+        writer.get()
+        assertEquals(aIds, first.keys)
+        assertThrows(UnsupportedOperationException::class.java) { (first as MutableMap).clear() }
     }
 
     @Test
@@ -227,6 +286,14 @@ class WarmStartEquivalenceTest {
             FakeClass("com.multi.B", methods = listOf(FakeMethod("com.multi.B", "y", strings = setOf("multi_tag")))),
         )
         val seed = coldResolve(LookupFakeSource(v1, "1".repeat(64)), catalog)
+        val validation = WarmStart.validate(
+            catalog, ResolutionDependencyGraph.build(catalog), seed, LookupFakeSource(v2), ScanTiming.NONE,
+            isSkipped = { false }, hasPin = { false },
+        ) { symbol, candidate, _ -> symbol == cg1 && candidate == seed.entries[cg1.id] }
+        assertEquals(2, validation.metrics.dependencyInvalidated)
+        assertEquals(1, validation.metrics.closureInvalidated)
+        assertEquals(2, validation.metrics.groupInvalidated)
+        assertTrue(validation.verifiedEntries.isEmpty())
         val warm = warmResolve(LookupFakeSource(v2, "2".repeat(64)), catalog, seed)
         val cold = coldResolve(LookupFakeSource(v2, "2".repeat(64)), catalog)
         assertSemanticallyEqual(cold, warm, "complexMutation")

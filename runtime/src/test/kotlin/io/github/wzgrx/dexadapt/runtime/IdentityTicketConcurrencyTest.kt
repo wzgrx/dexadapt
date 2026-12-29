@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -101,7 +102,7 @@ class IdentityTicketConcurrencyTest {
         try {
             val old = InstalledDexIdentityCache.Installation(1L, 1L, listOf(tempApk(dir)))
             val producer = InstalledDexIdentityCache(snapshot = { old }, digest = { sha1 })
-            if (!supportsReusableTickets(producer, "pkg")) return
+            assumeTrue("requires POSIX file attributes (unix:fileKey/ctime)", supportsReusableTickets(producer, "pkg"))
             val raw = checkNotNull(producer.getOrComputeTicket("pkg")).toJson()
             val installed = AtomicReference(old)
             val reader = InstalledDexIdentityCache(snapshot = { installed.get() }).withTickets(read = {

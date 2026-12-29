@@ -11,8 +11,8 @@ object DexAdaptEngine {
     /** 当前 DexAdapt 构建版本号。 */
     const val VERSION: String = DexAdaptBuildInfo.VERSION
 
-    /** 主解析器语义纪元（v0.17.0 对应 17）。 */
-    const val RESOLVER_EPOCH: Int = 17
+    /** 主解析器语义纪元（v0.24.0 对应 18）。 */
+    const val RESOLVER_EPOCH: Int = 18
 
     /**
      * 安全/防误匹配破坏性修复纪元：
