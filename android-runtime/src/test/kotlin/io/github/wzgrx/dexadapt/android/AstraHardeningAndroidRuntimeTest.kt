@@ -433,6 +433,10 @@ class AstraHardeningAndroidRuntimeTest {
         // resyncRemote 在远程清空后自动补同步
         remoteFiles.clear()
         val id = checkNotNull(idCache.current("com.demo.host"))
+        assertThrows(IllegalArgumentException::class.java) {
+            coordinator.resyncRemote(spec, id.copy(packageName = "com.demo.other"))
+        }
+        assertTrue(remoteFiles.isEmpty())
         assertTrue(coordinator.resyncRemote(spec, id))
         assertEquals(1, remoteFiles.size)
 
