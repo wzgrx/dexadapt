@@ -4,13 +4,14 @@ import io.github.wzgrx.dexadapt.AliasSymbol
 import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.SymbolTable
 import java.lang.reflect.Executable
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.concurrent.CancellationException
 
 /**
  * 和 Hook 框架无关的“符号 → Hook”（设计 11.2 第 8 点）：按符号表找到成员、找不到时跳过并说明原因、接上观察模式
- * （[ContractMonitor]）与生产级熔断保护（[HookCircuitBreaker]）。各框架的适配（dexadapt-hooks-libxposed、-xposed、
- * -yuki、-ezxhelper）只负责把 [Gate] 接到自己的回调上，模块原来的 Hook 写法不用改。
+ * （[ContractMonitor]）与生产级熔断保护（[HookCircuitBreaker]）。libxposed API 102 适配层
+ * 负责把 [Gate] 接到框架回调上，模块原来的 Hook 写法不用改。
  *
  * [contracts] 每次调用时取（热适配换了表，观察器也跟着换）；没有观察器时所有契约闸门都是开的。
  * [circuitBreaker] 可选接入生产级熔断器，同时保护内置表与已通过观察（`PASSED`）的 Hook 点。
@@ -30,18 +31,7 @@ class SymbolHooks @JvmOverloads constructor(
     ) : this(linker, contracts, null, Companion::onMainThread, log)
 
     /** 判断当前线程是否为主线程（优先使用实例注入判定器，否则回落到静态缓存实现）。 */
-    fun isMainThread(): Boolean = try {
-        mainThread()
-    } catch (e: InterruptedException) {
-        Thread.currentThread().interrupt()
-        throw e
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Throwable) {
-        false
-    }
+    fun isMainThread(): Boolean = withNonFatalFallback({ false }) { mainThread() }
 
     /** 宿主换表或升级时同步复位关联的熔断器。 */
     fun onTableChanged(newTable: SymbolTable?): Boolean = circuitBreaker?.onTableChanged(newTable) == true
@@ -113,17 +103,8 @@ class SymbolHooks @JvmOverloads constructor(
         fun record(thisObject: Any?, args: List<Any?>, result: Any?, onMainThread: Boolean) {
             val m = contracts() ?: return
             if (m.verdict(symbolId) != ContractMonitor.Verdict.OBSERVING) return
-            try {
+            withNonFatalFallback({ Unit }) {
                 val _ = m.record(symbolId, thisObject, args, result, onMainThread)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw e
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
-                // 观察采样绝不干扰宿主正常执行
             }
         }
     }
@@ -136,19 +117,10 @@ class SymbolHooks @JvmOverloads constructor(
 
     /** 与 [hook] 相同，可附加 [featureId] 供熔断器按功能维度隔离。 */
     fun <R> hook(symbol: MethodSymbol, featureId: String?, install: (Executable, Gate) -> R): R? {
-        val member = try {
-            linker.method(symbol)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (e: Exception) {
-            log("hook ${symbol.id} skipped: ${e.message}")
+        val member = withNonFatalFallback({
+            log("hook ${symbol.id} skipped: ${it.message}")
             return null
-        } catch (e: LinkageError) {
-            log("hook ${symbol.id} skipped: ${e.message}")
-            return null
-        }
+        }) { linker.method(symbol) }
         return install(member, Gate(symbol.id, featureId))
     }
 
@@ -157,19 +129,10 @@ class SymbolHooks @JvmOverloads constructor(
 
     /** 支持指向方法符号的 [AliasSymbol] 挂钩，并按 [featureId] 隔离熔断状态。 */
     fun <R> hook(symbol: AliasSymbol, featureId: String?, install: (Executable, Gate) -> R): R? {
-        val member = try {
-            linker.method(symbol)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (e: Exception) {
-            log("hook ${symbol.id} skipped: ${e.message}")
+        val member = withNonFatalFallback({
+            log("hook ${symbol.id} skipped: ${it.message}")
             return null
-        } catch (e: LinkageError) {
-            log("hook ${symbol.id} skipped: ${e.message}")
-            return null
-        }
+        }) { linker.method(symbol) }
         return install(member, Gate(symbol.id, featureId))
     }
 
@@ -183,24 +146,35 @@ class SymbolHooks @JvmOverloads constructor(
     fun gate(symbol: AliasSymbol, featureId: String? = null): Gate = Gate(symbol.id, featureId)
 
     companion object {
+        private inline fun <T> withNonFatalFallback(fallback: (Throwable) -> T, block: () -> T): T = try {
+            block()
+        } catch (e: Exception) {
+            val cause = if (e is InvocationTargetException) e.targetException ?: e else e
+            when (cause) {
+                is InterruptedException -> {
+                    Thread.currentThread().interrupt()
+                    throw cause
+                }
+                is CancellationException -> throw cause
+                is Exception, is LinkageError -> fallback(cause)
+                else -> throw cause
+            }
+        } catch (e: LinkageError) {
+            fallback(e)
+        }
+
         private class LooperMethods(val myLooper: Method, val getMainLooper: Method)
 
         @Volatile
         private var externalMainThreadChecker: (() -> Boolean)? = null
 
         private val cachedLooperMethods: LooperMethods? by lazy(LazyThreadSafetyMode.PUBLICATION) {
-            try {
+            withNonFatalFallback({ null }) {
                 val looper = Class.forName("android.os.Looper")
                 LooperMethods(
                     myLooper = looper.getMethod("myLooper"),
                     getMainLooper = looper.getMethod("getMainLooper"),
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
-                null
             }
         }
 
@@ -214,33 +188,11 @@ class SymbolHooks @JvmOverloads constructor(
 
         /** 当前线程是不是主线程（优先使用外部注入零反射判定器，否则复用 `by lazy` 缓存的 Looper Method）。 */
         fun onMainThread(): Boolean {
-            externalMainThreadChecker?.let { checker ->
-                return try {
-                    checker()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
-                } catch (_: Throwable) {
-                    false
-                }
-            }
+            externalMainThreadChecker?.let { checker -> return withNonFatalFallback({ false }, checker) }
             val methods = cachedLooperMethods ?: return false
-            return try {
+            return withNonFatalFallback({ false }) {
                 val main = methods.getMainLooper.invoke(null)
                 main != null && methods.myLooper.invoke(null) === main
-            } catch (e: java.lang.reflect.InvocationTargetException) {
-                when (val cause = e.targetException) {
-                    is CancellationException -> throw cause
-                    is VirtualMachineError -> throw cause
-                    else -> false
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
-                false
             }
         }
     }

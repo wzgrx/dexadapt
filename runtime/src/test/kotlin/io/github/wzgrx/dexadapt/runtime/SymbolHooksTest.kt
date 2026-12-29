@@ -13,8 +13,10 @@ import io.github.wzgrx.dexadapt.ValueRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.InvocationTargetException
 
 class SymbolHooksTest {
     class Target { fun greet(name: String): String = "hi $name" }
@@ -58,6 +60,17 @@ class SymbolHooksTest {
         assertTrue(g.problem!!.contains("不匹配"))
         assertTrue(SymbolHooks(linker).gate(greet).open)
         assertFalse(SymbolHooks.onMainThread())
+    }
+
+    @Test
+    fun `主线程判定透传反射中断并保留中断标志`() {
+        val hooks = SymbolHooks(linker, mainThread = { throw InvocationTargetException(InterruptedException()) })
+        try {
+            val _ = assertThrows(InterruptedException::class.java) { hooks.isMainThread() }
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            val _ = Thread.interrupted()
+        }
     }
 
     @Test

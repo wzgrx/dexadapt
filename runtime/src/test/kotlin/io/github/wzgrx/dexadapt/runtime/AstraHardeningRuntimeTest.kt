@@ -56,6 +56,13 @@ class AstraHardeningRuntimeTest {
         val stateAfterStaleFail = breaker.recordFailure(key, RuntimeException("stale"), stalePermit)
         assertEquals("旧在途失败不得打回 OPEN", HookCircuitBreaker.BreakerState.HALF_OPEN, stateAfterStaleFail)
 
+        // 显式申请的探针没有线程凭据，无凭据的三种回报都不能动它。
+        breaker.releaseHalfOpenProbe(key)
+        assertFalse(breaker.acquirePermit(key).allowed)
+        breaker.recordSuccess(key)
+        assertEquals(HookCircuitBreaker.BreakerState.HALF_OPEN, breaker.recordFailure(key, RuntimeException()))
+        assertFalse(breaker.acquirePermit(key).allowed)
+
         // 5. 真正的探针 B 成功后才恢复 CLOSED
         breaker.recordSuccess(key, probePermit)
         assertEquals(HookCircuitBreaker.BreakerState.CLOSED, breaker.state(key))
@@ -102,6 +109,32 @@ class AstraHardeningRuntimeTest {
         // 主线程探针本身调用 recordSuccess 后恢复 CLOSED
         breaker.recordSuccess(key)
         assertEquals(HookCircuitBreaker.BreakerState.CLOSED, breaker.state(key))
+    }
+
+    @Test
+    fun `同线程同键嵌套时内层先结算且外层仍持有旧凭据`() {
+        val breaker = HookCircuitBreaker()
+        assertTrue(breaker.allowExecution("k"))
+        breaker.reset("k")
+        assertTrue(breaker.allowExecution("k"))
+        val _ = breaker.recordFailure("k", RuntimeException())
+        breaker.recordSuccess("k")
+        assertEquals(1, breaker.snapshots().getValue("k").consecutiveFailures)
+    }
+
+    @Test
+    fun `单键复位使建槽前和建槽后的凭据都失效`() {
+        val breaker = HookCircuitBreaker()
+        val early = breaker.acquirePermit("k")
+        breaker.reset("k")
+        val _ = breaker.recordFailure("k", RuntimeException(), early)
+        assertTrue(breaker.snapshots().isEmpty())
+        val _ = breaker.recordFailure("k", RuntimeException())
+        val stale = breaker.acquirePermit("k")
+        breaker.reset("k")
+        assertEquals(HookCircuitBreaker.BreakerState.CLOSED, breaker.state("k"))
+        val _ = breaker.recordFailure("k", RuntimeException(), stale)
+        assertTrue(breaker.snapshots().isEmpty())
     }
 
     @Test

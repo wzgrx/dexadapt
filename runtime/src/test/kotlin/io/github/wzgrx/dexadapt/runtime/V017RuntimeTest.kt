@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -59,6 +60,8 @@ class V017RuntimeTest {
         // 连续 2 次失败触发熔断 CLOSED -> OPEN
         assertEquals(HookCircuitBreaker.BreakerState.CLOSED, breaker.recordFailure("f.sym", IllegalStateException("e1"), table = tableV1))
         assertEquals(HookCircuitBreaker.BreakerState.OPEN, breaker.recordFailure("f.sym", IllegalStateException("e2"), table = tableV1))
+        assertEquals(now, breaker.snapshots().getValue("f.sym").openedAtMs)
+        assertEquals(now, events.last().timestampMs)
         assertTrue(breaker.isTripped("f.sym"))
         assertFalse(breaker.allowExecution("f.sym"))
 
@@ -86,6 +89,25 @@ class V017RuntimeTest {
         assertTrue(events.any { it.newState == HookCircuitBreaker.BreakerState.OPEN && it.tableDexSha256 == tableV1.dexSha256 })
         assertTrue(events.any { it.newState == HookCircuitBreaker.BreakerState.HALF_OPEN })
         assertTrue(events.any { it.previousState == HookCircuitBreaker.BreakerState.HALF_OPEN && it.newState == HookCircuitBreaker.BreakerState.CLOSED })
+    }
+
+    @Test
+    fun `半开探针执行成功后遥测抛错不会再执行 fallback`() {
+        var now = 0L
+        val breaker = HookCircuitBreaker(
+            policy = HookCircuitBreaker.BreakerPolicy(maxConsecutiveFailures = 1, cooldownMs = 1),
+            telemetry = { if (it.newState == HookCircuitBreaker.BreakerState.CLOSED) throw AssertionError() },
+            clockMs = { now },
+        )
+        val _ = breaker.recordFailure("k", RuntimeException())
+        now++
+        var actions = 0
+        var fallbacks = 0
+        val _ = assertThrows(AssertionError::class.java) {
+            breaker.guard("k", fallback = { fallbacks++ }) { actions++ }
+        }
+        assertEquals(1, actions)
+        assertEquals(0, fallbacks)
     }
 
     @Test
