@@ -159,11 +159,12 @@ class OpcodeNamesTest {
             methods += method
         }
         val index = DexIndex.assemble(listOf(cls), "sha-op-roundtrip")
-        IndexCache.write("op-roundtrip", index)
+        val key = IndexCache.keyForDigest(index.dexSha256)
+        IndexCache.write(key, index)
 
         // 清空动态槽模拟跨进程重启后再读缓存
         OpcodeNames.resetDynamicForTest()
-        val restored = IndexCache.read("op-roundtrip", "sha-op-roundtrip")
+        val restored = IndexCache.read(key, "sha-op-roundtrip")
         assertNotNull(restored)
         val restoredOps = checkNotNull(restored).classes.getValue("com.demo.OpSample").methods.single().opcodes
         assertEquals(listOf("invoke-static", "ext-kept-op", OpcodeNames.UNKNOWN_NAME), restoredOps)
@@ -184,11 +185,11 @@ class OpcodeNamesTest {
     @Test
     fun `IndexCache 读取时拒绝符号链接缓存文件`() {
         val index = DexIndex.assemble(listOf(ClassInfo("com.demo.Sym", null, emptyList(), 1)), "sha-sym")
-        IndexCache.write("real-target", index)
-        val realFile = File(cacheDir, "real-target.dxi")
-        assertTrue(realFile.isFile)
-
-        val linkFile = File(cacheDir, "symlink-entry.dxi")
+        val key = IndexCache.keyForDigest(index.dexSha256)
+        IndexCache.write(key, index)
+        val linkFile = File(cacheDir, "$key.dxi")
+        val realFile = File(tempDir, "real-target.dxi")
+        assertTrue(linkFile.renameTo(realFile))
         val created = try {
             Files.createSymbolicLink(linkFile.toPath(), realFile.toPath())
             true
@@ -196,7 +197,8 @@ class OpcodeNamesTest {
             false
         }
         assumeTrue("当前环境不支持创建符号链接，跳过软链断言", created)
-        assertNull("符号链接缓存文件必须被拒绝读取", IndexCache.read("symlink-entry", "sha-sym"))
+        assertNull("符号链接缓存文件必须被拒绝读取", IndexCache.read(key, "sha-sym"))
+        assertTrue(Files.isSymbolicLink(linkFile.toPath()))
         assertTrue("拒绝符号链接不得删除真实目标文件", realFile.isFile)
     }
 }

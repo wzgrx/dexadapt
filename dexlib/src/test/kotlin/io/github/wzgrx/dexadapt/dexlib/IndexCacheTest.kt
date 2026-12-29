@@ -1,7 +1,6 @@
 package io.github.wzgrx.dexadapt.dexlib
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
@@ -30,6 +29,7 @@ class IndexCacheTest {
             val parsed = DexIndex.load(apk, cache = false)
             val t1 = System.currentTimeMillis()
             val key = checkNotNull(IndexCache.key(apk, Regex("classes\\d*\\.dex"))) { "应成功计算索引缓存键" }
+            assertEquals(IndexCache.keyForDigest(parsed.dexSha256), key)
             assertNull("写入前独立临时缓存目录必须处于未命中状态", IndexCache.read(key))
             IndexCache.write(key, parsed)
             val t2 = System.currentTimeMillis()

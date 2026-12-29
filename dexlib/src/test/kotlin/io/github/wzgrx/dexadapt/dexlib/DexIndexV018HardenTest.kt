@@ -143,26 +143,34 @@ class DexIndexV018HardenTest {
     fun `P1-12 单条超出 maxBytes 的缓存条目不发布且保留已有有效缓存`() {
         val smallA = DexIndex.assemble(listOf(ClassInfo("com.demo.A", null, emptyList(), 1)), "sha_a")
         val smallB = DexIndex.assemble(listOf(ClassInfo("com.demo.B", null, emptyList(), 1)), "sha_b")
-        IndexCache.write("small-a", smallA)
-        IndexCache.write("small-b", smallB)
-        val fileA = File(cacheDir, "small-a.dxi")
-        val fileB = File(cacheDir, "small-b.dxi")
+        val keyA = IndexCache.keyForDigest(smallA.dexSha256)
+        val keyB = IndexCache.keyForDigest(smallB.dexSha256)
+        IndexCache.write(keyA, smallA)
+        IndexCache.write(keyB, smallB)
+        val fileA = File(cacheDir, "$keyA.dxi")
+        val fileB = File(cacheDir, "$keyB.dxi")
         assertTrue(fileA.isFile && fileB.isFile)
 
         // 构造一个体积大于预算的大索引，预算略大于已有两条之和但小于大索引自身
-        val bigPayload = "X".repeat(8192)
-        val oversized = DexIndex.assemble(listOf(ClassInfo("com.demo.Big", null, emptyList(), 1, sourceFile = bigPayload)), "sha_big")
+        val big = ClassInfo("com.demo.Big", null, emptyList(), 1, sourceFile = "X".repeat(131072))
+        val body = object : AbstractList<String>() {
+            override val size = 1
+            override fun get(index: Int): String = throw AssertionError("第一段已超预算，不应开始序列化第二段")
+        }
+        big.methods += MethodInfo(big.name, "run", emptyList(), "void", 1, emptySet(), emptySet(), emptySet(), orderedStrings = body)
+        val oversized = DexIndex.assemble(listOf(big), "sha_big")
+        val bigKey = IndexCache.keyForDigest(oversized.dexSha256)
         val budget = (fileA.length() + fileB.length() + 256L).toString()
         System.setProperty("dexadapt.cache.maxBytes", budget)
 
-        IndexCache.write("oversized", oversized)
+        IndexCache.write(bigKey, oversized)
 
         // 超预算条目不得发布、不留 .tmp、且原有 small-a / small-b 完整保留可读
-        assertFalse(File(cacheDir, "oversized.dxi").exists())
+        assertFalse(File(cacheDir, "$bigKey.dxi").exists())
         assertTrue(fileA.isFile && fileB.isFile)
         assertEquals(0, cacheDir.listFiles().orEmpty().count { it.name.endsWith(".tmp") })
-        assertNotNull(IndexCache.read("small-a", "sha_a"))
-        assertNotNull(IndexCache.read("small-b", "sha_b"))
+        assertNotNull(IndexCache.read(keyA, "sha_a"))
+        assertNotNull(IndexCache.read(keyB, "sha_b"))
     }
 
     @Test
@@ -238,7 +246,7 @@ class DexIndexV018HardenTest {
         assertNull(IndexCache.readMetadataOnly(key, digest))
         assertFalse(cacheFile.exists())
 
-        // 6. 旧 v4 格式文件直接读取时自动拒绝并清理
+        // 6. 非当前格式的键直接拒绝，读取时保留原文件
         val v4Payload = ByteArrayOutputStream().apply {
             DataOutputStream(this).use { out ->
                 out.writeInt(0x44584149)
@@ -249,7 +257,7 @@ class DexIndexV018HardenTest {
         val legacyV4 = File(cacheDir, "legacy-v4.dxi")
         legacyV4.writeBytes(v4Payload + MessageDigest.getInstance("SHA-256").digest(v4Payload) + ByteArray(64))
         assertNull(IndexCache.read("legacy-v4"))
-        assertFalse(legacyV4.exists())
+        assertTrue(legacyV4.exists())
 
         // 7. loadMetadataOnly(cache = false) 直接轻量解析且不落盘
         val noCacheMeta = DexIndex.loadMetadataOnly(apk, cache = false)

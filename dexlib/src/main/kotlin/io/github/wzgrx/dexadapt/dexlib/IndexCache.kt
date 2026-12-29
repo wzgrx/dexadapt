@@ -6,11 +6,21 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.io.UTFDataFormatException
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardOpenOption.CREATE
+import java.nio.file.StandardOpenOption.READ
+import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
@@ -25,7 +35,7 @@ import java.util.zip.ZipFile
  *  - Header（`MAGIC`, `FORMAT = 5`, `dexSha256`）+ Section 1（元数据字符串池、`ClassInfo`、字段、方法签名/标志/参数/返回/注解/`MethodInfo.strings`）+ 32 字节 `section1Sha256`；
  *  - Section 2（增量方法体字符串池、OpCode 表、与 Section 1 严格同序的每方法详情：`calls`, `fieldRefs`, `fieldReads`, `fieldWrites`, `opcodeIds`, `numbers`, `orderedStrings`, `instructionAnchors`）+ 32 字节 `section2Sha256`（链式先喂入 `section1Sha256` 再喂入 Section 2 全部字节）；
  *  - [readMetadataOnly] 读完 Section 1 并校验 `section1Sha256` 后立即关闭流，完全跳过 Section 2 磁盘读取与方法体对象分配；
- *  - 发布前先校验单条记录长度是否超出 [maxBytes] 预算，避免单条超大索引清空其他有效缓存；旧 v1~v4 文件自动淘汰清理。
+ *  - 写入时按 [maxBytes] 限制单条记录大小，发布时在目录锁内清理旧格式并按预算淘汰。
  */
 internal object IndexCache {
     /** 记录格式和索引内容的版本：v5 升级为两段式单遍流式布局与分段 SHA-256 校验，旧 v3/v4 记录自动淘汰。 */
@@ -36,6 +46,7 @@ internal object IndexCache {
     private const val MAX_ARRAY_LENGTH = 1 shl 24
     private const val DEFAULT_ENTRIES = 64
     private const val DEFAULT_BYTES = 4L * 1024 * 1024 * 1024
+    private val CACHE_KEY = Regex("""v$FORMAT-([^\s/\\\x00]+)""")
     private val LEGACY_VERSION_FILE = Regex("^v[1-4]-.*\\.dxi$")
     private val maxEntries get() = System.getProperty("dexadapt.cache.maxEntries")?.toIntOrNull()?.takeIf { it > 0 }
         ?: System.getenv("DEXADAPT_CACHE_MAX_ENTRIES")?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_ENTRIES
@@ -60,7 +71,8 @@ internal object IndexCache {
         keyForDigest(io.github.wzgrx.dexadapt.resolve.DexDigest.of(apk))
     } catch (e: CancellationException) {
         throw e
-    } catch (e: VirtualMachineError) {
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
         throw e
     } catch (_: Exception) {
         null
@@ -78,37 +90,65 @@ internal object IndexCache {
      * - [metadataOnly] 为 false 时顺序读取 Section 1 + Section 2 并逐段核对 `section1Sha256` 与链式 `section2Sha256`。
      */
     fun read(key: String, expectedDigest: String? = null, metadataOnly: Boolean = false): DexIndex? {
-        val f = File(dir ?: return null, "$key.dxi")
-        // 拒绝符号链接，防止经缓存路径读取或删改目标外文件
-        if (Files.isSymbolicLink(f.toPath()) || !f.isFile) return null
+        val keyDigest = CACHE_KEY.matchEntire(key)?.groupValues?.get(1) ?: return null
+        if (expectedDigest != null && expectedDigest != keyDigest) return null
+        val d = dir ?: return null
+        val f = File(d, "$key.dxi")
+        val path = f.toPath()
         val result = try {
-            readHookForTest?.invoke(f)
-            FileInputStream(f).use { raw ->
-                val length = raw.channel.size()
-                check(length > 64L && length <= maxBytes) { "索引记录长度异常" }
-                val buffered = BufferedInputStream(raw, STREAM_BUF)
+            val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            if (!attrs.isRegularFile) return null
+            val fileKey = attrs.fileKey()
+            FileChannel.open(path, READ, NOFOLLOW_LINKS).use { channel ->
+                readHookForTest?.invoke(f)
+                val length = channel.size()
+                if (length > maxBytes) return null
+                val buffered = BufferedInputStream(Channels.newInputStream(channel), STREAM_BUF)
                 val sha1 = MessageDigest.getInstance("SHA-256")
                 // 预留两段各 32 字节摘要尾部，防止异常超大计数绕过边界检查
                 val metered = MeteredDigestInputStream(buffered, remaining = length - 64L, digest = sha1)
                 val input = DataInputStream(metered)
-                readV5(input, metered, buffered, sha1, expectedDigest, metadataOnly)
+                try {
+                    check(length > 64L) { "索引记录长度异常" }
+                    readV5(input, metered, buffered, sha1, keyDigest, metadataOnly)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (e !is EOFException && e !is UTFDataFormatException &&
+                        e !is IllegalStateException && e !is IllegalArgumentException
+                    ) throw e
+                    // 与发布共用目录锁，避免复核后、删除前路径被替换。缺少文件标识时保留文件。
+                    if (fileKey != null) withDirectoryLock(d) {
+                        val current = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                        if (current.isRegularFile && current.fileKey() == fileKey) Files.delete(path)
+                    }
+                    return null
+                }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
-            // 严禁吞噬 OutOfMemoryError 等 VM 致命错误：绝不删除有效缓存，也绝不返回 null 诱导调用方执行更重的全量解析
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (_: Exception) {
-            val _ = f.delete()
             return null
         }
         val _ = f.setLastModified(System.currentTimeMillis())
         return result
     }
 
-    /** 单遍两段流式写出 + 分段链式 SHA-256 + 发布前预算校验 + 经由 [AtomicFiles.moveReplace] 安全原子替换。 */
+    /** 同一 JVM 内先串行化加锁操作，避免重叠的文件锁直接抛异常。 */
+    @Synchronized
+    private fun withDirectoryLock(d: File, action: () -> Unit) {
+        FileChannel.open(d.toPath().resolve(".index-cache.lock"), CREATE, WRITE, NOFOLLOW_LINKS).use { channel ->
+            channel.lock().use { action() }
+        }
+    }
+
+    /** 两段序列化和刷盘在锁外完成，仅发布和淘汰持有目录锁。 */
     fun write(key: String, index: DexIndex) {
+        if (key != keyForDigest(index.dexSha256) || !CACHE_KEY.matches(key)) return
         val d = dir ?: return
+        val budget = maxBytes
         var tmp: File? = null
         val target = File(d, "$key.dxi")
         try {
@@ -118,7 +158,7 @@ internal object IndexCache {
             val sha1 = MessageDigest.getInstance("SHA-256")
             val sha2 = MessageDigest.getInstance("SHA-256")
             FileOutputStream(created).use { raw ->
-                val buffered = BufferedOutputStream(raw, STREAM_BUF)
+                val buffered = BufferedOutputStream(BoundedOutputStream(raw, budget), STREAM_BUF)
                 val digestStream1 = DigestOutputStream(buffered, sha1)
                 val out1 = DataOutputStream(digestStream1)
                 val plan = writeSection1(out1, index)
@@ -138,38 +178,15 @@ internal object IndexCache {
                 buffered.flush()
                 raw.fd.sync()
             }
-            val budget = maxBytes
-            if (created.length() > budget) {
-                // 单条记录自身超过总缓存预算时直接放弃发布（finally 负责删除临时文件），绝不清空已有有效缓存
-                return
-            }
-            AtomicFiles.moveReplace(created, target)
-            tmp = null
-
-            // 自动淘汰旧格式（v1~v4）文件，并按条数/体积预算清理最旧记录
-            val allDxi = d.listFiles { f -> f.name.endsWith(".dxi") }.orEmpty()
-            val kept = ArrayList<File>(allDxi.size)
-            for (file in allDxi) {
-                if (file.name != target.name && LEGACY_VERSION_FILE.matches(file.name)) {
-                    val _ = file.delete()
-                } else {
-                    kept += file
-                }
-            }
-            val files = kept.sortedWith(compareBy<File>({ it.name != target.name }, { -it.lastModified() }))
-            var bytes = files.sumOf { it.length() }
-            var count = files.size
-            for (file in files.asReversed()) {
-                if (count <= maxEntries && bytes <= budget) break
-                val size = file.length()
-                if (file.delete()) {
-                    bytes -= size
-                    count--
-                }
+            withDirectoryLock(d) {
+                AtomicFiles.moveReplace(created, target)
+                tmp = null
+                evict(d, target, budget)
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: VirtualMachineError) {
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             throw e
         } catch (_: Exception) {
             // 缓存不可用仍可按实际 APK 继续，原记录不会被半写文件覆盖。
@@ -181,6 +198,46 @@ internal object IndexCache {
                     // 清理临时文件失败不影响主流程
                 }
             }
+        }
+    }
+
+    private fun evict(d: File, target: File, budget: Long) {
+        class Entry(val file: File, val modified: Long, val size: Long)
+        val entries = ArrayList<Entry>()
+        for (file in d.listFiles { f -> f.name.endsWith(".dxi") }.orEmpty()) {
+            if (LEGACY_VERSION_FILE.matches(file.name)) {
+                val _ = file.delete()
+            } else {
+                // 读者可并发更新访问时间，排序和计费只使用同一次采样。
+                entries += Entry(file, file.lastModified(), file.length())
+            }
+        }
+        entries.sortWith(compareBy({ it.file == target }, { it.modified }))
+        val limit = maxEntries
+        var bytes = entries.sumOf { it.size }
+        var count = entries.size
+        for (entry in entries) {
+            if (entry.file == target || (count <= limit && bytes <= budget)) break
+            if (entry.file.delete()) {
+                bytes -= entry.size
+                count--
+            }
+        }
+    }
+
+    private class CacheBudgetExceededException : IOException()
+
+    private class BoundedOutputStream(private val delegate: OutputStream, private var remaining: Long) : OutputStream() {
+        override fun write(b: Int) {
+            if (remaining == 0L) throw CacheBudgetExceededException()
+            delegate.write(b)
+            remaining--
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len > remaining) throw CacheBudgetExceededException()
+            delegate.write(b, off, len)
+            remaining -= len
         }
     }
 
@@ -387,11 +444,12 @@ internal object IndexCache {
         metered: MeteredDigestInputStream,
         buffered: BufferedInputStream,
         sha1: MessageDigest,
-        expectedDigest: String?,
+        expectedDigest: String,
         metadataOnly: Boolean,
     ): DexIndex {
         check(input.readInt() == MAGIC && input.readInt() == FORMAT) { "not a DexAdapt v$FORMAT index record" }
         val sha = input.boundedUTF { metered.remaining }
+        check(sha == expectedDigest) { "索引DEX身份不匹配" }
         val metaStrings = Array(input.count()) { input.str() }
         fun metaStringAt(id: Int = input.varint()): String =
             metaStrings.getOrNull(id) ?: error("索引元数据字符串编号越界：$id")
@@ -459,7 +517,6 @@ internal object IndexCache {
         val expectedSec1Sha = ByteArray(32)
         input.readFully(expectedSec1Sha)
         check(MessageDigest.isEqual(actualSec1Sha, expectedSec1Sha)) { "索引元数据段校验失败" }
-        check(expectedDigest == null || sha == expectedDigest) { "索引DEX身份不匹配" }
 
         if (metadataOnly) {
             return DexIndex.assemble(classes, sha, isMetadataOnly = true)

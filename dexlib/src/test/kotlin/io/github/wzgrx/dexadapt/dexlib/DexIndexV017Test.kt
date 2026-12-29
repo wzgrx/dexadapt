@@ -212,7 +212,7 @@ class DexIndexV017Test {
         assertTrue(warmTable.missing.toString(), warmTable.missing.isEmpty())
         assertEquals("invokeSuspend", (warmTable.entries["c.coro"] as Resolved.Method).name)
 
-        // 6. 旧 v3 缓存格式被 v4 自动拒绝并安全清理
+        // 6. 旧 v3 缓存格式载荷在标准 v5 键路径下被拒绝并安全清理，非法键名直接拒绝且不删文件
         val v3Payload = ByteArrayOutputStream().apply {
             DataOutputStream(this).use { out ->
                 out.writeInt(0x44584149)
@@ -220,9 +220,11 @@ class DexIndexV017Test {
                 out.writeUTF("old_digest")
             }
         }.toByteArray()
-        val oldFile = File(File(dir, "cache"), "legacy-v3.dxi")
+        val oldKey = IndexCache.keyForDigest("old_digest")
+        val oldFile = File(File(dir, "cache"), "$oldKey.dxi")
         oldFile.writeBytes(v3Payload + MessageDigest.getInstance("SHA-256").digest(v3Payload))
-        assertNull(IndexCache.read("legacy-v3"))
+        assertNull(IndexCache.read(oldKey, "old_digest"))
         assertFalse(oldFile.exists())
+        assertNull(IndexCache.read("legacy-v3"))
     }
 }
