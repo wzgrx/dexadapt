@@ -2,6 +2,9 @@ package io.github.wzgrx.dexadapt.dexkit
 
 import io.github.wzgrx.dexadapt.Catalog
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.common.catchingNonFatal
+import io.github.wzgrx.dexadapt.dexkit.DynamicDexIdentity.IdentityResult
+import io.github.wzgrx.dexadapt.dexkit.DynamicDexIdentity.TrustLevel
 import io.github.wzgrx.dexadapt.io.AtomicFiles
 import io.github.wzgrx.dexadapt.io.BoundedFileReads
 import io.github.wzgrx.dexadapt.resolve.DexDigest
@@ -42,6 +45,11 @@ object HostDexKitAdaptEngine {
     /** 默认有界单线程调度器（容量 16，支持同身份合并、新身份淘汰旧排队任务与取消即释放强引用）。 */
     internal val defaultDispatcher: HostScanDispatcher = HostScanDispatcher()
 
+    private val defaultClassLoaderScan: (ClassLoader, DexKitConfig) -> Pair<SymbolSource, AutoCloseable> = { loader, cfg ->
+        val scan = DexKitScan.ofClassLoader(loader, useMemoryDexFile = true, config = cfg)
+        scan.source to scan
+    }
+
     /** 宿主内 DexKit 兜底扫描请求参数。 */
     data class Request(
         val targetId: String,
@@ -67,10 +75,7 @@ object HostDexKitAdaptEngine {
             val scan = DexKitScan.verified(apks, sha, config = cfg)
             scan.source to scan
         },
-        val openClassLoaderScan: (ClassLoader, DexKitConfig) -> Pair<SymbolSource, AutoCloseable> = { loader, cfg ->
-            val scan = DexKitScan.ofClassLoader(loader, useMemoryDexFile = true, config = cfg)
-            scan.source to scan
-        },
+        val openClassLoaderScan: (ClassLoader, DexKitConfig) -> Pair<SymbolSource, AutoCloseable> = defaultClassLoaderScan,
     )
 
     /** 宿主内 DexKit 适配成功结果。 */
@@ -99,6 +104,14 @@ object HostDexKitAdaptEngine {
         hostCode: HostCodeIdentity,
         catalogFingerprint: String,
         extraAcceptedDexSha256s: Set<String>,
+    ): SymbolTable? = readCachedVerified(cacheDir, targetId, hostCode, catalogFingerprint, extraAcceptedDexSha256s::contains)
+
+    private fun readCachedVerified(
+        cacheDir: File?,
+        targetId: String,
+        hostCode: HostCodeIdentity,
+        catalogFingerprint: String,
+        acceptsDynamic: (String) -> Boolean,
     ): SymbolTable? {
         val file = cacheFile(cacheDir, targetId) ?: return null
         if (!isSafeRegularFile(file, MAX_CACHE_BYTES)) return null
@@ -116,8 +129,8 @@ object HostDexKitAdaptEngine {
         }
         val acceptedHost = if (
             table.dexSha256 != hostCode.dexSha256 &&
-            table.dexSha256 in extraAcceptedDexSha256s &&
-            DynamicDexIdentity.isValidSha256(table.dexSha256)
+            DynamicDexIdentity.isValidSha256(table.dexSha256) &&
+            acceptsDynamic(table.dexSha256)
         ) {
             hostCode.copy(dexSha256 = table.dexSha256)
         } else {
@@ -192,7 +205,7 @@ object HostDexKitAdaptEngine {
     /**
      * 同步单会话分阶段与增量扫描入口（DA20-11）：
      * - 仅打开数据源 1 次、创建解析器 1 次、执行单会话 `tableIncrementally` 1 次，并在 `finally` 释放资源 1 次；
-     * - 仅当数据源可证明当前代码身份（`source.dexSha256 == request.hostCode.dexSha256`）时启用 [DexKitCandidateLookup] 跨版本验证；
+     * - 仅当数据源匹配宿主或独立核验的动态内容摘要时启用 [DexKitCandidateLookup] 跨版本验证；
      * - 持久化与远端交付归属外层协调器，本方法不重复落盘或写冷却。
      */
     fun scanIncrementally(
@@ -208,12 +221,11 @@ object HostDexKitAdaptEngine {
         val nativeOk = request.ensureNativeLoaded()
         check(nativeOk) { "native_load_failed" }
         val opened = openBestScan(request) ?: error("scan_open_failed")
-        val (rawSource, closeable, _) = opened
+        val (rawSource, closeable) = opened
         var primaryError: Throwable? = null
         try {
             // 数据源取得后立即进入 try/finally 保护区，覆盖 dexSha256 身份读取、包装、解析与扫描全周期
-            val identityProven = rawSource.dexSha256 == request.hostCode.dexSha256 ||
-                DynamicDexIdentity.isValidSha256(rawSource.dexSha256)
+            val identityProven = opened.verifiedHost(request, rawSource.dexSha256) != null
             val effectiveSource: SymbolSource = if (identityProven) DexKitCandidateLookup(rawSource) else rawSource
             val effectiveSeed = if (identityProven) seed else null
             val resolver = SymbolResolver.forBuild(effectiveSource, request.versionCode, request.verifiedBuildTag)
@@ -249,17 +261,11 @@ object HostDexKitAdaptEngine {
                     }
                 } else {
                     if (closeErr is VirtualMachineError && primary !is VirtualMachineError) {
-                        try {
-                            closeErr.addSuppressed(primary)
-                        } catch (_: Throwable) {
-                        }
+                        val _ = catchingNonFatal { closeErr.addSuppressed(primary) }
                         throw closeErr
                     }
                     if (closeErr !== primary) {
-                        try {
-                            primary.addSuppressed(closeErr)
-                        } catch (_: Throwable) {
-                        }
+                        val _ = catchingNonFatal { primary.addSuppressed(closeErr) }
                     }
                 }
             }
@@ -312,9 +318,11 @@ object HostDexKitAdaptEngine {
         val startedNanos = System.nanoTime()
 
         // 1. 排队期间可能已有同代缓存落盘（含物理 ClassLoader 动态身份缓存），先做一次免加载 libdexkit 的快速命中检查
-        val fastLoaderDigest = DynamicDexIdentity.ofClassLoaderFilesOrNull(request.hostClassLoader)
-        val extraAccepted = if (fastLoaderDigest != null) setOf(fastLoaderDigest) else emptySet()
-        readCachedVerified(request.cacheDir, request.targetId, request.hostCode, request.catalogFingerprint, extraAccepted)?.let { cached ->
+        // 仅当缓存存在且标准摘要不匹配时才读取加载器文件。
+        val cached = readCachedVerified(request.cacheDir, request.targetId, request.hostCode, request.catalogFingerprint) { digest ->
+            DynamicDexIdentity.ofClassLoaderFilesOrNull(request.hostClassLoader) == digest
+        }
+        if (cached != null) {
             val elapsedMs = computeElapsedMs(request, startedMs, startedNanos)
             val result = Result(
                 table = cached,
@@ -368,7 +376,10 @@ object HostDexKitAdaptEngine {
         if (!stillActive()) return
 
         // 4. 优先扫描物理代码 APK，失败或无可读磁盘 DEX 时自动回退 ClassLoader 内存 DEX 扫描
-        val opened = openBestScan(request)
+        val opened = openBestScan(request) {
+            if (task.cancelled.get()) throw CancellationException("扫描已取消")
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("扫描已中断")
+        }
         if (opened == null) {
             if (stillActive()) {
                 recordFailureCooldown(request, "scan_open_failed")
@@ -397,6 +408,8 @@ object HostDexKitAdaptEngine {
         var failureReason: String? = null
         try {
             if (!stillActive()) return
+            val sourceDigest = source.dexSha256
+            val verifiedHost = opened.verifiedHost(request, sourceDigest)
             val rawTable = SymbolResolver.forBuild(source, request.versionCode, request.verifiedBuildTag)
                 .table(request.catalog)
             if (!stillActive()) return
@@ -416,19 +429,19 @@ object HostDexKitAdaptEngine {
                 reason = request.reason,
                 now = nowMs,
             )
-            val effectiveExpectedHost = if (
-                scanSourceName == "classloader_memory" &&
-                DynamicDexIdentity.isValidSha256(stamped.dexSha256)
-            ) {
-                request.hostCode.copy(dexSha256 = stamped.dexSha256)
+            if (verifiedHost != null) {
+                SymbolTableValidator.requireComplete(stamped, verifiedHost, request.catalogFingerprint)
             } else {
-                request.hostCode
+                // 未证实的加载器结果只交付给本次调用，仍校验结构、宿主和扫描期间摘要一致性。
+                require(scanSourceName == "classloader_memory" && DynamicDexIdentity.isValidSha256(sourceDigest))
+                require(stamped.dexSha256 == sourceDigest && stamped.packageName == request.hostCode.packageName)
+                require(stamped.versionCode == request.hostCode.versionCode && stamped.catalog.isNotBlank())
+                SymbolTableValidator.requireConsistent(stamped)
             }
-            SymbolTableValidator.requireComplete(stamped, effectiveExpectedHost, request.catalogFingerprint)
             if (stamped.entries.isEmpty() && stamped.multiEntries.isEmpty()) {
                 failureReason = "empty_resolved_table"
             } else {
-                val persisted = writeCachedTable(request, stamped)
+                val persisted = verifiedHost != null && writeCachedTable(request, stamped)
                 clearFailureCooldown(request.cacheDir, request.targetId)
                 resolvedResult = Result(
                     table = stamped,
@@ -470,7 +483,29 @@ object HostDexKitAdaptEngine {
         return if (wallDelta > 0L) wallDelta else ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(0L)
     }
 
-    private fun openBestScan(request: Request): Triple<SymbolSource, AutoCloseable, String>? {
+    private data class OpenedScan(
+        val source: SymbolSource,
+        val closeable: AutoCloseable,
+        val name: String,
+        val loaderIdentity: IdentityResult? = null,
+    ) {
+        fun verifiedHost(request: Request, digest: String): HostCodeIdentity? {
+            if (!DynamicDexIdentity.isValidSha256(digest)) return null
+            if (loaderIdentity != null && loaderIdentity.digest == digest) {
+                if (loaderIdentity.trustLevel != TrustLevel.STRONG_CONTENT) return null
+                return request.hostCode.copy(dexSha256 = loaderIdentity.digest)
+            }
+            // APK 和自定义数据源可以直接提供与宿主已验证内容一致的摘要。
+            return request.hostCode.takeIf { it.dexSha256 == digest }
+        }
+    }
+
+    private fun openBestScan(
+        request: Request,
+        checkCancelled: () -> Unit = {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("扫描已中断")
+        },
+    ): OpenedScan? {
         val codeApks = request.hostApkPaths.filter { f ->
             f.isFile && f.canRead() && try {
                 DexDigest.hasCode(f)
@@ -481,7 +516,7 @@ object HostDexKitAdaptEngine {
         if (codeApks.isNotEmpty()) {
             try {
                 val (src, res) = request.openApkScan(codeApks, request.hostCode.dexSha256, request.config)
-                return Triple(src, res, "apk")
+                return OpenedScan(src, res, "apk")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: InterruptedException) {
@@ -494,8 +529,19 @@ object HostDexKitAdaptEngine {
             }
         }
         return try {
-            val (src, res) = request.openClassLoaderScan(request.hostClassLoader, request.config)
-            Triple(src, res, "classloader_memory")
+            val loader = request.hostClassLoader
+            if (request.openClassLoaderScan === defaultClassLoaderScan) {
+                lateinit var identity: IdentityResult
+                val scan = DexKitScan.ofClassLoader(loader, useMemoryDexFile = true, config = request.config) { l, bridge ->
+                    identity = DynamicDexIdentity.classLoaderIdentity(l, bridge, request.cacheDir, checkCancelled)
+                    identity.digest
+                }
+                OpenedScan(scan.source, scan, "classloader_memory", identity)
+            } else {
+                val identity = DynamicDexIdentity.classLoaderIdentity(loader, checkCancelled = checkCancelled)
+                val (src, res) = request.openClassLoaderScan(loader, request.config)
+                OpenedScan(src, res, "classloader_memory", identity)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: InterruptedException) {

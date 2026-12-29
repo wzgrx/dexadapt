@@ -40,7 +40,13 @@ class V023HostDexKitClassLoaderFallbackTest {
             z.write("dex\n035\u0000".toByteArray(Charsets.US_ASCII) + ByteArray(104) { (it + 7).toByte() })
             z.closeEntry()
         }
-        val urlLoader = URLClassLoader(arrayOf(fakeApk.toURI().toURL()), null)
+        val fileChecks = AtomicInteger()
+        val urlLoader = object : URLClassLoader(arrayOf(fakeApk.toURI().toURL()), null) {
+            override fun getURLs(): Array<java.net.URL> {
+                fileChecks.incrementAndGet()
+                return super.getURLs()
+            }
+        }
         val loaderSha = DynamicDexIdentity.ofClassLoader(urlLoader, null)
         val fastLoaderSha = DynamicDexIdentity.ofClassLoaderFilesOrNull(urlLoader)
         assertNotNull(fastLoaderSha)
@@ -141,6 +147,17 @@ class V023HostDexKitClassLoaderFallbackTest {
             assertNotNull(res2.get())
             assertEquals("cache", res2.get()!!.source)
             assertEquals("Cache fast-hit must not invoke ensureNativeLoaded again", 1, nativeLoadCalls.get())
+
+            // 缓存与标准宿主摘要直接匹配时，连加载器文件列表也不应读取。
+            fileChecks.set(0)
+            val direct = req1.copy(hostCode = hostCode.copy(dexSha256 = loaderSha))
+            val hit = CountDownLatch(1)
+            HostDexKitAdaptEngine.scheduleFallbackWithDispatcher(dispatcher, direct, { true }, {
+                if (it.source == "cache") hit.countDown()
+            })
+            assertTrue(hit.await(5, TimeUnit.SECONDS))
+            assertEquals(0, fileChecks.get())
+            assertEquals(1, nativeLoadCalls.get())
         } finally {
             urlLoader.close()
             exec.shutdownNow()

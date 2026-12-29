@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * 宿主内 DexKit 扫描有界单线程调度器（DA20-13）：
  * - 默认队列有界（默认容量 [DEFAULT_QUEUE_CAPACITY] = 16），满载时立即返回明确调度失败，绝不在调用线程同步执行重型扫描；
- * - 同 `(targetId, hostCode, catalogFingerprint)` 请求自动合并共享单次执行与结果交付；
+ * - 同 `(targetId, hostCode, catalogFingerprint, loaderId)` 请求自动合并共享单次执行与结果交付；
  * - 同 `targetId` 新身份到达时移除尚未开始的过期排队请求并立即释放其持有的 ClassLoader/Catalog/回调引用；
  * - 取消等待中请求且无剩余合并监听者时立即出队并清空强引用；任务结束后自动释放全部外部对象引用；
  * - 调用方自传的 `executor` 归属调用方所有，本调度器绝不关闭外部执行器。
@@ -26,6 +26,7 @@ internal class HostScanDispatcher(
         val targetId: String,
         val hostCode: HostCodeIdentity,
         val catalogFingerprint: String,
+        val loaderId: Int,
     )
 
     internal class Listener(
@@ -245,7 +246,7 @@ internal class HostScanDispatcher(
         onFailure: (String) -> Unit,
         runner: (HostDexKitAdaptEngine.Request, ManagedTask) -> Unit,
     ): AutoCloseable? {
-        val key = RequestKey(request.targetId, request.hostCode, request.catalogFingerprint)
+        val key = RequestKey(request.targetId, request.hostCode, request.catalogFingerprint, System.identityHashCode(request.hostClassLoader))
         val listener = Listener(isActive, onSuccess, onFailure)
         val customExecutor = request.executor
 
@@ -318,9 +319,13 @@ internal class HostScanDispatcher(
         var targetTask: ManagedTask? = null
         var supersededListeners: List<Listener>? = null
         synchronized(lock) {
-            // 1. 同一 (targetId, hostCode, catalogFingerprint) 正在排队或运行（尚未进入终态）：直接合并复用
+            // 1. 仅合并同一加载器的请求，排队与运行期间共用监听者限额
             val existing = activeByKey[key]
             if (existing != null && !existing.finished && !existing.cancelled.get()) {
+                if (existing.listeners.size >= MAX_LISTENERS_PER_KEY) {
+                    rejectedReason = "executor_rejected:listener_limit"
+                    return@synchronized
+                }
                 existing.listeners.add(listener)
                 existing.listenerVersion++
                 targetTask = existing
@@ -365,7 +370,7 @@ internal class HostScanDispatcher(
             }
         }
 
-        supersededListeners?.forEach { it.clearReferences() }
+        supersededListeners?.forEach { it.deliverFailure("superseded") }
         val reject = rejectedReason
         if (reject != null) {
             listener.clearReferences()
@@ -377,7 +382,6 @@ internal class HostScanDispatcher(
         val handle = AutoCloseable {
             listener.cancelled.set(true)
             listener.clearReferences()
-            var removedListeners: List<Listener>? = null
             synchronized(lock) {
                 if (boundTask.listeners.remove(listener)) {
                     boundTask.listenerVersion++
@@ -390,12 +394,9 @@ internal class HostScanDispatcher(
                         boundTask.finished = true
                         boundTask.requestRef = null
                         boundTask.runnerRef = null
-                        removedListeners = boundTask.listeners.toList()
-                        boundTask.listeners.clear()
                     }
                 }
             }
-            removedListeners?.forEach { it.clearReferences() }
         }
 
         if (needSchedule) {
@@ -413,13 +414,11 @@ internal class HostScanDispatcher(
                 throw e
             } catch (e: Exception) {
                 val reason = "executor_rejected:${e.javaClass.simpleName}"
-                failAllQueuedAfterScheduleRejection(boundTask, listener, reason)
-                onFailure(reason)
+                failAllQueuedAfterScheduleRejection(reason)
                 return null
             } catch (e: LinkageError) {
                 val reason = "executor_rejected:${e.javaClass.simpleName}"
-                failAllQueuedAfterScheduleRejection(boundTask, listener, reason)
-                onFailure(reason)
+                failAllQueuedAfterScheduleRejection(reason)
                 return null
             }
         }
@@ -427,17 +426,10 @@ internal class HostScanDispatcher(
     }
 
     /** 调度提交遭执行器拒绝时，在锁内排空全部待执行任务并在锁外向所有受影响的合并/排队监听者交付失败，绝不永久滞留。 */
-    private fun failAllQueuedAfterScheduleRejection(
-        submittingTask: ManagedTask?,
-        submittingListener: Listener?,
-        reason: String,
-    ) {
+    private fun failAllQueuedAfterScheduleRejection(reason: String) {
         val affectedListeners = ArrayList<Listener>()
         synchronized(lock) {
             workerRunning = false
-            if (submittingTask != null && submittingListener != null) {
-                submittingTask.listeners.remove(submittingListener)
-            }
             while (true) {
                 val queued = queue.removeFirstOrNull() ?: break
                 activeByKey.remove(queued.key, queued)
@@ -448,17 +440,7 @@ internal class HostScanDispatcher(
                 affectedListeners.addAll(queued.listeners)
                 queued.listeners.clear()
             }
-            if (submittingTask != null && !submittingTask.started && !submittingTask.finished) {
-                activeByKey.remove(submittingTask.key, submittingTask)
-                submittingTask.cancelled.set(true)
-                submittingTask.finished = true
-                submittingTask.requestRef = null
-                submittingTask.runnerRef = null
-                affectedListeners.addAll(submittingTask.listeners)
-                submittingTask.listeners.clear()
-            }
         }
-        submittingListener?.clearReferences()
         for (l in affectedListeners) {
             l.deliverFailure(reason)
         }
@@ -472,7 +454,10 @@ internal class HostScanDispatcher(
     ) {
         val needRetry = synchronized(lock) {
             workerRunning = false
-            submittingTask.listeners.remove(submittingListener)
+            if (!submittingTask.finished) {
+                submittingTask.listeners.remove(submittingListener)
+                submittingListener.clearReferences()
+            }
             if (submittingTask.listeners.isEmpty() && !submittingTask.started && !submittingTask.finished) {
                 val _ = queue.remove(submittingTask)
                 activeByKey.remove(submittingTask.key, submittingTask)
@@ -488,7 +473,6 @@ internal class HostScanDispatcher(
                 false
             }
         }
-        submittingListener.clearReferences()
         if (needRetry) {
             val wasInterrupted = Thread.interrupted()
             var rejectReason: String? = null
@@ -505,7 +489,7 @@ internal class HostScanDispatcher(
                 }
             }
             if (rejectReason != null) {
-                failAllQueuedAfterScheduleRejection(null, null, rejectReason.ifEmpty { fallbackReason })
+                failAllQueuedAfterScheduleRejection(rejectReason.ifEmpty { fallbackReason })
             }
         }
     }
@@ -575,7 +559,7 @@ internal class HostScanDispatcher(
                     }
                     val reason = rejectReason
                     if (reason != null) {
-                        failAllQueuedAfterScheduleRejection(null, null, reason)
+                        failAllQueuedAfterScheduleRejection(reason)
                     }
                 }
             }
@@ -584,5 +568,6 @@ internal class HostScanDispatcher(
 
     companion object {
         const val DEFAULT_QUEUE_CAPACITY: Int = 16
+        const val MAX_LISTENERS_PER_KEY: Int = 16
     }
 }

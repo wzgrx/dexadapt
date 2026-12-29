@@ -3,9 +3,12 @@ package io.github.wzgrx.dexadapt.dexkit
 import io.github.wzgrx.dexadapt.Catalog
 import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.ClassSymbol
+import io.github.wzgrx.dexadapt.Resolved
+import io.github.wzgrx.dexadapt.SymbolTable
 import io.github.wzgrx.dexadapt.TypeRef
 import io.github.wzgrx.dexadapt.io.BoundedFileReads
 import io.github.wzgrx.dexadapt.resolve.AccessFlag
+import io.github.wzgrx.dexadapt.resolve.CandidateLookup
 import io.github.wzgrx.dexadapt.resolve.ClassView
 import io.github.wzgrx.dexadapt.resolve.FieldView
 import io.github.wzgrx.dexadapt.resolve.MethodView
@@ -22,6 +25,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -80,6 +84,41 @@ class HostDexKitAdaptEngineHardeningTest {
         executor = executor,
         openClassLoaderScan = openClassLoader,
     )
+
+    @Test
+    fun memoryFallback_requiresContentProofForSeedAndPersistence() {
+        val dir = Files.createTempDirectory("da-identity").toFile()
+        val loader = object : ClassLoader(null) {}
+        val weak = DynamicDexIdentity.classLoaderIdentity(loader)
+        assertEquals(DynamicDexIdentity.TrustLevel.WEAK_METADATA, weak.trustLevel)
+        assertNull(DynamicDexIdentity.ofClassLoaderFilesOrNull(loader))
+        val seed = SymbolTable(99L, sha2, entries = mapOf("s1" to Resolved.Class("com.demo.A")))
+        try {
+            for ((digest, expected) in listOf(weak.digest to weak.digest, sha2 to sha1, sha1 to sha1)) {
+                var lookups = 0
+                val source = object : SymbolSource by fakeSource(digest), CandidateLookup {
+                    override fun contains(candidate: Resolved): Boolean {
+                        lookups++
+                        return true
+                    }
+                }
+                val req = makeRequest("proof", dir, sha = expected, openClassLoader = { _, _ ->
+                    source to AutoCloseable {}
+                }).copy(hostClassLoader = loader)
+                val trusted = digest == sha1
+                val full = HostDexKitAdaptEngine.scanIncrementally(req, seed, emptySet(), {}, { _, _ -> })
+                assertEquals(seed.entries, full.entries)
+                assertEquals(trusted, lookups > 0)
+
+                val result = CompletableFuture<HostDexKitAdaptEngine.Result>()
+                HostDexKitAdaptEngine.scheduleFallback(req, { true }, { result.complete(it) }, { result.completeExceptionally(AssertionError(it)) })
+                assertEquals(trusted, result.get(5, TimeUnit.SECONDS).persisted)
+                assertEquals(trusted, File(dir, "host_dk_proof.json").exists())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun queueCapacity_isBounded() {
@@ -171,6 +210,18 @@ class HostDexKitAdaptEngineHardeningTest {
             )
             assertTrue(started.await(5, TimeUnit.SECONDS))
 
+            // 同键监听器满额后立即拒绝，另一加载器的请求应独立排队。
+            val failures = mutableListOf<String>()
+            val queued = makeRequest("loaders", dir)
+            fun submit(req: HostDexKitAdaptEngine.Request) =
+                HostDexKitAdaptEngine.scheduleFallbackWithDispatcher(dispatcher, req, { true }, {}, { failures += it })
+            repeat(HostScanDispatcher.MAX_LISTENERS_PER_KEY) { assertTrue(submit(queued) != null) }
+            assertNull(submit(queued))
+            assertEquals(listOf("executor_rejected:listener_limit"), failures)
+            val replacement = submit(queued.copy(hostClassLoader = object : ClassLoader(null) {}))
+            assertEquals(List(HostScanDispatcher.MAX_LISTENERS_PER_KEY) { "superseded" }, failures.drop(1))
+            checkNotNull(replacement).close()
+
             // 排队旧版本 100
             HostDexKitAdaptEngine.scheduleFallbackWithDispatcher(
                 dispatcher = dispatcher,
@@ -180,6 +231,7 @@ class HostDexKitAdaptEngineHardeningTest {
                 }),
                 isActive = { true },
                 onSuccess = {},
+                onFailure = { failures += it },
             )
             // 同 targetId 新版本 101 到达：必须移除队列中的旧版本 100
             HostDexKitAdaptEngine.scheduleFallbackWithDispatcher(
@@ -191,6 +243,8 @@ class HostDexKitAdaptEngineHardeningTest {
                 isActive = { true },
                 onSuccess = { allDone.countDown() },
             )
+            assertEquals(HostScanDispatcher.MAX_LISTENERS_PER_KEY + 2, failures.size)
+            assertEquals("superseded", failures.last())
             // 排队一个随后立即取消的任务，验证立刻从队列移除
             val cancelledHandle = HostDexKitAdaptEngine.scheduleFallbackWithDispatcher(
                 dispatcher = dispatcher,
