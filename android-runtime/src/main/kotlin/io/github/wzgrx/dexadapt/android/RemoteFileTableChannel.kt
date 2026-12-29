@@ -2,12 +2,12 @@ package io.github.wzgrx.dexadapt.android
 
 import io.github.wzgrx.dexadapt.Hex
 import io.github.wzgrx.dexadapt.SymbolTable
+import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
 import io.github.wzgrx.dexadapt.isStagedPartial
 import io.github.wzgrx.dexadapt.runtime.AdaptPolicy
 import io.github.wzgrx.dexadapt.runtime.HostCodeIdentity
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -23,6 +23,7 @@ class RemoteFileTableChannel(
     /** 底层远程文件读写接口（App 侧实现读写删，宿主侧可只实现 listFiles + readText）。 */
     interface Backend {
         fun listFiles(): List<String>
+        /** 后端应在读流时限制字节数。通道另在解析前校验返回文本的 UTF-8 字节数。 */
         fun readText(name: String): String?
         fun writeText(name: String, text: String): Boolean = false
         fun delete(name: String): Boolean = false
@@ -38,9 +39,11 @@ class RemoteFileTableChannel(
 
     private val scopeLocks = ConcurrentHashMap<String, Any>()
 
-    private inline fun <T> withScopeLock(packageName: String, channel: String, block: () -> T): T {
-        val lockKey = scopePrefix(packageName, channel)
-        val lock = scopeLocks.computeIfAbsent(lockKey) { Any() }
+    // 规范文件名以 -<versionCode>.json 结尾，保留最后的连字符即可还原 scopePrefix。
+    private fun fileScope(name: String): String = name.substring(0, name.lastIndexOf('-') + 1)
+
+    private inline fun <T> withScopeLock(prefix: String, block: () -> T): T {
+        val lock = scopeLocks.computeIfAbsent(prefix) { Any() }
         return synchronized(lock, block)
     }
 
@@ -59,32 +62,29 @@ class RemoteFileTableChannel(
         require(identity.matches(table)) { "待同步表的身份与当前宿主不匹配" }
         require(table.catalog.isNotBlank()) { "待同步表缺少 catalog 目录指纹" }
         val fileName = fileNameFor(identity.packageName, identity.versionCode, channel)
-        val payload = table.toJson()
-        require(payload.toByteArray(Charsets.UTF_8).size <= maxTableBytes) { "符号表超过远程文件字节上限：$maxTableBytes" }
+        val prefix = fileScope(fileName)
 
-        return withScopeLock(identity.packageName, channel) {
+        return withScopeLock(prefix) {
             val existing = readRaw(fileName)
-            if (existing != null &&
-                AdaptPolicy.equivalentDelivery(existing, table) &&
+            val equivalent = existing != null && identity.matches(existing) && existing.catalog == table.catalog &&
                 existing.recoveryToken == table.recoveryToken &&
-                existing.isStagedPartial == table.isStagedPartial
-            ) {
-                val stale = if (cleanStaleForScope) cleanupStaleLocked(identity.packageName, channel, keepNames = setOf(fileName)) else emptyList()
-                return@withScopeLock SyncResult(fileName, written = false, skippedEquivalent = true, deletedStale = stale)
+                existing.isStagedPartial == table.isStagedPartial &&
+                AdaptPolicy.equivalentDelivery(existing, table)
+            if (!equivalent) {
+                val payload = table.toJson()
+                require(withinByteLimit(payload)) { "符号表超过远程文件字节上限：$maxTableBytes" }
+                if (!backend.writeText(fileName, payload)) {
+                    return@withScopeLock SyncResult(fileName, written = false, skippedEquivalent = false, deletedStale = emptyList())
+                }
             }
-
-            val ok = backend.writeText(fileName, payload)
-            if (!ok) {
-                return@withScopeLock SyncResult(fileName, written = false, skippedEquivalent = false, deletedStale = emptyList())
-            }
-            val stale = if (cleanStaleForScope) cleanupStaleLocked(identity.packageName, channel, keepNames = setOf(fileName)) else emptyList()
-            SyncResult(fileName, written = true, skippedEquivalent = false, deletedStale = stale)
+            val stale = if (cleanStaleForScope) cleanupStaleLocked(prefix, setOf(fileName)) else emptyList()
+            SyncResult(fileName, written = !equivalent, skippedEquivalent = equivalent, deletedStale = stale)
         }
     }
 
     /**
      * 读取并严格校验匹配当前宿主 [identity] 与 [catalog] 的远程符号表：
-     * - 依次尝试新作用域命名文件、旧版兼容渠道命名文件与历史 `symbols-<versionCode>.json`；
+     * - 只读取当前包名、渠道和版本对应的规范文件；
      * - [allowStagedPartial] 为 false（默认）时拒绝分阶段未完成的部分表，避免冷启动误用半成品表。
      */
     fun readVerifiedTable(
@@ -93,43 +93,39 @@ class RemoteFileTableChannel(
         channel: String = "",
         allowStagedPartial: Boolean = false,
     ): SymbolTable? {
-        val candidates = buildList {
-            add(fileNameFor(identity.packageName, identity.versionCode, channel))
-            legacyFileNameFor(identity.packageName, identity.versionCode, channel)?.let(::add)
-            add(SymbolTable.remoteFileName(identity.versionCode))
-        }.distinct()
-        for (name in candidates) {
-            val table = readRaw(name) ?: continue
-            if (!identity.matches(table)) continue
-            if (table.catalog != catalog) continue
-            if (!allowStagedPartial && table.isStagedPartial) continue
-            return table
-        }
-        return null
+        val name = fileNameFor(identity.packageName, identity.versionCode, channel)
+        val table = readRaw(name) ?: return null
+        if (!identity.matches(table) || table.catalog != catalog) return null
+        if (!allowStagedPartial && table.isStagedPartial) return null
+        return table
     }
 
     /** 读取指定名称的远程表（不校验宿主身份，仅做体积上限与 JSON 解析保护）。 */
     fun readRaw(name: String): SymbolTable? {
-        if (!isSafeFileName(name)) return null
-        val text = try {
-            backend.readText(name)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } ?: return null
-        if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > maxTableBytes) return null
-        return try {
-            SymbolTable.fromJson(text)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Exception) {
-            null
+        if (!isSafeFileName(name) || maxTableBytes <= 0) return null
+        val text = catchingNonFatalOrNull { backend.readText(name) } ?: return null
+        if (text.isEmpty() || !withinByteLimit(text)) return null
+        return catchingNonFatalOrNull { SymbolTable.fromJson(text) }
+    }
+
+    /** 按码点扣减 UTF-8 预算，超限立即停止，避免为整张表分配编码副本。 */
+    private fun withinByteLimit(text: String): Boolean {
+        if (text.length > maxTableBytes) return false
+        var remaining = maxTableBytes
+        var index = 0
+        while (index < text.length) {
+            val codePoint = text.codePointAt(index)
+            remaining -= when {
+                codePoint <= 0x7f -> 1
+                codePoint <= 0x7ff -> 2
+                codePoint in 0xd800..0xdfff -> return false
+                codePoint <= 0xffff -> 3
+                else -> 4
+            }
+            if (remaining < 0) return false
+            index += Character.charCount(codePoint)
         }
+        return true
     }
 
     /** 清理指定 `(packageName, channel)` 作用域下不在 [keepNames] 内的过期远程符号表文件，返回实际删除的文件名列表。 */
@@ -137,40 +133,29 @@ class RemoteFileTableChannel(
         packageName: String,
         channel: String = "",
         keepNames: Set<String> = emptySet(),
-    ): List<String> = withScopeLock(packageName, channel) {
-        cleanupStaleLocked(packageName, channel, keepNames)
-    }
-
-    private fun cleanupStaleLocked(
-        packageName: String,
-        channel: String,
-        keepNames: Set<String>,
     ): List<String> {
         val prefix = scopePrefix(packageName, channel)
+        return withScopeLock(prefix) { cleanupStaleLocked(prefix, keepNames) }
+    }
+
+    private fun cleanupStaleLocked(prefix: String, keepNames: Set<String>): List<String> {
         val deleted = ArrayList<String>()
-        val files = try {
-            backend.listFiles()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Exception) {
-            return emptyList()
-        }
+        val files = catchingNonFatalOrNull { backend.listFiles() } ?: return emptyList()
         for (name in files) {
-            if (!name.startsWith(prefix) || !name.endsWith(".json")) continue
+            if (!isSafeFileName(name) || !name.startsWith(prefix) || !name.endsWith(".json")) continue
             val versionPart = name.substring(prefix.length, name.length - ".json".length)
             // 严格匹配 <prefix><versionCode>.json，防止默认空渠道清理误删其他具名渠道的表文件
             if (versionPart.isEmpty() || !versionPart.all(Char::isDigit)) continue
             if (name in keepNames) continue
-            if (safeDelete(name)) deleted += name
+            if (deleteLocked(name)) deleted += name
         }
         return deleted
     }
 
-    /** 按显式名称集合清理远程文件。 */
-    fun deleteFiles(names: Collection<String>): List<String> =
-        names.filter { isSafeFileName(it) && safeDelete(it) }
+    /** 按文件所属作用域逐个删除，跨渠道批次不同时持有多把锁。 */
+    fun deleteFiles(names: Collection<String>): List<String> = names.filter { name ->
+        isSafeFileName(name) && withScopeLock(fileScope(name)) { deleteLocked(name) }
+    }
 
     /**
      * 仅当远端目标文件当前仍是本轮写入的分阶段半成品表（`isStagedPartial == true` 且匹配 [expectedRecoveryToken]）时
@@ -180,41 +165,26 @@ class RemoteFileTableChannel(
         identity: HostCodeIdentity,
         channel: String = "",
         expectedRecoveryToken: String?,
-    ): Boolean = withScopeLock(identity.packageName, channel) {
+    ): Boolean {
+        if (expectedRecoveryToken.isNullOrBlank()) return false
         val fileName = fileNameFor(identity.packageName, identity.versionCode, channel)
-        val existing = readRaw(fileName) ?: return@withScopeLock false
-        if (!existing.isStagedPartial) return@withScopeLock false
-        if (!expectedRecoveryToken.isNullOrEmpty() && existing.recoveryToken != expectedRecoveryToken) {
-            return@withScopeLock false
+        return withScopeLock(fileScope(fileName)) {
+            val existing = readRaw(fileName) ?: return@withScopeLock false
+            identity.matches(existing) && existing.isStagedPartial &&
+                existing.recoveryToken == expectedRecoveryToken && deleteLocked(fileName)
         }
-        safeDelete(fileName)
     }
 
-    private fun safeDelete(name: String): Boolean = try {
-        backend.delete(name)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Exception) {
-        false
-    }
+    private fun deleteLocked(name: String): Boolean = catchingNonFatalOrNull { backend.delete(name) } ?: false
 
     companion object {
         const val DEFAULT_MAX_TABLE_BYTES = 8 * 1024 * 1024
 
-        /**
-         * 校验远程文件名安全性（支持新版纯 ASCII 文件名及 v0.17.0 Unicode `isLetterOrDigit()` 合法渠道名回退读取与迁移，
-         * 严格拒绝路径分隔符 `/`、`\`、`..`、单点 `.` 及任意控制字符或通配符）。
-         */
-        fun isSafeFileName(name: String): Boolean {
-            if (name.isBlank() || name.length > 160 || name == "." || ".." in name) return false
-            for (c in name) {
-                if (c == '/' || c == '\\' || c.isISOControl()) return false
-                if (!c.isLetterOrDigit() && c != '.' && c != '_' && c != '-') return false
+        /** 远程文件名只接受单层 ASCII 名称，禁止路径穿越。 */
+        fun isSafeFileName(name: String): Boolean =
+            name.length in 1..160 && name != "." && ".." !in name && name.all {
+                it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '_' || it == '-'
             }
-            return true
-        }
 
         /** 计算同 `(packageName, channel)` 作用域的稳定纯 ASCII 前缀（含原始渠道摘要，彻底区分中文/长渠道/相似渠道名）。 */
         fun scopePrefix(packageName: String, channel: String = ""): String {
@@ -243,16 +213,6 @@ class RemoteFileTableChannel(
             }
             val digest = shortHash(normalized).take(8)
             return if (asciiPrefix.isEmpty()) "ch_$digest" else "${asciiPrefix}_$digest"
-        }
-
-        /** 精确复现 v0.17.0 `sanitizeChannel()`（`isLetterOrDigit() || it == '_'` + 截断 24 字符）用于旧版非 ASCII/中文渠道无缝升级读取。 */
-        internal fun legacyFileNameFor(packageName: String, versionCode: Long, channel: String): String? {
-            val normalized = channel.trim().lowercase(Locale.ROOT)
-            if (normalized.isEmpty()) return null
-            val legacyChannel = normalized.filter { it.isLetterOrDigit() || it == '_' }.take(24)
-            if (legacyChannel.isEmpty()) return null
-            val pkgHash = shortHash(packageName)
-            return "symbols-$pkgHash-$legacyChannel-$versionCode.json"
         }
 
         private fun shortHash(value: String): String =

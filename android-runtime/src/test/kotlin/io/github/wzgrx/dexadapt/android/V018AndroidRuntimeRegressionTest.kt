@@ -236,7 +236,7 @@ class V018AndroidRuntimeRegressionTest {
     }
 
     @Test
-    fun `P0-04 RemoteFileTableChannel reads legacy v0_17 Unicode channel files, blocks traversal, and migrates to ASCII writes`() {
+    fun `P0-04 拒绝旧渠道回退并通过规范 ASCII 名称隔离同一宿主的不同渠道`() {
         val storage = ConcurrentHashMap<String, String>()
         val backend = object : RemoteFileTableChannel.Backend {
             override fun listFiles(): List<String> = storage.keys.toList()
@@ -249,34 +249,31 @@ class V018AndroidRuntimeRegressionTest {
         }
         val api = RemoteFileTableChannel(backend)
 
-        // 1. 模拟 v0.17.0 已经落盘的纯中文、混合及截断长渠道远程表文件
-        val cases = listOf(
-            Triple("国内版", "1".repeat(64), "LegacyCn"),
-            Triple("play中国", "2".repeat(64), "LegacyMixed"),
-            Triple("play_中国_超长渠道名称测试一二三四五六七八九十", "3".repeat(64), "LegacyLong"),
-        )
-        for ((ch, hex, clsName) in cases) {
-            val id = HostCodeIdentity("com.legacy.app", 100L, hex)
-            val table = SymbolTable(100L, hex, mapOf("s" to Resolved.Class(clsName)), packageName = id.packageName, catalog = "cat1")
-            val legacyName = checkNotNull(RemoteFileTableChannel.legacyFileNameFor(id.packageName, id.versionCode, ch))
-            assertTrue("合法 v0.17.0 Unicode 旧文件名必须通过安全校验: $legacyName", RemoteFileTableChannel.isSafeFileName(legacyName))
-            storage[legacyName] = table.toJson()
-
-            val loaded = api.readVerifiedTable(id, catalog = "cat1", channel = ch)
-            assertNotNull("升级到 v0.18.0 后必须无缝读回 v0.17.0 旧渠道表 ($ch -> $legacyName)", loaded)
-            assertEquals(Resolved.Class(clsName), loaded?.entries?.get("s"))
-
-            // 新写入迁移到纯 ASCII 命名并优先命中新文件
-            val migratedTable = table.copy(entries = mapOf("s" to Resolved.Class("${clsName}V18")))
-            val sync = api.syncTable(id, migratedTable, channel = ch)
+        val id = HostCodeIdentity("com.legacy.app", 100L, "1".repeat(64))
+        val table = SymbolTable(100L, id.dexSha256, emptyMap(), packageName = id.packageName, catalog = "cat1")
+        val prefix = RemoteFileTableChannel.scopePrefix(id.packageName)
+        val legacy = "${prefix}国内版-100.json"
+        assertFalse(RemoteFileTableChannel.isSafeFileName(legacy))
+        for (name in listOf(legacy, "${prefix}ab-100.json", "symbols-100.json")) storage[name] = table.toJson()
+        val channels = listOf("", "国内版", "play中国", "play_中国_超长渠道名称测试一二三四五六七八九十", "a-b", "ab")
+        for (ch in channels) {
+            assertNull(api.readVerifiedTable(id, "cat1", ch))
+            val sync = api.syncTable(id, table.copy(recoveryToken = ch), ch)
             assertTrue(sync.written)
-            assertTrue("新写入文件名必须保持纯 ASCII: ${sync.fileName}", sync.fileName.all { it.code in 0x20..0x7E })
-            val reloaded = api.readVerifiedTable(id, catalog = "cat1", channel = ch)
-            assertEquals(Resolved.Class("${clsName}V18"), reloaded?.entries?.get("s"))
+            assertTrue(RemoteFileTableChannel.isSafeFileName(sync.fileName))
+            assertTrue(sync.fileName.all { it.code < 128 })
         }
+        for (ch in channels) assertEquals(ch, api.readVerifiedTable(id, "cat1", ch)?.recoveryToken)
 
-        // 2. 路径穿越与控制字符必须严格拒绝
+        val name = RemoteFileTableChannel.fileNameFor(id.packageName, 100, "国内版")
+        val bytes = storage.getValue(name).toByteArray().size
+        assertNull(RemoteFileTableChannel(backend, bytes - 1).readRaw(name))
+        val equivalent = table.copy(recoveryToken = "国内版", reason = "仅元数据变更")
+        assertTrue(RemoteFileTableChannel(backend, bytes).syncTable(id, equivalent, "国内版").skippedEquivalent)
+
         for (unsafe in listOf(
+            "a".repeat(161),
+            "symbols-１２.json",
             "../evil.json",
             "a/b.json",
             "a\\b.json",

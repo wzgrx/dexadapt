@@ -47,6 +47,49 @@ class AstraHardeningAndroidRuntimeTest {
     @get:Rule
     val temp = TemporaryFolder()
 
+    @Test
+    fun `空令牌保留阶段表且显式删除与同渠道版本同步串行`() {
+        val id = HostCodeIdentity("com.demo.host", 2, "a".repeat(64))
+        val table = SymbolTable(2, id.dexSha256, emptyMap(), packageName = id.packageName, catalog = "cat",
+            staged = true, recoveryToken = "current")
+        val old = RemoteFileTableChannel.fileNameFor(id.packageName, 1, "国内版")
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val writing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val deleting = CountDownLatch(1)
+        val remote = RemoteFileTableChannel(object : RemoteFileTableChannel.Backend {
+            override fun listFiles() = files.keys.toList()
+            override fun readText(name: String) = files[name]
+            override fun delete(name: String) = files.remove(name) != null
+            override fun writeText(name: String, text: String): Boolean {
+                writing.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                files[name] = text
+                return true
+            }
+        })
+        files[old] = "{}"
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val sync = pool.submit<RemoteFileTableChannel.SyncResult> { remote.syncTable(id, table, "国内版") }
+            assertTrue(writing.await(3, TimeUnit.SECONDS))
+            val delete = pool.submit<List<String>> {
+                deleting.countDown()
+                remote.deleteFiles(listOf(old))
+            }
+            assertTrue(deleting.await(3, TimeUnit.SECONDS))
+            assertThrows(java.util.concurrent.TimeoutException::class.java) { delete.get(100, TimeUnit.MILLISECONDS) }
+            release.countDown()
+            assertEquals(listOf(old), sync.get(3, TimeUnit.SECONDS).deletedStale)
+            assertTrue(delete.get(3, TimeUnit.SECONDS).isEmpty())
+            for (token in listOf(null, "", "  ")) assertFalse(remote.deleteStagedIfMatches(id, "国内版", token))
+            assertTrue(remote.deleteStagedIfMatches(id, "国内版", "current"))
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
     private fun createApkWithLibsAndDex(name: String): File {
         val f = temp.newFile(name)
         ZipOutputStream(f.outputStream()).use { z ->
