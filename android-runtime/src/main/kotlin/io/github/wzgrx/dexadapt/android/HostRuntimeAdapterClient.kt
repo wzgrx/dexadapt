@@ -5,14 +5,12 @@ import io.github.wzgrx.dexadapt.runtime.HostCodeIdentity
 import io.github.wzgrx.dexadapt.runtime.RecoveryOutbox
 import io.github.wzgrx.dexadapt.runtime.StageNotice
 import io.github.wzgrx.dexadapt.runtime.StageNoticeGate
-import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 宿主侧热适配协议协调器（收敛业务仓数百行断线重连 + 待发箱续签胶水代码）：
@@ -57,6 +55,7 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
     private val renewAttempts = AtomicInteger(0)
 
     private var activeSubscription: Subscription? = null
+    private var subscriptionGeneration = 0L
     private var reconnectFuture: ScheduledFuture<*>? = null
     private var outboxFuture: ScheduledFuture<*>? = null
     private var drainingOutbox = false
@@ -118,7 +117,9 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
             val _ = reconnectFuture?.cancel(false)
             reconnectFuture = try {
                 scheduler.schedule(::connectOnce, delayMs, TimeUnit.MILLISECONDS)
-            } catch (_: Exception) {
+            } catch (t: Throwable) {
+                started.set(false)
+                t.rethrowIfChannelAbort()
                 null
             }
         }
@@ -128,52 +129,38 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
         if (sub == null) return
         try {
             sub.closeHandle.close()
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            // 忽略订阅句柄关闭异常
+        } catch (t: Throwable) {
+            t.rethrowIfChannelAbort()
         }
     }
 
     private fun connectOnce() {
         if (closed.get()) return
-        // 在 transport.subscribe 返回并完成 gate.subscribe(epoch) 之前暂存早到通知与早到断连，并绑定本次订阅实例身份防旧回调误杀新订阅
-        val connectStateLock = Any()
+        // 即使重连复用同一 epoch 和句柄，回调也只属于发起订阅的这一代。
+        val generation = synchronized(lock) { ++subscriptionGeneration }
         var gateReady = false
         var disconnectedDuringConnect = false
-        val earlyNotices = ArrayList<StageNotice>()
-        val boundSubRef = AtomicReference<Subscription?>(null)
+        val earlyNotices = ArrayDeque<StageNotice>()
 
         val sub = try {
             transport.subscribe(
                 onNotice = { notice ->
-                    val defer = synchronized(connectStateLock) {
-                        if (!gateReady) {
-                            earlyNotices += notice
-                            true
-                        } else {
-                            false
-                        }
+                    val ready = synchronized(lock) {
+                        if (!gateReady && !closed.get() && generation == subscriptionGeneration) earlyNotices += notice
+                        gateReady
                     }
-                    if (!defer) handleNotice(notice)
+                    if (ready) handleNotice(generation, notice)
                 },
                 onDisconnected = {
-                    val expectedSub = synchronized(connectStateLock) {
-                        if (!gateReady) {
-                            disconnectedDuringConnect = true
-                            null
-                        } else {
-                            boundSubRef.get()
-                        }
+                    val ready = synchronized(lock) {
+                        if (!gateReady) disconnectedDuringConnect = true
+                        gateReady
                     }
-                    if (expectedSub != null) handleDisconnected(expectedSub)
+                    if (ready) handleDisconnected(generation)
                 },
             )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            t.rethrowIfChannelAbort()
             null
         }
         if (sub == null || sub.epoch.isBlank()) {
@@ -186,61 +173,54 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
             }
             return
         }
-        boundSubRef.set(sub)
         val old = synchronized(lock) {
             if (closed.get()) {
                 closeQuietly(sub)
                 return
             }
             val prev = activeSubscription
+            gate.subscribe(sub.epoch)
             activeSubscription = sub
             prev
         }
         closeQuietly(old)
         reconnectAttempt.set(0)
-        gate.subscribe(sub.epoch)
-        val (bufferedNotices, earlyDisconnect) = synchronized(connectStateLock) {
-            gateReady = true
-            earlyNotices.toList() to disconnectedDuringConnect
+        // 回调可能重入。排空期间继续入队，队列见空与开放实时通道必须原子完成。
+        while (true) {
+            val notice = synchronized(lock) {
+                if (earlyNotices.isEmpty()) gateReady = true
+                earlyNotices.removeFirstOrNull()
+            } ?: break
+            handleNotice(generation, notice)
         }
-        for (notice in bufferedNotices) {
-            handleNotice(notice)
-        }
-        if (earlyDisconnect) {
-            handleDisconnected(sub)
+        if (disconnectedDuringConnect) {
+            handleDisconnected(generation)
             return
         }
         outbox.ready()
         scheduleOutboxDrain(0L)
     }
 
-    private fun handleNotice(notice: StageNotice) {
-        if (closed.get()) return
-        if (!gate.accept(notice)) return
+    private fun handleNotice(generation: Long, notice: StageNotice) {
+        synchronized(lock) {
+            if (closed.get() || generation != subscriptionGeneration || activeSubscription == null) return
+            if (!gate.accept(notice)) return
+        }
         try {
             onStageReady(notice)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            // 业务回调异常不影响阶段通道存活
+        } catch (t: Throwable) {
+            t.rethrowIfChannelAbort()
         }
     }
 
-    /** 仅当 [expected] 仍是当前活跃订阅实例时才清理并调度重连，防止迟到的旧连接断连事件误杀健康新订阅。 */
-    private fun handleDisconnected(expected: Subscription) {
-        if (closed.get()) return
-        val matched = synchronized(lock) {
-            if (activeSubscription !== expected) {
-                false
-            } else {
-                activeSubscription = null
-                true
-            }
+    private fun handleDisconnected(generation: Long) {
+        val sub = synchronized(lock) {
+            if (closed.get() || generation != subscriptionGeneration) return
+            val current = activeSubscription ?: return
+            activeSubscription = null
+            current
         }
-        if (!matched) return
-        closeQuietly(expected)
+        closeQuietly(sub)
         val attempt = reconnectAttempt.getAndIncrement()
         scheduleConnect(backoffDelayMs(attempt))
     }
@@ -256,7 +236,8 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
             val _ = outboxFuture?.cancel(false)
             outboxFuture = try {
                 scheduler.schedule(::drainOutboxOnce, delayMs, TimeUnit.MILLISECONDS)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                e.rethrowIfChannelAbort()
                 null
             }
         }
@@ -274,11 +255,8 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
                 val msg = outbox.next() ?: break
                 val reply = try {
                     transport.sendReceipt(msg)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    t.rethrowIfChannelAbort()
                     RecoveryOutbox.Reply.TEMPORARY
                 }
                 when (reply) {
@@ -298,11 +276,8 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
                         if (renewAttempts.incrementAndGet() <= maxRenewAttempts) {
                             val renewed = try {
                                 transport.renewToken(msg.token)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: VirtualMachineError) {
-                                throw e
-                            } catch (_: Throwable) {
+                            } catch (t: Throwable) {
+                                t.rethrowIfChannelAbort()
                                 null
                             }
                             if (!renewed.isNullOrBlank() && renewed != msg.token && outbox.renew(msg.token, renewed)) {
@@ -344,25 +319,17 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
         }
         var primaryError: Throwable? = null
         try {
-            if (sub != null) {
-                try {
-                    sub.closeHandle.close()
-                } catch (e: CancellationException) {
-                    primaryError = e
-                    throw e
-                } catch (e: VirtualMachineError) {
-                    primaryError = e
-                    throw e
-                } catch (_: Throwable) {
-                    // 忽略普通关闭异常
-                }
-            }
+            closeQuietly(sub)
+        } catch (t: Throwable) {
+            primaryError = t
+            throw t
         } finally {
             // 无论订阅关闭是否抛出 CancellationException 或其他异常，专属调度线程池均须确保关闭无泄漏
             if (ownsScheduler && scheduler !== sharedScheduler) {
                 try {
                     val _ = scheduler.shutdownNow()
                 } catch (t: Throwable) {
+                    if (t is InterruptedException) Thread.currentThread().interrupt()
                     val primary = primaryError
                     if (primary != null) {
                         primary.addSuppressed(t)

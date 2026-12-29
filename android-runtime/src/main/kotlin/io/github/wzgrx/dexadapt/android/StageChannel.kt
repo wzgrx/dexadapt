@@ -13,6 +13,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+internal fun Throwable.rethrowIfChannelAbort() {
+    when (this) {
+        is InterruptedException -> {
+            Thread.currentThread().interrupt()
+            throw this
+        }
+        is CancellationException, is VirtualMachineError -> throw this
+    }
+}
+
 /**
  * Android Binder 只传就绪标记，不推送可直接安装的符号表。
  *
@@ -70,12 +80,8 @@ object StageChannel {
             acceptNotice(caller, trustedUid, raw, allowCrossUserSameApp = allowCrossUserSameApp)?.let { notice ->
                 try {
                     receive(notice)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: VirtualMachineError) {
-                    throw e
-                } catch (_: Throwable) {
-                    // 回调异常不破坏 Binder 事务返回
+                } catch (t: Throwable) {
+                    t.rethrowIfChannelAbort()
                 }
             }
             return true
@@ -108,23 +114,15 @@ object StageChannel {
                     val existing = list.firstOrNull { it.endpoint === endpoint }
                     if (existing != null) return
                     val entry = Entry(endpoint)
+                    // linkToDeath 可能同步回调，必须先让死亡通知能找到本次登记。
+                    val _ = list.add(entry)
                     try {
                         onAttach(endpoint) { removeEntry(pkg, list, entry) }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        throw e
-                    } catch (e: VirtualMachineError) {
-                        throw e
-                    } catch (_: Throwable) {
-                        if (list.isEmpty()) {
-                            val _ = targets.remove(pkg, list)
-                        }
-                        detachQuietly(endpoint)
+                    } catch (t: Throwable) {
+                        removeEntryLocked(pkg, list, entry)
+                        t.rethrowIfChannelAbort()
                         return
                     }
-                    val _ = list.add(entry)
                     while (list.size > maxPerPackage) {
                         val evicted = list.removeAt(0)
                         detachQuietly(evicted.endpoint)
@@ -150,25 +148,18 @@ object StageChannel {
 
         private fun removeEntryLocked(pkg: String, list: CopyOnWriteArrayList<Entry<E>>, entry: Entry<E>) {
             if (list.remove(entry)) {
-                detachQuietly(entry.endpoint)
                 if (list.isEmpty()) {
                     val _ = targets.remove(pkg, list)
                 }
+                detachQuietly(entry.endpoint)
             }
         }
 
         private fun detachQuietly(endpoint: E) {
             try {
                 onDetach(endpoint)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
-                // 解除死亡监听失败不阻断清理
+            } catch (t: Throwable) {
+                t.rethrowIfChannelAbort()
             }
         }
 
@@ -314,6 +305,7 @@ object StageChannel {
             } catch (t: Throwable) {
                 // 防止外部执行器拒绝（RejectedExecutionException）或异常导致 queued 永久卡死在 true
                 queued.set(false)
+                if (t is InterruptedException) Thread.currentThread().interrupt()
                 throw t
             }
         }

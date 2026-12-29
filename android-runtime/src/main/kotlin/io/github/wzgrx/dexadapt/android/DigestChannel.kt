@@ -6,12 +6,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import java.security.MessageDigest
-import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -46,12 +46,26 @@ object DigestChannel {
     private val defaultCalls: ThreadPoolExecutor = ThreadPoolExecutor(
         2,
         2,
-        0,
-        TimeUnit.MILLISECONDS,
+        15L,
+        TimeUnit.SECONDS,
         SynchronousQueue(),
         { task -> Thread(task, defaultThreadName()).apply { isDaemon = true } },
         ThreadPoolExecutor.AbortPolicy(),
-    )
+    ).apply { allowCoreThreadTimeOut(true) }
+
+    private val deadlines = ScheduledThreadPoolExecutor(1, defaultCalls.threadFactory).apply {
+        removeOnCancelPolicy = true
+        setKeepAliveTime(15L, TimeUnit.SECONDS)
+        allowCoreThreadTimeOut(true)
+    }
+
+    // 同步 Binder 调用可能忽略中断。仅在过期任务尚未退出时允许补位，最多额外两个线程。
+    private var expiredWorkers = 0
+
+    private fun adjustExpiredWorkers(delta: Int) = synchronized(defaultCalls) {
+        expiredWorkers += delta
+        defaultCalls.maximumPoolSize = 2 + minOf(expiredWorkers, 2)
+    }
 
     @Volatile
     private var customExecutor: Executor? = null
@@ -71,7 +85,9 @@ object DigestChannel {
     internal fun matchesCertificate(signatures: Collection<ByteArray>, expectedCertificate: String): Boolean =
         signatures.any { sha256Hex(it) == expectedCertificate }
 
-    internal fun acceptReply(reply: String?): String? = reply?.takeIf { it.length <= MAX_REPLY_BYTES }
+    internal fun acceptReply(reply: String?): String? = reply?.takeIf {
+        it.length <= MAX_REPLY_BYTES && it.toByteArray(Charsets.UTF_8).size <= MAX_REPLY_BYTES
+    }
 
     internal fun tryAcquireAttemptSlot(name: String, nowMs: Long): Boolean {
         pruneAttemptedIfNeeded(nowMs)
@@ -90,8 +106,9 @@ object DigestChannel {
                 val _ = attempted.remove(k, ts)
             }
         }
-        if (attempted.size >= MAX_ATTEMPTED_ENTRIES) {
-            val overflow = attempted.size - (MAX_ATTEMPTED_ENTRIES / 2)
+        val size = attempted.size
+        val overflow = size - MAX_ATTEMPTED_ENTRIES / 2
+        if (size >= MAX_ATTEMPTED_ENTRIES && overflow > 0) {
             attempted.entries.sortedBy { it.value }.take(overflow).forEach { (k, ts) ->
                 val _ = attempted.remove(k, ts)
             }
@@ -105,6 +122,14 @@ object DigestChannel {
         inFlight.clear()
     }
 
+    private fun report(observe: (String) -> Unit, value: String) {
+        try {
+            observe(value)
+        } catch (t: Throwable) {
+            t.rethrowIfChannelAbort()
+        }
+    }
+
     /**
      * 按 [name] 执行 Single-Flight 合并请求：首个调用方派发至后台 [activeExecutor] 执行 [fetch]，
      * 同名并发调用方直接挂接同一个 [CompletableFuture]，不重复占用线程池，消灭 `queue_full` 假失败。
@@ -116,17 +141,7 @@ object DigestChannel {
         observe: (String) -> Unit = {},
         fetch: () -> String?,
     ): String? {
-        fun status(value: String) {
-            try {
-                observe(value)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
-                // 诊断回调异常不阻断主请求
-            }
-        }
+        fun status(value: String) = report(observe, value)
 
         // 先以原子 putIfAbsent 抢占 Single-Flight 槽位，避免并发调用方在 tryAcquireAttemptSlot 处互相误拒
         val created = CompletableFuture<String?>()
@@ -136,47 +151,58 @@ object DigestChannel {
             return awaitFuture(existing, timeoutMs, ::status)
         }
 
-        if (!tryAcquireAttemptSlot(name, nowMs)) {
-            val _ = inFlight.remove(name, created)
-            val _ = created.complete(null)
-            return null
-        }
-
+        var submitted = false
         try {
-            activeExecutor().execute {
+            if (!tryAcquireAttemptSlot(name, nowMs)) return null
+            val executor = activeExecutor()
+            var worker: Thread? = null
+            var expired = false
+            // 共享任务有独立截止时间。锁内登记和撤销线程，避免中断已复用该线程的下一项任务。
+            val deadline = deadlines.schedule({
+                synchronized(created) {
+                    if (created.completeExceptionally(TimeoutException())) {
+                        val _ = inFlight.remove(name, created)
+                        worker?.let {
+                            expired = true
+                            if (executor === defaultCalls) adjustExpiredWorkers(1)
+                            it.interrupt()
+                        }
+                    }
+                }
+            }, DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val _ = created.whenComplete { _, _ -> deadline.cancel(false) }
+            executor.execute {
+                synchronized(created) {
+                    if (created.isDone) return@execute
+                    worker = Thread.currentThread()
+                }
                 try {
-                    val reply = acceptReply(fetch())
-                    val _ = created.complete(reply)
-                } catch (e: CancellationException) {
-                    val _ = created.completeExceptionally(e)
-                    throw e
-                } catch (e: VirtualMachineError) {
-                    val _ = created.completeExceptionally(e)
-                    throw e
-                } catch (e: Throwable) {
-                    val _ = created.completeExceptionally(e)
+                    val _ = created.complete(acceptReply(fetch()))
+                } catch (t: Throwable) {
+                    val _ = created.completeExceptionally(t)
+                    t.rethrowIfChannelAbort()
                 } finally {
+                    synchronized(created) {
+                        worker = null
+                        if (expired && executor === defaultCalls) adjustExpiredWorkers(-1)
+                    }
                     val _ = inFlight.remove(name, created)
                 }
             }
+            submitted = true
         } catch (_: RejectedExecutionException) {
-            val _ = inFlight.remove(name, created)
-            val _ = created.complete(null)
             status("queue_full")
             return null
-        } catch (e: CancellationException) {
-            val _ = inFlight.remove(name, created)
-            val _ = created.completeExceptionally(e)
-            throw e
-        } catch (e: VirtualMachineError) {
-            val _ = inFlight.remove(name, created)
-            val _ = created.completeExceptionally(e)
-            throw e
         } catch (t: Throwable) {
-            val _ = inFlight.remove(name, created)
             val _ = created.completeExceptionally(t)
+            t.rethrowIfChannelAbort()
             status("failed_" + t.javaClass.simpleName + "_" + t.message.orEmpty().take(180))
             return null
+        } finally {
+            if (!submitted) {
+                val _ = inFlight.remove(name, created)
+                val _ = created.complete(null)
+            }
         }
 
         status("submitted")
@@ -191,27 +217,15 @@ object DigestChannel {
         val result = future.get(timeoutMs, TimeUnit.MILLISECONDS)
         status(if (result != null) "success" else "empty_reply")
         result
-    } catch (e: CancellationException) {
-        throw e
     } catch (_: TimeoutException) {
-        // 不取消共享 CompletableFuture，避免误伤并发 coalesced 的其他等待线程；后台任务结束后在 finally 自动移出 inFlight。
+        // 单个等待者提前离开不影响其余调用方。
         status("timeout")
         null
-    } catch (_: InterruptedException) {
-        status("interrupted")
-        Thread.currentThread().interrupt()
-        null
-    } catch (error: ExecutionException) {
-        val cause = error.cause ?: error
-        if (cause is CancellationException) throw cause
-        if (cause is VirtualMachineError) throw cause
-        status("failed_" + cause.javaClass.simpleName + "_" + cause.message.orEmpty().take(180))
-        null
-    } catch (e: VirtualMachineError) {
-        throw e
     } catch (error: Exception) {
-        val cause = error.cause ?: error
-        status("failed_" + cause.javaClass.simpleName + "_" + cause.message.orEmpty().take(180))
+        val cause = if (error is ExecutionException) error.cause ?: error else error
+        cause.rethrowIfChannelAbort()
+        if (cause is TimeoutException) status("timeout")
+        else status("failed_" + cause.javaClass.simpleName + "_" + cause.message.orEmpty().take(180))
         null
     }
 
@@ -242,11 +256,8 @@ object DigestChannel {
                 matchesCertificate(signatures.map { it.toByteArray() }, expectedCertificate)
             }
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfChannelAbort()
         false
     }
 
@@ -265,11 +276,8 @@ object DigestChannel {
         }
         val trusted = matchesCertificate(signatures.map { it.toByteArray() }, certificate)
         if (trusted) info.applicationInfo?.uid else null
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: VirtualMachineError) {
-        throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfChannelAbort()
         null
     }
 
@@ -332,17 +340,7 @@ object DigestChannel {
         fallbackModuleUid: Int? = null,
         observe: (String) -> Unit = {},
     ): String? {
-        fun status(value: String) {
-            try {
-                observe(value)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
-                // 忽略回调异常
-            }
-        }
+        fun status(value: String) = report(observe, value)
         if (!isValidTicketName(name)) {
             status("invalid_name")
             return null
@@ -354,11 +352,8 @@ object DigestChannel {
         }
         val provider = try {
             context.packageManager.resolveContentProvider(parsedAuth.authority, 0)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            e.rethrowIfChannelAbort()
             null
         }
         if (provider != null) {
@@ -385,10 +380,9 @@ object DigestChannel {
                 return null
             }
         }
-        val now = android.os.SystemClock.elapsedRealtime()
         return executeSingleFlight(
             name = name,
-            nowMs = now,
+            nowMs = System.nanoTime() / 1_000_000L,
             timeoutMs = DEFAULT_TIMEOUT_MS,
             observe = observe,
         ) {
