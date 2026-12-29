@@ -125,6 +125,23 @@ internal class RemoteTableSyncHelper(
         } ?: false
     }
 
+    fun rollbackStagedRemoteQuietly(
+        spec: TargetSpec,
+        identity: HostCodeIdentity,
+        expectedStageToken: String?,
+        restoreTable: SymbolTable?,
+    ): RemoteFileTableChannel.StagedRollbackOutcome {
+        val channel = remoteChannel ?: return RemoteFileTableChannel.StagedRollbackOutcome.DELETED
+        return attempt {
+            channel.rollbackStagedIfMatches(
+                identity = identity,
+                channel = spec.channel,
+                expectedRecoveryToken = expectedStageToken,
+                restoreTable = restoreTable,
+            )
+        } ?: RemoteFileTableChannel.StagedRollbackOutcome.DELETED
+    }
+
     fun deleteStagedRemoteQuietly(
         spec: TargetSpec,
         identity: HostCodeIdentity,

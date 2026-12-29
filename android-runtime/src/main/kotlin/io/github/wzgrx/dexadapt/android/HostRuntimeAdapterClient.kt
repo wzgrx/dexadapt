@@ -173,27 +173,37 @@ class HostRuntimeAdapterClient @JvmOverloads constructor(
             }
             return
         }
+        var rejected = false
         val old = synchronized(lock) {
-            if (closed.get()) {
-                closeQuietly(sub)
-                return
+            if (closed.get() || generation != subscriptionGeneration) {
+                rejected = true
+                null
+            } else {
+                val prev = activeSubscription
+                gate.subscribe(sub.epoch)
+                activeSubscription = sub
+                prev
             }
-            val prev = activeSubscription
-            gate.subscribe(sub.epoch)
-            activeSubscription = sub
-            prev
+        }
+        if (rejected) {
+            closeQuietly(sub)
+            return
         }
         closeQuietly(old)
         reconnectAttempt.set(0)
         // 回调可能重入。排空期间继续入队，队列见空与开放实时通道必须原子完成。
+        var disconnected = false
         while (true) {
             val notice = synchronized(lock) {
-                if (earlyNotices.isEmpty()) gateReady = true
+                if (earlyNotices.isEmpty()) {
+                    gateReady = true
+                    disconnected = disconnectedDuringConnect
+                }
                 earlyNotices.removeFirstOrNull()
             } ?: break
             handleNotice(generation, notice)
         }
-        if (disconnectedDuringConnect) {
+        if (disconnected) {
             handleDisconnected(generation)
             return
         }

@@ -322,35 +322,37 @@ object SafeHook {
                 throw primary
             } finally {
                 // 提交成功安装的句柄，或接管回滚失败的句柄，供父事务重试。
-                synchronized(child.lock) {
-                    if (child.handles.isNotEmpty()) {
-                        synchronized(lock) { handles.addAll(child.handles) }
-                        child.handles.clear()
-                    }
-                }
+                adoptFrom(child)
             }
         }
 
-        /** 在事务块内执行安装，捕获非 VM 异常、取消或中断时逆序回滚，并保留原异常。 */
+        /** 在事务块内执行安装，使用独立子记录器隔离并发卸载/安装，捕获非 VM 异常、取消或中断时仅逆序回滚本事务句柄。 */
         inline fun <T> installTransaction(block: InstallRecorder.() -> T): T {
-            val mark = size
+            val child = InstallRecorder()
             return try {
-                block()
+                child.block()
             } catch (vm: VirtualMachineError) {
                 throw vm
             } catch (primary: Throwable) {
-                try {
-                    rollbackTo(mark)
-                } catch (vm: VirtualMachineError) {
-                    throw vm
-                } catch (secondary: Throwable) {
-                    if (primary !== secondary) primary.addSuppressed(secondary)
-                } finally {
-                    if (primary is InterruptedException && !Thread.currentThread().isInterrupted) {
-                        Thread.currentThread().interrupt()
-                    }
-                }
+                rollbackChildOnFailure(child, primary)
                 throw primary
+            } finally {
+                adoptFrom(child)
+            }
+        }
+
+        @PublishedApi
+        internal fun rollbackChildOnFailure(child: InstallRecorder, primary: Throwable) {
+            child.rollback(0, primary)
+        }
+
+        @PublishedApi
+        internal fun adoptFrom(child: InstallRecorder) {
+            synchronized(child.lock) {
+                if (child.handles.isNotEmpty()) {
+                    synchronized(lock) { handles.addAll(child.handles) }
+                    child.handles.clear()
+                }
             }
         }
 

@@ -191,12 +191,13 @@ internal class StagedDeliveryCommitter(
                 identity = identity,
                 keepToken = fallbackComplete.recoveryToken.ifEmpty { tokenGenerator() },
             )
-            val restored = stagedRemoteToken != null &&
-                remote.syncRemoteQuietly(spec, identity, restoredTable, cleanStale = false)
-            if (stagedRemoteToken != null && !restored) {
-                val _ = remote.deleteStagedRemoteQuietly(spec, identity, stagedRemoteToken)
+            val outcome = if (stagedRemoteToken != null) {
+                remote.rollbackStagedRemoteQuietly(spec, identity, stagedRemoteToken, restoredTable)
+            } else {
+                RemoteFileTableChannel.StagedRollbackOutcome.DELETED
             }
-            if (stagePublished) {
+            if (stagePublished && outcome != RemoteFileTableChannel.StagedRollbackOutcome.SUPERSEDED) {
+                val restored = outcome == RemoteFileTableChannel.StagedRollbackOutcome.RESTORED
                 if (remote.canPublishStage(restored)) {
                     val _ = remote.publishStageQuietly(spec, identity, partial = false)
                 } else {

@@ -157,6 +157,48 @@ class RemoteFileTableChannel(
         isSafeFileName(name) && withScopeLock(fileScope(name)) { deleteLocked(name) }
     }
 
+    internal enum class StagedRollbackOutcome {
+        /** 远端仍为本轮阶段表且成功恢复为旧完整表。 */
+        RESTORED,
+        /** 远端仍为本轮阶段表，恢复失败或无旧完整表，已安全删除该阶段表。 */
+        DELETED,
+        /** 远端表已不存在或已被其他轮次更新（身份/阶段态/token 不匹配），原样保留远端与通知。 */
+        SUPERSEDED,
+    }
+
+    /**
+     * 在同一作用域锁内原子校验远端目标文件是否仍为本轮写入的分阶段半成品表（匹配 [identity]、`isStagedPartial` 与 [expectedRecoveryToken]）：
+     * - 若已失配（例如另一并发协调器已提交新完整表），立即返回 [StagedRollbackOutcome.SUPERSEDED]，绝不覆盖新表；
+     * - 若匹配且传入 [restoreTable]，原子回写旧完整表（写失败时退而删除阶段表）；
+     * - 若匹配且无旧完整表，直接删除本轮阶段表。
+     */
+    internal fun rollbackStagedIfMatches(
+        identity: HostCodeIdentity,
+        channel: String = "",
+        expectedRecoveryToken: String?,
+        restoreTable: SymbolTable? = null,
+    ): StagedRollbackOutcome {
+        if (expectedRecoveryToken.isNullOrBlank()) return StagedRollbackOutcome.SUPERSEDED
+        if (restoreTable != null) {
+            require(identity.matches(restoreTable)) { "待恢复表的身份与当前宿主不匹配" }
+            require(restoreTable.catalog.isNotBlank()) { "待恢复表缺少 catalog 目录指纹" }
+        }
+        val fileName = fileNameFor(identity.packageName, identity.versionCode, channel)
+        return withScopeLock(fileScope(fileName)) {
+            val existing = readRaw(fileName) ?: return@withScopeLock StagedRollbackOutcome.SUPERSEDED
+            if (!identity.matches(existing) || !existing.isStagedPartial || existing.recoveryToken != expectedRecoveryToken) {
+                return@withScopeLock StagedRollbackOutcome.SUPERSEDED
+            }
+            if (restoreTable != null) {
+                val payload = restoreTable.toJson()
+                val written = withinByteLimit(payload) && (catchingNonFatalOrNull { backend.writeText(fileName, payload) } == true)
+                if (written) return@withScopeLock StagedRollbackOutcome.RESTORED
+            }
+            val _ = deleteLocked(fileName)
+            StagedRollbackOutcome.DELETED
+        }
+    }
+
     /**
      * 仅当远端目标文件当前仍是本轮写入的分阶段半成品表（`isStagedPartial == true` 且匹配 [expectedRecoveryToken]）时
      * 在作用域锁内原子删除，防止并发提交的新完整表被过期阶段收尾误删。

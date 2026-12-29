@@ -507,11 +507,13 @@ public final class io/github/wzgrx/dexadapt/hooks/SafeHook$HostThrew : java/lang
 
 public final class io/github/wzgrx/dexadapt/hooks/SafeHook$InstallRecorder {
 	public fun <init> ()V
+	public final fun adoptFrom (Lio/github/wzgrx/dexadapt/hooks/SafeHook$InstallRecorder;)V
 	public final fun getSize ()I
 	public final fun installIsolated (Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;
 	public final fun installTransaction (Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;
 	public final fun record (Ljava/lang/AutoCloseable;)V
 	public final fun record (Lkotlin/jvm/functions/Function0;)V
+	public final fun rollbackChildOnFailure (Lio/github/wzgrx/dexadapt/hooks/SafeHook$InstallRecorder;Ljava/lang/Throwable;)V
 	public final fun rollbackTo (I)V
 	public final fun uninstallAll ()V
 }

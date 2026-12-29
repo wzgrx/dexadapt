@@ -29,8 +29,6 @@ class JavaCrashBlackboxHandler(
         val timestampMs: Long,
     )
 
-    private val lock = Any()
-
     @Volatile
     internal var dispatchState: CrashDispatchState = CrashDispatchState.UNINSTALLED
         private set
@@ -65,7 +63,7 @@ class JavaCrashBlackboxHandler(
 
     /** 第一阶段安装：挂接为当前全局默认异常处理器。 */
     fun install() {
-        synchronized(lock) {
+        synchronized(globalHandlerLock) {
             val current = dispatchState
             if (current.installed) {
                 ensureTopOfChainLocked()
@@ -87,7 +85,7 @@ class JavaCrashBlackboxHandler(
      * 第二阶段防覆盖保活（建议在 `Application.onCreate` 之后调用）：
      * 若宿主晚启动的 SDK（如 Bugly / Matrix）覆写了全局默认处理器，将其纳入代理链并重新置顶自己。
      */
-    fun ensureTopOfChain(): Boolean = synchronized(lock) {
+    fun ensureTopOfChain(): Boolean = synchronized(globalHandlerLock) {
         if (!dispatchState.installed) {
             install()
             return@synchronized true
@@ -130,7 +128,7 @@ class JavaCrashBlackboxHandler(
 
     /** 卸载并恢复最初的前任处理器；若当前默认处理器已被其他组件接管，则绝不覆盖后来者。 */
     fun uninstall() {
-        synchronized(lock) {
+        synchronized(globalHandlerLock) {
             val current = dispatchState
             if (!current.installed) return
             if (getDefaultHandler() === this) {
@@ -289,6 +287,7 @@ class JavaCrashBlackboxHandler(
     }
 
     companion object {
+        private val globalHandlerLock = Any()
         private const val PHASE_IDLE = 0
         private const val PHASE_RECORDING = 1
         private const val PHASE_FORWARDING = 2
