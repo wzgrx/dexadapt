@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -45,6 +46,64 @@ class SafeHookLifecycleTest {
         assertFalse(t.isAlive)
         assertFalse(Thread.currentThread().isInterrupted)
         err.get()?.let { throw it }
+    }
+
+    @Test
+    fun failedUnhooksRemainRetryableAndInterruptIsRestoredAfterCleanup() = runIsolated {
+        val recorder = SafeHook.InstallRecorder()
+        var retry = false
+        val calls = mutableListOf<String>()
+        val interrupt = InterruptedException()
+        val ordinary = IllegalStateException()
+        recorder.record {
+            Thread.sleep(0) // 若提前恢复中断，此处会再次中断，导致句柄残留。
+            calls += "A"
+        }
+        recorder.record {
+            calls += "B"
+            if (!retry) throw interrupt
+        }
+        recorder.record {
+            calls += "C"
+            if (!retry) throw ordinary
+        }
+        assertSame(interrupt, assertThrows(InterruptedException::class.java) { recorder.uninstallAll() })
+        assertTrue(Thread.interrupted())
+        assertSame(ordinary, interrupt.suppressed.single())
+        assertEquals(2, recorder.size)
+        retry = true
+        recorder.uninstallAll()
+        assertEquals(listOf("C", "B", "A", "C", "B"), calls)
+        assertEquals(0, recorder.size)
+    }
+
+    @Test
+    fun isolatedRollbackHandsFailedUnhooksBackToParent() {
+        val recorder = SafeHook.InstallRecorder()
+        val failure = IllegalArgumentException()
+        var attempts = 0
+        val primary = assertThrows(IllegalStateException::class.java) {
+            recorder.installIsolated {
+                record { if (++attempts < 3) throw failure }
+                error("安装失败")
+            }
+        }
+        assertSame(failure, primary.suppressed.single())
+        assertSame(failure, assertThrows(IllegalArgumentException::class.java) { recorder.uninstallAll() })
+        recorder.uninstallAll()
+        assertEquals(3, attempts)
+        assertEquals(0, recorder.size)
+    }
+
+    @Test
+    fun releaseFailurePreservesPrimaryAndPopsFrame() {
+        val stack = ActiveHookStack()
+        val primary = CancellationException()
+        val release = IllegalStateException()
+        val token = stack.push("f", "s")
+        finishHook(primary, stack, token) { throw release }
+        assertSame(release, primary.suppressed.single())
+        assertTrue(stack.snapshot().isEmpty())
     }
 
     @Test

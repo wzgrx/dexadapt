@@ -1,6 +1,7 @@
 package io.github.wzgrx.dexadapt.hooks
 
 import io.github.libxposed.api.XposedInterface
+import io.github.wzgrx.dexadapt.AliasSymbol
 import io.github.wzgrx.dexadapt.ClassQuery
 import io.github.wzgrx.dexadapt.ClassSymbol
 import io.github.wzgrx.dexadapt.Contract
@@ -13,6 +14,7 @@ import io.github.wzgrx.dexadapt.hooks.libxposed.XposedHostBoundary
 import io.github.wzgrx.dexadapt.hooks.libxposed.deoptimizeCallers
 import io.github.wzgrx.dexadapt.hooks.libxposed.hook
 import io.github.wzgrx.dexadapt.hooks.libxposed.hookSafe
+import io.github.wzgrx.dexadapt.hooks.libxposed.replaceHookSafe
 import io.github.wzgrx.dexadapt.runtime.ContractMonitor
 import io.github.wzgrx.dexadapt.runtime.HookCircuitBreaker
 import io.github.wzgrx.dexadapt.runtime.SymbolHooks
@@ -22,6 +24,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -60,8 +63,15 @@ class AstraHardeningHooksTest {
         handle = Proxy.newProxyInstance(
             XposedInterface.HookHandle::class.java.classLoader,
             arrayOf(XposedInterface.HookHandle::class.java),
-        ) { _, method, _ ->
-            if (method.name == "getId") "mock" else null
+        ) { proxy, method, args ->
+            when (method.name) {
+                "getId" -> "mock"
+                "replaceHook" -> {
+                    onIntercept(args?.get(0) as XposedInterface.Hooker)
+                    proxy
+                }
+                else -> null
+            }
         } as XposedInterface.HookHandle
 
         val builder = Proxy.newProxyInstance(
@@ -90,6 +100,78 @@ class AstraHardeningHooksTest {
                 else -> null
             }
         } as XposedInterface
+    }
+
+    @Test
+    fun `同一 Chain 拒绝重入且原子热替换保留安全回退与宿主异常`() {
+        val method = MethodSymbol("helper", MethodQuery())
+        val table = SymbolTable(
+            versionCode = 1L, dexSha256 = "a".repeat(64),
+            entries = mapOf(method.id to Resolved.Method(InlineSample::class.java.name, "helper", listOf("int"), "int")),
+        )
+        val hooks = SymbolHooks(SymbolLinker(table, checkNotNull(javaClass.classLoader)))
+        val deoptimized = mutableListOf<Executable>()
+        val hookers = mutableListOf<XposedInterface.Hooker>()
+        val api = createMockXposed({ hookers += it }, deoptimized)
+        lateinit var guarded: XposedInterface.Chain
+        val handle = requireNotNull(api.hook(hooks, method, featureId = "f", deoptimizeOnInstall = true,
+            configure = { assertTrue(deoptimized.isEmpty()) },
+        ) {
+            guarded = it
+            it.proceed()
+        })
+        assertEquals(1, deoptimized.size)
+        var host: () -> Any? = { guarded.proceed() }
+        val chain = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(XposedInterface.Chain::class.java)) { _, m, _ ->
+            when (m.name) {
+                "proceed" -> host()
+                "getArgs" -> listOf(1)
+                else -> null
+            }
+        } as XposedInterface.Chain
+        val _ = assertThrows(IllegalStateException::class.java) { hookers.single().intercept(chain) }
+        val circuit = SafeHook.Circuit(1)
+        val replaced = handle.replaceHookSafe(hooks, method, circuit = circuit) { error("模块故障") }
+        host = { 42 }
+        assertEquals(42, hookers.last().intercept(chain))
+        assertTrue(circuit.isOpen)
+        val _ = replaced.replaceHookSafe(hooks, AliasSymbol("alias", method)) { it.proceed() }
+        val failure = IllegalArgumentException()
+        host = { throw failure }
+        assertSame(failure, assertThrows(IllegalArgumentException::class.java) { hookers.last().intercept(chain) })
+        assertEquals(3, hookers.size)
+    }
+
+    @Test
+    fun `线程槽失去原线程引用后不继承旧帧且重试耗尽有独立标记`() {
+        val stack = ActiveHookStack()
+        val _ = stack.push("old", "old")
+        val local = stack.javaClass.getDeclaredField("localSlot").apply { isAccessible = true }.get(stack) as ThreadLocal<*>
+        val slot = checkNotNull(local.get())
+        fun field(name: String) = slot.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(slot)
+        (field("seq") as AtomicLong).set(3L)
+        assertSame(ActiveHookStack.RetryLimitReached, stack.snapshot())
+        (field("seq") as AtomicLong).set(4L)
+        (field("threadRef") as java.lang.ref.WeakReference<*>).clear()
+        assertTrue(stack.snapshot().isEmpty())
+        assertEquals(0, stack.push("new", "new"))
+        assertEquals("new", stack.snapshot().single().symbolId)
+    }
+
+    @Test
+    fun `临时加载异常不写入负缓存且下一次加载取消原样传播`() {
+        val cancel = CancellationException()
+        val loader = object : ClassLoader() {
+            var attempts = 0
+            override fun loadClass(name: String): Class<*> {
+                if (++attempts == 1) error("加载器暂未就绪")
+                throw cancel
+            }
+        }
+        assertFalse(ActiveHookStack.isModuleClass("test.Sample", loader))
+        assertSame(cancel, assertThrows(CancellationException::class.java) {
+            val _ = ActiveHookStack.isModuleClass("test.Sample", loader)
+        })
     }
 
     @Test
@@ -220,7 +302,7 @@ class AstraHardeningHooksTest {
         }
         assertEquals("cancel during unhook C", thrown.message)
         assertEquals(listOf("C", "B", "A"), cleaned)
-        assertEquals(0, recorder.size)
+        assertEquals("取消的句柄保留供重试", 1, recorder.size)
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.github.wzgrx.dexadapt.hooks
 
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -39,17 +40,22 @@ class ActiveHookStack {
     private val slotsByThreadId = ConcurrentHashMap<Long, ThreadSlot>()
     private val localSlot = ThreadLocal<ThreadSlot>()
 
+    private val slotsUntilPrune = AtomicInteger(1)
+
     private fun currentSlot(): ThreadSlot {
         val existing = localSlot.get()
-        if (existing != null && !existing.detached) return existing
         val current = Thread.currentThread()
+        if (existing != null && !existing.detached && existing.threadRef.get() === current) return existing
         val tid = threadIdOf(current)
-        if (slotsByThreadId.size >= DEAD_THREAD_PRUNE_THRESHOLD) {
+        val size = slotsByThreadId.size
+        // 存活线程多时，按表大小摊销扫描成本，仅由倒计时归零的线程清扫。
+        if (size >= DEAD_THREAD_PRUNE_THRESHOLD && slotsUntilPrune.decrementAndGet() == 0) {
+            slotsUntilPrune.set(size)
             pruneDeadThreads()
         }
         val created = slotsByThreadId.compute(tid) { _, prev ->
-            if (prev != null && !prev.detached) prev else ThreadSlot(current)
-        } ?: ThreadSlot(current)
+            if (prev != null && !prev.detached && prev.threadRef.get() === current) prev else ThreadSlot(current)
+        } ?: error("线程槽创建失败")
         localSlot.set(created)
         return created
     }
@@ -86,6 +92,7 @@ class ActiveHookStack {
     fun pop(token: Int) {
         if (token < 0) return
         val slot = localSlot.get() ?: return
+        if (slot.detached || slot.threadRef.get() !== Thread.currentThread()) return
         val currentDepth = slot.depth
         if (currentDepth <= 0) return
         val targetDepth = token.coerceAtMost(currentDepth - 1)
@@ -109,9 +116,22 @@ class ActiveHookStack {
         }
     }
 
-    /** 无锁 Seqlock 快照指定线程 [threadId] 当前正在执行中的活跃 Hook 栈（顶层在最后）。 */
-    fun snapshot(threadId: Long): List<Frame> {
+    /** 重试耗尽时仍兼容空列表，诊断端可通过引用相等区分真正的空栈。 */
+    internal object RetryLimitReached : AbstractList<Frame>() {
+        override val size: Int get() = 0
+        override fun get(index: Int): Frame = throw IndexOutOfBoundsException(index.toString())
+    }
+
+    /** 无锁快照活跃栈（顶层在最后），读竞争耗尽重试时返回 [RetryLimitReached]。 */
+    fun snapshot(threadId: Long): List<Frame> = snapshot(threadId, null)
+
+    /** 按线程对象快照时排除相同 ID 的旧线程。 */
+    fun snapshot(thread: Thread = Thread.currentThread()): List<Frame> = snapshot(threadIdOf(thread), thread)
+
+    private fun snapshot(threadId: Long, expected: Thread?): List<Frame> {
         val slot = slotsByThreadId[threadId] ?: return emptyList()
+        val owner = slot.threadRef.get() ?: return emptyList()
+        if (slot.detached || !owner.isAlive || (expected != null && owner !== expected)) return emptyList()
         for (attempt in 0 until SEQLOCK_MAX_RETRIES) {
             val s1 = slot.seq.get()
             if ((s1 and 1L) != 0L) continue
@@ -129,17 +149,17 @@ class ActiveHookStack {
             }
             // 使用全屏障原子读（addAndGet(0L)）防止 ARM64 下前置普通数组读下沉越过末尾校验
             val s2 = slot.seq.addAndGet(0L)
-            if (s1 == s2) return copy
+            if (s1 == s2) return if (slotsByThreadId[threadId] === slot) copy else emptyList()
         }
-        return emptyList()
+        return RetryLimitReached
     }
-
-    /** 无锁快照指定线程对象当前活跃 Hook 栈。 */
-    fun snapshot(thread: Thread = Thread.currentThread()): List<Frame> = snapshot(threadIdOf(thread))
 
     /** 清理已退出线程的残留槽位引用。 */
     fun removeThread(threadId: Long) {
-        slotsByThreadId.remove(threadId)?.let { it.detached = true }
+        val slot = slotsByThreadId[threadId] ?: return
+        val owner = slot.threadRef.get()
+        if (owner !== Thread.currentThread() && owner?.isAlive == true) return
+        if (slotsByThreadId.remove(threadId, slot)) slot.detached = true
     }
 
     companion object {
@@ -167,14 +187,10 @@ class ActiveHookStack {
                 loaderClassCaches.getOrPut(moduleClassLoader) { ConcurrentHashMap() }
             }
             cache[className]?.let { return it }
-            val result = try {
-                val cls = Class.forName(className, false, moduleClassLoader)
-                cls.classLoader === moduleClassLoader
-            } catch (e: VirtualMachineError) {
-                throw e
-            } catch (_: Throwable) {
-                false
-            }
+            // 只有加载成功且确认由其他加载器定义，才能缓存负结果。
+            val result = hookStepOrNull {
+                Class.forName(className, false, moduleClassLoader).classLoader === moduleClassLoader
+            } ?: return false
             if (cache.size < MAX_CLASSLOADER_CACHE) {
                 cache[className] = result
             }

@@ -7,7 +7,9 @@ import io.github.wzgrx.dexadapt.MethodSymbol
 import io.github.wzgrx.dexadapt.Symbol
 import io.github.wzgrx.dexadapt.hooks.ActiveHookStack
 import io.github.wzgrx.dexadapt.hooks.SafeHook
+import io.github.wzgrx.dexadapt.hooks.finishHook
 import io.github.wzgrx.dexadapt.hooks.hookStepOrNull
+import io.github.wzgrx.dexadapt.hooks.suppressOther
 import io.github.wzgrx.dexadapt.runtime.SymbolHooks
 import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
@@ -68,7 +70,10 @@ internal object XposedHostBoundary : SafeHook.HostCallBridge {
 
 /** 包装 [XposedInterface.Chain]，记录 `proceed*` 幂等结果并用 [SafeHook.HostThrew] 隔离宿主原方法抛出的异常。 */
 private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : StaticAwareChain() {
-    private var proceeded = false
+    private enum class CallState { NEW, INVOKING, RETURNED, THREW }
+
+    @Volatile
+    private var state = CallState.NEW
     private var cachedResult: Any? = null
     private var cachedError: Throwable? = null
 
@@ -84,11 +89,12 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
         runOriginal(KIND_PROCEED_WITH_ARGS, thisObject, args)
 
     private fun runOriginal(kind: Int, thisObj: Any?, args: Array<out Any?>?): Any? {
-        if (proceeded) {
-            cachedError?.let { throw SafeHook.HostThrew(it) }
-            return cachedResult
+        when (state) {
+            CallState.RETURNED -> return cachedResult
+            CallState.THREW -> throw SafeHook.HostThrew(checkNotNull(cachedError))
+            CallState.INVOKING -> error("禁止在原方法执行期间重入同一 Chain")
+            CallState.NEW -> state = CallState.INVOKING
         }
-        proceeded = true
         return try {
             val out = when (kind) {
                 KIND_PROCEED -> XposedHostBoundary.proceed(delegate)
@@ -103,33 +109,20 @@ private class GuardedXposedChain(private val delegate: XposedInterface.Chain) : 
                 else -> XposedHostBoundary.proceed(delegate)
             }
             cachedResult = out
+            state = CallState.RETURNED
             out
-        } catch (e: CancellationException) {
-            cachedError = e
-            throw SafeHook.HostThrew(e)
-        } catch (e: VirtualMachineError) {
-            cachedError = e
-            throw e
         } catch (t: Throwable) {
             cachedError = t
+            state = CallState.THREW
+            if (t is VirtualMachineError) throw t
             throw SafeHook.HostThrew(t)
         }
     }
 
-    fun fallbackOriginal(): Any? {
-        if (!proceeded) {
-            proceeded = true
-            return try {
-                val out = XposedHostBoundary.proceed(delegate)
-                cachedResult = out
-                out
-            } catch (t: Throwable) {
-                cachedError = t
-                throw t
-            }
-        }
-        cachedError?.let { throw it }
-        return cachedResult
+    fun fallbackOriginal(): Any? = try {
+        proceed()
+    } catch (ht: SafeHook.HostThrew) {
+        throw ht.hostCause
     }
 
     private companion object {
@@ -186,6 +179,7 @@ private fun buildHooker(
     }
 
     var token = -1
+    var primary: Throwable? = null
     try {
         if (activeStack != null) {
             token = hookStepOrNull { activeStack.push(gate.featureId ?: gate.symbolId, gate.symbolId) }
@@ -218,11 +212,12 @@ private fun buildHooker(
         }
         success()
         out
+    } catch (t: Throwable) {
+        primary = t
+        throw t
     } finally {
-        // 压栈或结算中断时归还探针。已结算的代际将被熔断器忽略。
-        if (breaker != null && permit?.isHalfOpenProbe == true) breaker.releaseHalfOpenProbe(gate.breakerKey, permit)
-        if (token >= 0) {
-            val _ = hookStepOrNull { activeStack?.pop(token) }
+        finishHook(primary, activeStack, token) {
+            if (breaker != null && permit?.isHalfOpenProbe == true) breaker.releaseHalfOpenProbe(gate.breakerKey, permit)
         }
     }
 }
@@ -257,14 +252,8 @@ fun XposedInterface.hook(
     activeStack: ActiveHookStack? = null,
     configure: (XposedInterface.HookBuilder) -> Unit = {},
     body: (XposedInterface.Chain) -> Any?,
-): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
-    if (deoptimizeOnInstall) {
-        val _ = deoptimizeQuietly(member)
-        val _ = deoptimizeCallers(hooks, symbol)
-    }
-    val builder = hook(member)
-    builder.configureGuarded(symbol.id, configure)
-    builder.intercept(buildHooker(hooks, gate, autoSnapshot, activeStack, body))
+): XposedInterface.HookHandle? = installHook(hooks, symbol, featureId, deoptimizeOnInstall, configure) { gate ->
+    buildHooker(hooks, gate, autoSnapshot, activeStack, body)
 }
 
 /** 支持指向方法符号的 [AliasSymbol] 挂钩。 */
@@ -277,14 +266,8 @@ fun XposedInterface.hook(
     activeStack: ActiveHookStack? = null,
     configure: (XposedInterface.HookBuilder) -> Unit = {},
     body: (XposedInterface.Chain) -> Any?,
-): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
-    if (deoptimizeOnInstall) {
-        val _ = deoptimizeQuietly(member)
-        val _ = deoptimizeCallers(hooks, symbol)
-    }
-    val builder = hook(member)
-    builder.configureGuarded(symbol.id, configure)
-    builder.intercept(buildHooker(hooks, gate, autoSnapshot, activeStack, body))
+): XposedInterface.HookHandle? = installHook(hooks, symbol, featureId, deoptimizeOnInstall, configure) { gate ->
+    buildHooker(hooks, gate, autoSnapshot, activeStack, body)
 }
 
 /** 直接基于 [SafeHook.ChainCall] 与完整 [SafeHook.execute] 语义挂钩（便于业务仓零拷贝迁移 `SafeHook`）。 */
@@ -299,7 +282,7 @@ fun XposedInterface.hookSafe(
     onError: ((Throwable) -> Unit)? = null,
     configure: (XposedInterface.HookBuilder) -> Unit = {},
     body: (SafeHook.ChainCall) -> Any?,
-): XposedInterface.HookHandle? = installHookSafe(
+): XposedInterface.HookHandle? = hookSafe(
     hooks = hooks,
     symbol = symbol,
     featureId = featureId,
@@ -326,19 +309,9 @@ fun XposedInterface.hookSafe(
     onError: ((Throwable) -> Unit)? = null,
     configure: (XposedInterface.HookBuilder) -> Unit = {},
     body: (SafeHook.ChainCall) -> Any?,
-): XposedInterface.HookHandle? = installHookSafe(
-    hooks = hooks,
-    symbol = symbol,
-    featureId = featureId,
-    autoSnapshot = autoSnapshot,
-    deoptimizeOnInstall = deoptimizeOnInstall,
-    circuit = circuit,
-    activeStack = activeStack,
-    onEvidence = onEvidence,
-    onError = onError,
-    configure = configure,
-    body = body,
-)
+): XposedInterface.HookHandle? = installHook(hooks, symbol, featureId, deoptimizeOnInstall, configure) { gate ->
+    buildSafeHooker(hooks, gate, autoSnapshot, circuit, activeStack, onEvidence, onError, body)
+}
 
 /** 支持指向方法符号的 [AliasSymbol] 安全挂钩（与 [MethodSymbol] `hookSafe` 语义及自动反优化完全对齐）。 */
 fun XposedInterface.hookSafe(
@@ -353,103 +326,73 @@ fun XposedInterface.hookSafe(
     onError: ((Throwable) -> Unit)? = null,
     configure: (XposedInterface.HookBuilder) -> Unit = {},
     body: (SafeHook.ChainCall) -> Any?,
-): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
-    if (deoptimizeOnInstall) {
-        val _ = deoptimizeQuietly(member)
-        val _ = deoptimizeCallers(hooks, symbol)
-    }
-    buildSafeHandle(
-        hooks = hooks,
-        symbolId = symbol.id,
-        featureId = featureId,
-        member = member,
-        gate = gate,
-        autoSnapshot = autoSnapshot,
-        circuit = circuit,
-        activeStack = activeStack,
-        onEvidence = onEvidence,
-        onError = onError,
-        configure = configure,
-        body = body,
-    )
+): XposedInterface.HookHandle? = installHook(hooks, symbol, featureId, deoptimizeOnInstall, configure) { gate ->
+    buildSafeHooker(hooks, gate, autoSnapshot, circuit, activeStack, onEvidence, onError, body)
 }
 
-private fun XposedInterface.installHookSafe(
+private fun XposedInterface.installHook(
     hooks: SymbolHooks,
-    symbol: MethodSymbol,
-    featureId: String,
-    autoSnapshot: Boolean,
+    symbol: Symbol,
+    featureId: String?,
     deoptimizeOnInstall: Boolean,
-    circuit: SafeHook.Circuit?,
-    activeStack: ActiveHookStack?,
-    onEvidence: ((SafeHook.HookEvidence) -> Unit)?,
-    onError: ((Throwable) -> Unit)?,
     configure: (XposedInterface.HookBuilder) -> Unit,
-    body: (SafeHook.ChainCall) -> Any?,
-): XposedInterface.HookHandle? = hooks.hook(symbol, featureId) { member, gate ->
-    if (deoptimizeOnInstall) {
-        val _ = deoptimizeQuietly(member)
-        val _ = deoptimizeCallers(hooks, symbol)
+    hooker: (SymbolHooks.Gate) -> XposedInterface.Hooker,
+): XposedInterface.HookHandle? {
+    val install = { member: Executable, gate: SymbolHooks.Gate ->
+        val builder = hook(member)
+        builder.configureGuarded(symbol.id, configure)
+        val handle = builder.intercept(hooker(gate))
+        if (deoptimizeOnInstall) {
+            try {
+                val _ = deoptimizeQuietly(member)
+                val _ = deoptimizeCallersFor(hooks, symbol)
+            } catch (primary: Throwable) {
+                // 反优化被中断时句柄尚未交给调用方，必须回收。
+                try {
+                    handle.unhook()
+                } catch (secondary: Throwable) {
+                    if (secondary is InterruptedException) Thread.currentThread().interrupt()
+                    primary.suppressOther(secondary)
+                }
+                throw primary
+            }
+        }
+        handle
     }
-    buildSafeHandle(
-        hooks = hooks,
-        symbolId = symbol.id,
-        featureId = featureId,
-        member = member,
-        gate = gate,
-        autoSnapshot = autoSnapshot,
-        circuit = circuit,
-        activeStack = activeStack,
-        onEvidence = onEvidence,
-        onError = onError,
-        configure = configure,
-        body = body,
-    )
+    return when (symbol) {
+        is MethodSymbol -> hooks.hook(symbol, featureId, install)
+        is AliasSymbol -> hooks.hook(symbol, featureId, install)
+        else -> error("仅支持方法符号及其别名")
+    }
 }
 
 /** 反优化失败不阻断挂钩，取消、中断和虚拟机错误原样传播。 */
-private fun XposedInterface.deoptimizeQuietly(member: Executable): Boolean = try {
-    deoptimize(member)
-} catch (e: CancellationException) {
-    throw e
-} catch (e: InterruptedException) {
-    Thread.currentThread().interrupt()
-    throw e
-} catch (e: VirtualMachineError) {
-    throw e
-} catch (_: Throwable) {
-    false
-}
+private fun XposedInterface.deoptimizeQuietly(member: Executable): Boolean =
+    hookStepOrNull { deoptimize(member) } ?: false
 
-private fun XposedInterface.buildSafeHandle(
+private fun buildSafeHooker(
     hooks: SymbolHooks,
-    symbolId: String,
-    featureId: String,
-    member: Executable,
     gate: SymbolHooks.Gate,
     autoSnapshot: Boolean,
     circuit: SafeHook.Circuit?,
     activeStack: ActiveHookStack?,
     onEvidence: ((SafeHook.HookEvidence) -> Unit)?,
     onError: ((Throwable) -> Unit)?,
-    configure: (XposedInterface.HookBuilder) -> Unit,
     body: (SafeHook.ChainCall) -> Any?,
-): XposedInterface.HookHandle {
-    val builder = hook(member)
-    builder.configureGuarded(symbolId, configure)
+): XposedInterface.Hooker {
     // 提前构造快照包装器，避免高频热路径每次调用重复分配闭包对象
     val runBody: (SafeHook.ChainCall) -> Any? = if (autoSnapshot) {
         { c -> hooks.linker.withSnapshot { body(c) } }
     } else {
         body
     }
-    val hooker = contractHooker(hooks, gate) { chain ->
+    return contractHooker(hooks, gate) { chain ->
         val call = hookStepOrNull {
             SafeHook.ChainCall.ofBridge(chain.thisObject, chain.args, XposedHostBoundary, chain)
         } ?: return@contractHooker XposedHostBoundary.proceed(chain)
         SafeHook.execute(
-            featureId = featureId,
-            symbolId = symbolId,
+            featureId = gate.featureId ?: gate.symbolId,
+            symbolId = gate.symbolId,
             call = call,
             breaker = hooks.circuitBreaker,
             circuit = circuit,
@@ -460,7 +403,6 @@ private fun XposedInterface.buildSafeHandle(
             body = runBody,
         )
     }
-    return builder.intercept(hooker)
 }
 
 /** 封装 API 102 `hookClassInitializer(Class<?>)`，安全拦截目标类静态初始化块 `<clinit>`。 */
@@ -528,18 +470,17 @@ fun XposedInterface.deoptimizeAll(hooks: SymbolHooks, symbols: Iterable<Symbol>)
  * 返回成功反优化的调用者数量。
  */
 fun XposedInterface.deoptimizeCallers(hooks: SymbolHooks, symbol: MethodSymbol): Int =
-    deoptimizeCallersById(hooks, symbol.id)
+    deoptimizeCallersFor(hooks, symbol)
 
 /** 面向指向方法的 [AliasSymbol] 的调用者批量反优化（优先查别名自身，缺失时回落目标符号 ID）。 */
-fun XposedInterface.deoptimizeCallers(hooks: SymbolHooks, symbol: AliasSymbol): Int {
-    val table = hooks.linker.table ?: return 0
-    val targetId = if (symbol.id in table.deoptimizeCallers) symbol.id else (symbol.canonicalTarget()?.id ?: symbol.id)
-    return deoptimizeCallersById(hooks, targetId)
-}
+fun XposedInterface.deoptimizeCallers(hooks: SymbolHooks, symbol: AliasSymbol): Int =
+    deoptimizeCallersFor(hooks, symbol)
 
-private fun XposedInterface.deoptimizeCallersById(hooks: SymbolHooks, symbolId: String): Int {
-    val signatures = hooks.linker.table?.deoptimizeCallers?.get(symbolId).orEmpty()
-    if (signatures.isEmpty()) return 0
+private fun XposedInterface.deoptimizeCallersFor(hooks: SymbolHooks, symbol: Symbol): Int {
+    val callers = hooks.linker.table?.deoptimizeCallers ?: return 0
+    val signatures = callers[symbol.id] ?: if (symbol is AliasSymbol) {
+        callers[symbol.canonicalTarget()?.id] ?: return 0
+    } else return 0
     var count = 0
     for (sig in signatures) {
         val executable = hooks.linker.resolveExecutableOrNull(sig) ?: continue
@@ -608,6 +549,38 @@ fun XposedInterface.HookHandle.replaceHook(
 ): XposedInterface.HookHandle {
     val gate = hooks.gate(symbol, featureId)
     return replaceHook(buildHooker(hooks, gate, autoSnapshot, activeStack, body))
+}
+
+/** 原子热替换 [MethodSymbol] 的安全回调，复用 [hookSafe] 的契约闸门、快照与熔断保护。 */
+fun XposedInterface.HookHandle.replaceHookSafe(
+    hooks: SymbolHooks,
+    symbol: MethodSymbol,
+    featureId: String = symbol.id,
+    autoSnapshot: Boolean = true,
+    circuit: SafeHook.Circuit? = null,
+    activeStack: ActiveHookStack? = null,
+    onEvidence: ((SafeHook.HookEvidence) -> Unit)? = null,
+    onError: ((Throwable) -> Unit)? = null,
+    body: (SafeHook.ChainCall) -> Any?,
+): XposedInterface.HookHandle {
+    val gate = hooks.gate(symbol, featureId)
+    return replaceHook(buildSafeHooker(hooks, gate, autoSnapshot, circuit, activeStack, onEvidence, onError, body))
+}
+
+/** 原子热替换 [AliasSymbol] 的安全回调，复用 [hookSafe] 的契约闸门、快照与熔断保护。 */
+fun XposedInterface.HookHandle.replaceHookSafe(
+    hooks: SymbolHooks,
+    symbol: AliasSymbol,
+    featureId: String = symbol.id,
+    autoSnapshot: Boolean = true,
+    circuit: SafeHook.Circuit? = null,
+    activeStack: ActiveHookStack? = null,
+    onEvidence: ((SafeHook.HookEvidence) -> Unit)? = null,
+    onError: ((Throwable) -> Unit)? = null,
+    body: (SafeHook.ChainCall) -> Any?,
+): XposedInterface.HookHandle {
+    val gate = hooks.gate(symbol, featureId)
+    return replaceHook(buildSafeHooker(hooks, gate, autoSnapshot, circuit, activeStack, onEvidence, onError, body))
 }
 
 /** 面向 [AliasSymbol] 的 `HookHandle.replaceHook` 零空窗原子热替换。 */

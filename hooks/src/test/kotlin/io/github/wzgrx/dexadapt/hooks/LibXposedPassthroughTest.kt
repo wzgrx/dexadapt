@@ -233,7 +233,12 @@ class LibXposedPassthroughTest {
         val key = HookCircuitBreaker.keyOf(method.id, method.id)
         for (safe in listOf(false, true)) {
             var failClock = false
-            val breaker = HookCircuitBreaker(clockMs = { if (failClock) error("时钟故障") else 0L })
+            var now = 0L
+            val breaker = HookCircuitBreaker(
+                policy = HookCircuitBreaker.BreakerPolicy(maxConsecutiveFailures = 1, cooldownMs = 1),
+                telemetry = { },
+                clockMs = { if (failClock) error("时钟故障") else now },
+            )
             val _ = breaker.recordFailure(key, IllegalStateException())
             val target = SymbolHooks(hooks.linker, circuitBreaker = breaker)
             install(safe, target)
@@ -247,6 +252,7 @@ class LibXposedPassthroughTest {
             assertEquals(2, calls)
 
             failClock = false
+            now = 2L
             if (safe) {
                 val _ = api.hookSafe(target, method) { it.proceed() }
             } else {
