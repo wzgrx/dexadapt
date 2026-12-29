@@ -1,5 +1,37 @@
 # 更新日志
 
+## 0.24.0 · 现代 API 102 收口、全仓并发与信任链硬化、巨石拆薄、16KB 页对齐与 43 项 FORMAT 3 指纹库
+
+> **升级提示**：
+> - `DexAdaptEngine.RESOLVER_EPOCH` 递增至 `18`，`core/build.gradle.kts` `RESOLVER_DIGEST` 补齐至全部 22 个解析器核心文件并启用缺文件 fail-fast，下游消费方需使用 `0.24.0` 重新生成内置符号表 JSON；
+> - `:hooks` 正式移除已淘汰的传统 Xposed 82 / YukiHookAPI / EzXHelper / KavaRef 适配器与 `api.xposed.info` 仓库，全面收敛至现代 `libxposed:api:102.0.0`；
+> - Tier 2/3 正式退役 v0.17 过渡兼容桥（MCP 文件工具 `outputDirectory`、`DexDumpAlign`/`Suggester`/`Maven` 旧桥接重载、`Main.kt` `legacy-conflicts` 迁移、`BootGuard` v1 旧状态文件与 `RemoteFileTableChannel` v0.17 Unicode 命名回退）。
+
+- **DA24-01（CI 13/15 模块止血、构建统一与遗留适配器彻底清理）**
+  - 修复 `.github/workflows/ci.yml` 全部 4 处模块集合断言以纳入 `:bom`（纯 JVM 13 模块 / Android 完整 15 模块），补齐离线分发文档非空校验；`settings.gradle.kts` 统一导出 `publicLibraryModules` 作为根 ABI 守卫与 `:bom` 的单一真相源，删除死函数 `androidJar()` 与 `cli/build.gradle.kts` 缺失 `LICENSE` 静默条目；
+  - 彻底删除 `XposedHooks`、`LegacyXposedBridge`、`YukiHooks`、`EzXHelperHooks`、`KavaRefBridge`、`WeakIdentityStateStore` 及 KavaRef 测试桩，移除 `api.xposed.info` 仓库与 4 项旧坐标依赖，精简 `dexadapt-hooks.pro` 为仅 `-dontwarn io.github.libxposed.api.**` 并同步更新 `hooks/api/hooks.api` 与 `verify-maven-consumer.{sh,ps1}`；
+  - 全仓 `*/src/main/` 清零裸 `catch (_: Throwable)` 并移除 84 处不可达死 `catch (e: VirtualMachineError)` 分支。
+- **DA24-02（`:dexlib` `IndexCache` v5 并发锁、身份校验与有界流写入）**
+  - 强制读写 `key == keyForDigest(digest)` 对齐；引入目录级跨进程 `FileLock` 统一保护发布、旧格式清理与按单次采样 `lastModified` 淘汰；读端区分格式损坏与瞬时 IO 错误并在删除前复核 `fileKey` 防止误删并发替换新文件；新增 `BoundedOutputStream` 超预算即时中止写入避免无谓 `fd.sync()`。
+- **DA24-03（`:runtime` 原子代际熔断器、事务串行化与票据原子性）**
+  - `HookCircuitBreaker` 以不可变 `GenerationState` 消除 `resetAll`/`reset(key)` TOCTOU 竞态，同线程同键重入 `ThreadLocal` 升级 LIFO 栈，拒绝空 `permit` 绕过 `HALF_OPEN` 探针，`guard()` 隔离 `action()` 与成功遥测异常域，默认计时切至单调纳秒时钟并在锁外按需构建遥测事件；
+  - `SymbolLinker` 统一写序列化并在局部副本上合成叠加层，普通嵌套 `withSnapshot` 保持外层快照一致，叠加层覆盖符号时整体替换关联 `guesses`/`dexProofs`/`confidenceScores`/`deoptimizeCallers`，收紧 `updateDelivery` 可变边界；
+  - `InstalledDexIdentityCache` 原子产出 `(identity, ticket)` 消除同版本覆盖安装错绑，统一单飞计算所有权并在读后复核安装快照与严守中断/总预算退出。
+- **DA24-04（`:dexkit` 强/弱身份分级、快查提速与调度终态保障）**
+  - `DynamicDexIdentity` 显式区分 `STRONG_CONTENT` 与 `WEAK_METADATA`（导出数量校验 + 支持私有 `cacheDir` + 协作取消），修复 `HostDexKitAdaptEngine` 身份循环自证并禁止弱身份写入持久缓存或作为 WarmStart 种子，缓存快查优先命中标准 `hostCode.dexSha256` 避免多余全量 APK 哈希；
+  - `HostScanDispatcher` 合并键纳入 `ClassLoader` 实例标识，淘汰旧排队任务在锁外交付 `superseded` 终态，新增单键监听器上限并删除死代码。
+- **DA24-05（`:android-runtime` 通道并发硬化、单次流式原生库加载 + 16KB 预检与协调器拆薄）**
+  - `DigestChannel` 改用 `ConcurrentHashMap.compute` 彻底消除并发淘汰竞态，修复负 `overflow` 泄漏 `inFlight`，默认线程池开启 `allowCoreThreadTimeOut(true)`，按 UTF-8 字节限长并增加过期任务超时中断；`StageChannel` 改为先入表再 `linkToDeath`（同步死亡精确回滚）；`HostRuntimeAdapterClient` 排空缓冲后再开放实时门控并按订阅代际过滤通知、调度失败自动复位；
+  - `SafeNativeLibraryLoader` 优化为单次打开 `ZipFile` + 锁外流式解压同步算 SHA-256 + 锁内原子发布，并新增 Android 15–17 ELF64 `PT_LOAD` 16KB 页对齐预检；
+  - `RemoteFileTableChannel` 退役 v0.17 Unicode/无渠道旧命名回退、收紧纯 ASCII 文件名校验、强制非空 `expectedRecoveryToken` 与统一作用域锁；`AndroidHostAdapterCoordinator`（1,074 行 → 300 行）拆薄为 4 个内聚文件并在 `resyncRemote` 强校验包名一致。
+- **DA24-06（`:hooks` 护盾硬化、`CrashGuard` 拆薄与 API 102 增量增强）**
+  - `SafeHook` `InstallRecorder` 保留卸载失败句柄供重试并在回滚循环末单次恢复中断位，`execute` 删除 3 处提前释放 permit；`LibXposedHooks` 升级四态 `GuardedXposedChain`、嵌套 `finally` 防活跃栈泄漏、单次表快照 `deoptimizeCallers`，新增 `HookHandle.replaceHookSafe(...)`；`ActiveHookStack` 核验线程对象引用并节流清理；
+  - `CrashGuard.kt`（1,000 行 → 255 行）拆薄为 `CrashGuard.kt`、`FeatureQuarantineStore.kt`、`JavaCrashBlackboxHandler.kt`（入口核验 `installed` 并隔离委派二次异常兜底）；`MainThreadAnrWatchdog` 改代际锁门控提交隔离、复用单 `Handler` 与有界堆栈格式化；`BootGuard` 彻底退役 v1 旧状态路径；`StealthHookInstaller` 新增 `installAllHandles(...)` 可回滚句柄入口。
+- **DA24-07（`:core` `SymbolResolver` 3,070 行巨石拆薄、WarmStart 提速与 ARM64/ELF/指纹库升级）**
+  - `SymbolResolver.kt`（3,070 行）拆薄为 6 个 `<750` 行内聚文件（`SymbolResolver`、`ResolverDiagnostics`、`ResolverMatcher`、`IncrementalAndTableRunner`、`StagedAndJointResolver`、`ResolverTypeHelpers`，公开 ABI 零差异），全部纳入 22 文件 fail-fast `RESOLVER_DIGEST`，`RESOLVER_EPOCH` 升至 `18`；`WarmStart` 消除 O(N^2) 全量重灌并支持协作取消与三类失效细分；诊断快照改为 `AtomicReference` 原子发布；
+  - `:apk-lite` 抽离共享 `Arm64InsnDecoder` 消除与 `:apk` 的解码重复；`:apk` `Elf.LoadSegment` 兼容补充 `align` 并新增 `Elf.is16KbPageAligned`；
+  - 重建内置 `libs/src/main/resources/dexadapt/libs.json.gz` 为覆盖 43 项 `KnownLibraries.ALL` 的 `FORMAT = 3` 指纹库；全仓与 BOM 升级至 `0.24.0` 并更新 `AGENTS.md` / `README.md` / `docs/SUPPORT_TIERS.md`。
+
 ## 0.23.0 · 内存回退身份修复、多用户分身运行时、Split/XAPK 真主包识别、包可见性护盾与 Warm-Start 全引擎加速
 
 8 个公开库保留全部既有签名（零破坏纯增量扩展）。`RESOLVER_DIGEST` 的 8 个核心输入文件保持不变，升级无需因解析摘要变化重建既有内置符号表。

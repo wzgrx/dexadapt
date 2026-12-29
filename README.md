@@ -1,12 +1,12 @@
 # DexAdapt · Android / LSPosed 通用版本适配工具链与运行时库
 
-[![Release](https://img.shields.io/badge/release-v0.23.0-0B6E69)](https://github.com/wzgrx/dexadapt/releases/tag/v0.23.0)
+[![Release](https://img.shields.io/badge/release-v0.24.0-0B6E69)](https://github.com/wzgrx/dexadapt/releases/tag/v0.24.0)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF)](#开发与本地门禁)
-[![ABI](https://img.shields.io/badge/Kotlin%20ABI-8%2F8%20%E9%9B%B6%E7%A0%B4%E5%9D%8F-2EA043)](docs/SUPPORT_TIERS.md)
+[![ABI](https://img.shields.io/badge/Kotlin%20ABI-8%2F8%20%E5%AE%88%E5%8D%AB-2EA043)](docs/SUPPORT_TIERS.md)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20102-A95728)](#在模块里接入)
 [![Modules](https://img.shields.io/badge/modules-15%20(%E5%90%AB%20BOM)-2088FF)](#15-个模块与分级总览)
 
-> 当前版本 **[v0.23.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.23.0)** · 完整版本历史见 [CHANGELOG.md](CHANGELOG.md) · 支持分级与格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)。
+> 当前版本 **[v0.24.0](https://github.com/wzgrx/dexadapt/releases/tag/v0.24.0)** · 完整版本历史见 [CHANGELOG.md](CHANGELOG.md) · 支持分级与格式兼容承诺见 [docs/SUPPORT_TIERS.md](docs/SUPPORT_TIERS.md)。
 
 **DexAdapt** 是面向 Android / LSPosed / Xposed 模块的**通用版本适配工具链、双引擎符号解析器与宿主防崩运行时库**。  
 不写脆弱的混淆类名，改用稳定的语义与结构特征描述 Hook 点——**唯一命中才绑定，多命中、零命中绝不瞎猜**：电脑端离线生成内置表并分析版本差异，用户手机上宿主升级后本机热适配无缝接管，无需等模块发版。
@@ -22,7 +22,25 @@ flowchart LR
 
 ---
 
-## v0.23.0 核心亮点
+## v0.24.0 核心亮点
+
+- **彻底收敛至现代 libxposed API 102 与全仓零遗留清理**：彻底移除已淘汰的传统 Xposed 82 / YukiHookAPI / EzXHelper / KavaRef 适配层与 `api.xposed.info` 仓库，`:hooks` 仅保留纯 `libxposed:api:102.0.0`（`compileOnly` + 精简内嵌 R8 规则）；同步退役全部 v0.17 过渡兼容桥（MCP 文件工具 `outputDirectory`、`DexDumpAlign`/`Suggester`/`Maven` 旧桥接重载、`BootGuard` v1、`RemoteFileTableChannel` Unicode 旧命名回退），清零全仓裸 `catch (_: Throwable)` 与 84 处死 `VirtualMachineError` 分支。
+- **全链路并发、信任链与生命周期硬化**：
+  - `:dexlib` `IndexCache` v5 补齐 key/digest 强校验、目录级跨进程 `FileLock`、删除前 `fileKey` 复核与超预算流式熔断；
+  - `:runtime` `HookCircuitBreaker` 升级原子代际状态机、同键重入栈、单调时钟与锁外遥测，`SymbolLinker` 写事务全串行化并整体替换叠加层元数据，`InstalledDexIdentityCache` 原子产出票据；
+  - `:dexkit` `DynamicDexIdentity` 显式区分 `STRONG_CONTENT` / `WEAK_METADATA`，修复 `HostDexKitAdaptEngine` 身份循环自证并优先命中标准冷缓存，`HostScanDispatcher` 合并键纳入加载器并保证淘汰终态通知；
+  - `:android-runtime` 硬化 `DigestChannel` / `StageChannel` / `HostRuntimeAdapterClient`，`SafeNativeLibraryLoader` 改为单次打开 `ZipFile` 锁外流式解压+SHA-256 并新增 Android 15–17 16KB ELF `PT_LOAD` 页对齐预检；
+  - `:hooks` 补齐 `HookHandle.replaceHookSafe(...)`、`StealthHookInstaller.installAllHandles(...)`、四态 `GuardedXposedChain`、`InstallRecorder` 失败句柄保留与重试、卸载后崩溃转发守卫及代际门控 `MainThreadAnrWatchdog`。
+- **核心巨石拆薄、ARM64 解码统一与 43 项 `FORMAT 3` 指纹库重建**：
+  - `SymbolResolver.kt`（3,070 行）拆薄为 6 个 `<750` 行内聚单元（公开 ABI 零差异），`AndroidHostAdapterCoordinator.kt`（1,074 行 → 300 行）与 `CrashGuard.kt`（1,000 行 → 255 行）全部拆薄；
+  - `core/build.gradle.kts` 补齐全部 22 个解析器核心文件并启用缺文件 fail-fast，`DexAdaptEngine.RESOLVER_EPOCH` 递增至 `18`，`WarmStart` 消除 O(N^2) 验证退化并支持协作取消；
+  - `:apk-lite` 抽离共享 `Arm64InsnDecoder`，`:apk` `Elf.LoadSegment` 补齐 `align` 与 `Elf.is16KbPageAligned`；重建 43 项 `FORMAT = 3` 内置 `libs.json.gz` 并修复 CI 13/15 模块（含 `:bom`）门禁断言。
+
+> **升级提示**：因 `RESOLVER_EPOCH` 升级至 `18` 且 `RESOLVER_DIGEST` 补齐至 22 个核心文件，下游模块升级至 `0.24.0` 时需重新生成内置符号表 JSON；`:hooks` 仅支持现代 libxposed API 102。
+
+---
+
+## v0.23.0 摘要
 
 - **内存 `ClassLoader` 兜底修复与多用户/分身感知**：修复 `HostDexKitAdaptEngine` 物理包不可读回退 `classloader_memory` 时的身份校验冲突并支持免加载 `libdexkit` 冷缓存快查（`ofClassLoaderFilesOrNull`）；新增 `AndroidMultiUser` 与跨用户 `<userId>@<authority>` 票据/阶段通知认证，原生适配双开（`999`）与工作资料进程。
 - **Split-APK / `.xapk` 真主包识别与清单合并**：基于二进制 `AndroidManifest.xml` 无 `split` 属性精准锁定主包，自动合并动态特性拆包权限/组件，JADX 插件支持直开 `.apks` / `.xapk` / `.apkm` 自动解包索引。
@@ -67,14 +85,14 @@ flowchart LR
 |---|---|---|
 | **平台 BOM** | `bom` | `java-platform` 物料清单（`io.github.wzgrx.dexadapt:dexadapt-bom`），统一对齐全部 8 个公开库版本，零运行时依赖 |
 | **核心与解析** | `core` | 查询模型（Kotlin DSL / YAML / JSON，含 `nativeSymbols`）、`SymbolResolver`（含 Warm-Start 与单会话分阶段）、`SafeCatching`、`AtomicFiles`、`BoundedStateFile`、目录指纹与审计引擎 |
-| | `apk-lite` | 零 `apksig` 轻量 APK 解析：`BinaryXml`、`ArscTable`、`ApkSet`（Split APK）与 `ApkLiteInspector` |
-| | `apk` | 完整 APK 档案（`api` 暴露 `apk-lite`）：`apksig` 签名校验、流式 ELF / PLT / Demangler、AOB、`Arm64XrefScanner` 与 `FlutterSnapshotInspector` |
+| | `apk-lite` | 零 `apksig` 轻量 APK 解析：`BinaryXml`、`ArscTable`、`ApkSet`（Split APK）、共享 `Arm64InsnDecoder`、`Arm64AotSignatureScanner` 与 `ApkLiteInspector` |
+| | `apk` | 完整 APK 档案（`api` 暴露 `apk-lite`）：`apksig` 签名校验、流式 ELF / PLT / 16KB 页对齐审计 / Demangler、AOB、`Arm64XrefScanner` 与 `FlutterSnapshotInspector` |
 | | `dexlib` | dexlib2 全量索引与 `FORMAT = 5` 两段式流式缓存（支持 `loadMetadataOnly()` 元数据极速加载） |
 | | `dexkit` | 手机端 DexKit 数据源、`DexKitCandidateLookup`、稳定 `DynamicDexIdentity`、`HostScanDispatcher` 与 `HostDexKitAdaptEngine` |
 | | `dexkit-desktop` | 桌面端 DexKit JVM 封装与原生库加载器 |
 | **运行时与防护** | `runtime` | `SymbolLinker`（多 `ClassLoader` 链与热叠加）、`HookCircuitBreaker`、`AdaptPolicy`、`SymbolTableValidator`、`UpgradeCoordinator`、`InstalledDexIdentityCache`、`DiagnosticSanitizer` / `DiagnosticSummary` |
 | | `android-runtime` | Android 宿主适配层（仅依赖 `runtime` + `apk-lite`，零 `apksig` / 零 Hook 框架）：`StageChannel`、`DigestChannel`、`SafeNativeLibraryLoader`、`FileContractStore`、`RemoteFileTableChannel`、`AndroidHostAdapterCoordinator` |
-| | `hooks` | 生产级 Hook 适配与防崩套件：`SafeHook`、`CrashGuard`、`JavaCrashBlackboxHandler`、`BootGuard`、`BlackBoxFlightRecorder`、`MainThreadAnrWatchdog`，统一桥接 libxposed API 102 / Xposed / YukiHookAPI / EzXHelper / KavaRef（内嵌 R8 规则） |
+| | `hooks` | 生产级 Hook 适配与防崩套件：`SafeHook`、`CrashGuard`、`FeatureQuarantineStore`、`JavaCrashBlackboxHandler`、`BootGuard`、`BlackBoxFlightRecorder`、`MainThreadAnrWatchdog`、`StealthHookInstaller`，专注现代 libxposed API 102（`compileOnly` + 内嵌 R8 规则） |
 | **分析与生态工具** | `diff` | 升级差异分析：清单、代码、接口、字符串、混淆映射、Hook 风险（R8 合并类 / 去优化候选）与原生 ELF/Flutter 漂移 |
 | | `synth` | 查询自动合成（`suggest`）与瓶颈导向自动修复（`repair`） |
 | | `libs` | 基于官方 Maven 构件字符串指纹与 `BitSet` 的开源库识别引擎 |
@@ -92,7 +110,7 @@ flowchart LR
 ```kotlin
 // settings.gradle.kts（如需源码复合构建，可追加 includeBuild("../dexadapt")）
 dependencies {
-    implementation(platform("io.github.wzgrx.dexadapt:dexadapt-bom:0.23.0"))
+    implementation(platform("io.github.wzgrx.dexadapt:dexadapt-bom:0.24.0"))
     implementation("io.github.wzgrx.dexadapt:dexadapt-core")
     implementation("io.github.wzgrx.dexadapt:dexadapt-runtime")
     implementation("io.github.wzgrx.dexadapt:dexadapt-android-runtime")
@@ -103,17 +121,15 @@ dependencies {
 
 > `dexadapt-hooks` 已在 JAR 内嵌 `META-INF/proguard/dexadapt-hooks.pro`，下游启用 R8 时无需额外编写可选框架 `-dontwarn` 规则。
 
-### 2. Hook 框架适配示例
+### 2. Hook 框架适配示例（libxposed API 102）
 
-已有模块无需重写现有 Hook 风格，`dexadapt-hooks` 自动按符号表绑定、缺失静默跳过、观察模式热衔接：
+`dexadapt-hooks` 自动按符号表绑定、缺失静默跳过、观察模式热衔接，并提供自动熔断与热替换：
 
 ```kotlin
-val hooks = SymbolHooks(linker, contracts = { monitor })                      // runtime 模块
-xposed.hook(hooks, MySymbols.bind) { chain -> chain.proceed() }              // libxposed API 102
-hooks.hookMethod(MySymbols.bind, after = { param -> param.result = null })   // 传统 XposedBridge
-hookSymbol(hooks, MySymbols.bind) { after { result = null } }                // YukiHookAPI
-hooks.createHook(MySymbols.bind) { before { param -> } }                     // EzXHelper
-linker.clazz(MySymbols.feed).resolve().firstField { name = "poi" }           // KavaRef
+val hooks = SymbolHooks(linker, contracts = { monitor }, circuitBreaker = breaker)
+val handle = xposed.hook(hooks, MySymbols.bind) { chain -> chain.proceed() }
+val safeHandle = xposed.hookSafe(hooks, MySymbols.bind) { call -> call.proceed() }
+safeHandle?.replaceHookSafe(hooks, MySymbols.bind) { call -> call.proceed() }
 ```
 
 ### 3. 版本固定与引擎指纹（使用方规范）

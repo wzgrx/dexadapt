@@ -17,9 +17,9 @@ Tier 1 模块面向下游工程以 Maven 坐标稳定发布，统一开启 Kotli
 | `:android-runtime` | `io.github.wzgrx.dexadapt:dexadapt-android-runtime` | ✅ 已启用 | Android（需 `android.jar`） | Android 进程生命周期整合、前台自愈、远程文件存储与设备端适配胶水 |
 | `:dexkit` | `io.github.wzgrx.dexadapt:dexadapt-dexkit` | ✅ 已启用 | Android / JVM 17 | 基于 DexKit 的设备端与桌面端 `SymbolSource` 后端实现 |
 | `:dexlib` | `io.github.wzgrx.dexadapt:dexadapt-dexlib` | ✅ 已启用 | JVM 17（桌面/CI） | 基于 `smali-dexlib2` 的高精度内存索引与 `IndexCache` v5 两段式流式缓存 |
-| `:apk-lite` | `io.github.wzgrx.dexadapt:dexadapt-apk-lite` | ✅ 已启用 | JVM 17 / Android | 轻量 APK 清单摘要、`ApkSet`、`BinaryXml` 与 `ArscTable`；**硬约束：绝对不含 `com.android.tools.build:apksig`** |
-| `:apk` | `io.github.wzgrx.dexadapt:dexadapt-apk` | ✅ 已启用 | JVM 17（桌面/CI） | 完整 APK 档案与签名校验（依赖 `:apk-lite` + `apksig`）、ELF / PLT / ARM64 Xref / Flutter AOT 探查 |
-| `:hooks` | `io.github.wzgrx.dexadapt:dexadapt-hooks` | ✅ 已启用 | Android（需 `android.jar`） | libxposed API 102 / 传统 Xposed 82 / YukiHookAPI / EzXHelper / KavaRef 适配器（框架均 `compileOnly`，内嵌 `META-INF/proguard/dexadapt-hooks.pro` R8 消费者规则） |
+| `:apk-lite` | `io.github.wzgrx.dexadapt:dexadapt-apk-lite` | ✅ 已启用 | JVM 17 / Android | 轻量 APK 清单摘要、`ApkSet`、`BinaryXml`、`ArscTable`、共享 `Arm64InsnDecoder` 与 `Arm64AotSignatureScanner`；**硬约束：绝对不含 `com.android.tools.build:apksig`** |
+| `:apk` | `io.github.wzgrx.dexadapt:dexadapt-apk` | ✅ 已启用 | JVM 17（桌面/CI） | 完整 APK 档案与签名校验（依赖 `:apk-lite` + `apksig`）、ELF64 / PLT / 16KB 页对齐审计 / ARM64 Xref / Flutter AOT 探查 |
+| `:hooks` | `io.github.wzgrx.dexadapt:dexadapt-hooks` | ✅ 已启用 | Android（需 `android.jar`） | 现代 libxposed API 102 适配器与防崩护盾（`libxposed:api:102.0.0` 仅 `compileOnly`，内嵌 `META-INF/proguard/dexadapt-hooks.pro` R8 消费者规则） |
 | `:bom` | `io.github.wzgrx.dexadapt:dexadapt-bom` | BOM 约束守卫 | JVM 17 / Android | `java-platform` 版本对齐 BOM，精确约束上述 8 个公开库版本且零运行时依赖 |
 
 > 注：`:hooks` 与 `:android-runtime` 依赖编译期 Android SDK `android.jar`；在未安装 Android SDK 的纯桌面构建环境中自动跳过，其余 13 个模块完整构建。
@@ -60,7 +60,7 @@ Tier 3 模块以独立命令行分发包、MCP JSON-RPC 服务与 JADX 插件 JA
 | **Spec（YAML / JSON）** | `dexadapt: 4` | `v1`、`v2`、`v3`、`v4` | 按实际用到的最高原语自动回写最小版本（不强升老 Spec 版本） | `dexadapt > 4` 或非整数版本号立即抛错拒绝；`v1` 夹带 `method.variants` 显式拒绝 |
 | **`SymbolTable` JSON** | 增量扩展（无破坏性改版） | v0.10+ 全历史 JSON | 缺失字段取默认空值；`isStagedPartial` 优先读 `staged`，缺省回退旧 `partial` | 忽略未知顶层扩展字段；未知条目 `kind` 单独隔离入 `missing`（R11），损坏 `guesses`/`collisions` 剔除；缺失必填主键抛 `SerializationException` |
 | **`IndexCache`（`.dxi`）** | `FORMAT = 5`（两段式单遍流式） | 仅热读 `v5`（含 Section 1 轻量元数据模式） | 遇到旧 `v1`–`v4` 缓存文件不读取，冷解析重建 `v5` 后自动淘汰旧文件 | 魔数非 `DXAI`、版本非 `5`、分段链式 SHA-256 校验失败或变长整数越界时删除脏文件并回退重新解析（绝不吞噬 `VirtualMachineError`） |
-| **`LibraryDb`（`.json` / `.json.gz`）** | `FORMAT = 3`（变长 BitSet + 类结构消歧） | `FORMAT 2`、`FORMAT 3` | 无缝读取 `FORMAT 2` 64 位掩码（含内置指纹库）；`FORMAT 3` 解除 64 版本上限 | `format` 不在 `{2, 3}` 时立即抛 `IllegalArgumentException` 拒绝 |
+| **`LibraryDb`（`.json` / `.json.gz`）** | `FORMAT = 3`（变长 BitSet + 类结构消歧） | `FORMAT 2`、`FORMAT 3` | 内置指纹库已升级为 43 项 `FORMAT 3`；继续只读兼容 `FORMAT 2` 64 位掩码 | `format` 不在 `{2, 3}` 时立即抛 `IllegalArgumentException` 拒绝 |
 | **`MachineEnvelope` & MCP 线协议** | `schemaVersion = 1` | `v1` + 前向忽略未知增量键 | CLI 默认 `--json` 保持 100% 原格式，`--envelope` 可选包裹；MCP 保留全部既有 `structuredContent` 字段并附加 `envelope` 与稳定 `ErrorKind` | `schemaVersion` 不在 `1..1` 时立即抛 `IllegalArgumentException` 拒绝 |
 
 ---
@@ -68,7 +68,7 @@ Tier 3 模块以独立命令行分发包、MCP JSON-RPC 服务与 JADX 插件 JA
 ## 三、版本升级与外部消费者验证承诺
 
 1. **增量演进零破坏**：向 `SymbolTable`、`Spec`、`AuditReport`、`MachineEnvelope` 新增字段时必须提供向后兼容默认值；未启用新特性时不污染旧版哈希指纹（如 `Catalog.fingerprint()`、`SymbolTable.toJson()`）。
-2. **弃用过渡窗口**：对已公布的公开 API 或线协议字段（例如 MCP 文件输出型工具中 `outputDirectory` 迁移至 `outputFile`）至少保留一个完整次版本的向后兼容别名与显式 `deprecated` 标注，再在后续版本移除。
+2. **弃用过渡窗口**：对已公布的公开 API 或线协议字段至少保留一个完整次版本的向后兼容别名与显式 `deprecated` 标注，再在后续版本移除（例如 v0.17 的 MCP 文件输出型工具旧字段 `outputDirectory` 与旧兼容重载均已在 v0.24.0 正式退役）。
 3. **传递依赖红线、BOM 与真实 R8 消费验证**：每次发布前必须通过独立外部消费者工程验证全部 9 个正式发布制品（非复合构建直连源码）：
    - Windows PowerShell：`pwsh -File scripts/verify-maven-consumer.ps1`
    - Linux / macOS / Git Bash：`bash scripts/verify-maven-consumer.sh`
