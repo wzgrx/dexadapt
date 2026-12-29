@@ -91,11 +91,16 @@ object DigestChannel {
 
     internal fun tryAcquireAttemptSlot(name: String, nowMs: Long): Boolean {
         pruneAttemptedIfNeeded(nowMs)
-        val previous = attempted.putIfAbsent(name, nowMs)
-        if (previous != null) {
-            if (nowMs - previous < THROTTLE_WINDOW_MS || !attempted.replace(name, previous, nowMs)) return false
+        var acquired = false
+        val _ = attempted.compute(name) { _, previous ->
+            if (previous != null && nowMs - previous < THROTTLE_WINDOW_MS) {
+                previous
+            } else {
+                acquired = true
+                nowMs
+            }
         }
-        return true
+        return acquired
     }
 
     private fun pruneAttemptedIfNeeded(nowMs: Long) {
@@ -177,8 +182,11 @@ object DigestChannel {
                     worker = Thread.currentThread()
                 }
                 try {
-                    val _ = created.complete(acceptReply(fetch()))
+                    val reply = acceptReply(fetch())
+                    val _ = inFlight.remove(name, created)
+                    val _ = created.complete(reply)
                 } catch (t: Throwable) {
+                    val _ = inFlight.remove(name, created)
                     val _ = created.completeExceptionally(t)
                     t.rethrowIfChannelAbort()
                 } finally {
