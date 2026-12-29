@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import io.github.wzgrx.dexadapt.common.catchingNonFatalOrNull
 import io.github.wzgrx.dexadapt.common.runDiagnosticCallback
+import io.github.wzgrx.dexadapt.hooks.SafeHook
 import io.github.wzgrx.dexadapt.runtime.stealth.AdSdkSensorClassifier
 import io.github.wzgrx.dexadapt.runtime.stealth.EnvironmentConcealmentPolicy
 import io.github.wzgrx.dexadapt.runtime.stealth.PackageConcealmentPolicy
@@ -23,6 +24,8 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Locale
 import java.util.concurrent.CancellationException
+
+private typealias HookRegistration = (Method, (StealthHookInstaller.HookInvocation) -> Any?) -> Unit
 
 /**
  * 面向宿主进程的轻量反检测与摇一摇广告传感器拦截挂载器（框架无关，通过调用方注入钩子原语挂载）：
@@ -148,21 +151,45 @@ object StealthHookInstaller {
     fun install(
         policy: Policy,
         hookMethod: (target: Method, handler: (HookInvocation) -> Any?) -> Unit,
-    ): Int {
+    ): Int = countInstalled(hookMethod) { register -> forEachHook(policy, register) }
+
+    /**
+     * 按安装顺序返回可关闭的句柄。安装异常时仅逆序回滚本批次，虚拟机错误按 [SafeHook.InstallRecorder] 契约直接传播。
+     * 传入 [recorder] 时由它统一卸载，避免再手动关闭同一批句柄。
+     */
+    fun installAllHandles(
+        policy: Policy,
+        recorder: SafeHook.InstallRecorder = SafeHook.InstallRecorder(),
+        hookMethod: (target: Method, handler: (HookInvocation) -> Any?) -> AutoCloseable,
+    ): List<AutoCloseable> = recorder.installIsolated {
+        val handles = ArrayList<AutoCloseable>()
+        forEachHook(policy) { target, handler ->
+            val handle = hookMethod(target, handler)
+            record(handle)
+            handles += handle
+        }
+        handles
+    }
+
+    /** 旧计数入口按单项隔离普通安装失败，其余目标仍继续尝试。 */
+    private fun countInstalled(hookMethod: HookRegistration, enumerate: (HookRegistration) -> Unit): Int {
+        var count = 0
+        enumerate { method, handler ->
+            if (catchingNonFatalOrNull { hookMethod(method, handler) } != null) count++
+        }
+        return count
+    }
+
+    private fun forEachHook(policy: Policy, hookMethod: HookRegistration) {
         val inGuard = ThreadLocal<Boolean>()
         val normalizedHiddenA11yPkgs = policy.hiddenAccessibilityPackages
             .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
             .toSet()
-        var installedCount = 0
 
         fun tryHook(method: Method?, handler: (HookInvocation) -> Any?) {
             if (method == null || Modifier.isAbstract(method.modifiers)) return
-            val ok = catchingNonFatalOrNull {
-                hookMethod(method, handler)
-                true
-            } == true
-            if (ok) installedCount++
+            hookMethod(method, handler)
         }
 
         // 1. Throwable.getStackTrace / Thread.getStackTrace 调用栈框架与模块帧清洗（最外层进入 nonReentrant）
@@ -380,7 +407,7 @@ object StealthHookInstaller {
         }
 
         if (policy.packageConcealmentConfigured) {
-            installedCount += installPackageManagerShieldWithGuard(
+            forEachPackageManagerHook(
                 inGuard = inGuard,
                 sanitizer = policy.sanitizer,
                 hidePackages = policy.hidePackages,
@@ -390,8 +417,6 @@ object StealthHookInstaller {
                 hookMethod = hookMethod,
             )
         }
-
-        return installedCount
     }
 
     /**
@@ -409,18 +434,20 @@ object StealthHookInstaller {
         targetClassOverride: Class<*>? = null,
         onEvent: (kind: String) -> Unit = {},
         hookMethod: (target: Method, handler: (HookInvocation) -> Any?) -> Unit,
-    ): Int = installPackageManagerShieldWithGuard(
-        inGuard = ThreadLocal(),
-        sanitizer = sanitizer,
-        hidePackages = hidePackages,
-        hostClassLoader = hostClassLoader,
-        hostPackageName = hostPackageName,
-        targetClassOverride = targetClassOverride,
-        onEvent = onEvent,
-        hookMethod = hookMethod,
-    )
+    ): Int = countInstalled(hookMethod) { register ->
+        forEachPackageManagerHook(
+            inGuard = ThreadLocal(),
+            sanitizer = sanitizer,
+            hidePackages = hidePackages,
+            hostClassLoader = hostClassLoader,
+            hostPackageName = hostPackageName,
+            targetClassOverride = targetClassOverride,
+            onEvent = onEvent,
+            hookMethod = register,
+        )
+    }
 
-    private fun installPackageManagerShieldWithGuard(
+    private fun forEachPackageManagerHook(
         inGuard: ThreadLocal<Boolean>,
         sanitizer: StackTraceSanitizer,
         hidePackages: () -> Boolean,
@@ -428,23 +455,18 @@ object StealthHookInstaller {
         hostPackageName: String,
         targetClassOverride: Class<*>? = null,
         onEvent: (kind: String) -> Unit,
-        hookMethod: (target: Method, handler: (HookInvocation) -> Any?) -> Unit,
-    ): Int {
+        hookMethod: HookRegistration,
+    ) {
         val apmClass = targetClassOverride
             ?: catchingNonFatalOrNull { Class.forName("android.app.ApplicationPackageManager", false, hostClassLoader) }
             ?: catchingNonFatalOrNull { Class.forName("android.app.ApplicationPackageManager") }
-            ?: return 0
+            ?: return
 
         val sentinelPkg = PackageConcealmentPolicy.sentinelPackageFor(hostPackageName)
-        var count = 0
 
         fun tryHookApm(method: Method, handler: (HookInvocation) -> Any?) {
             if (Modifier.isAbstract(method.modifiers)) return
-            val ok = catchingNonFatalOrNull {
-                hookMethod(method, handler)
-                true
-            } == true
-            if (ok) count++
+            hookMethod(method, handler)
         }
 
         val methods = catchingNonFatalOrNull { apmClass.declaredMethods.toList() }.orEmpty()
@@ -656,8 +678,6 @@ object StealthHookInstaller {
                 }
             }
         }
-
-        return count
     }
 
     private fun resolveInfoPackage(info: ResolveInfo?): String? =

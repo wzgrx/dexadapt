@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * L2 前台零耗电主线程 ANR 看门狗（纯 Android 通用，零 Xposed 框架依赖）：
@@ -33,7 +34,7 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val isDebuggerConnected: () -> Boolean = Companion::defaultDebuggerConnected,
     private val mainThreadProvider: () -> Thread? = Companion::defaultMainThread,
-    private val postToMainThread: (Runnable) -> Boolean = Companion::defaultPostToMainThread,
+    private val postToMainThread: (Runnable) -> Boolean = defaultPostToMainThread,
     private val onAnrCaptured: ((AnrEvent) -> Unit)? = null,
 ) : AutoCloseable {
     init {
@@ -60,8 +61,14 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
 
     private class Probe(val sentAtMs: Long, val sentAtNanos: Long, val epoch: Long) {
         val acked = AtomicBoolean(false)
-        val warnEmitted = AtomicBoolean(false)
-        val criticalEmitted = AtomicBoolean(false)
+        @Volatile
+        var emitted: Severity? = null
+
+        fun alreadyEmitted(severity: Severity): Boolean = when (emitted) {
+            Severity.ANR_CRITICAL -> true
+            Severity.ANR_WARNING -> severity == Severity.ANR_WARNING
+            null -> false
+        }
     }
 
     // 生产环境使用默认墙钟时以 System.nanoTime() 计算单调阻塞耗时，规避 NTP 回拨；测试注入假时钟时沿用 clockMs 差值
@@ -88,9 +95,7 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             started = true
             foreground = initiallyForeground
             val _ = lifecycleEpoch.incrementAndGet()
-            if (!initiallyForeground) {
-                pendingProbe.set(null)
-            }
+            pendingProbe.set(null)
             val t = Thread(::runLoop, threadName).apply {
                 isDaemon = true
             }
@@ -226,27 +231,20 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             false
         }
         if (debuggerAttached) {
-            pendingProbe.set(null)
+            lock.withLock {
+                if (isEpochActive(epoch)) pendingProbe.set(null)
+            }
             return null
         }
 
         val now = clockMs()
         val nowNanos = System.nanoTime()
-        val current = pendingProbe.get()
-        if (current != null && current.epoch != epoch) {
-            val _ = pendingProbe.compareAndSet(current, null)
-        }
-        val activeProbe = current?.takeIf { it.epoch == epoch }
+        val activeProbe = pendingProbe.get()?.takeIf { it.epoch == epoch }
         if (activeProbe == null || activeProbe.acked.get()) {
             val next = Probe(now, nowNanos, epoch)
             lock.lock()
             val installed = try {
-                if (!isEpochActive(epoch)) {
-                    false
-                } else {
-                    pendingProbe.set(next)
-                    true
-                }
+                isEpochActive(epoch) && pendingProbe.compareAndSet(activeProbe, next)
             } finally {
                 lock.unlock()
             }
@@ -285,14 +283,13 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
         } else {
             (now - activeProbe.sentAtMs).coerceAtLeast(0L)
         }
-        if (blockedMs >= anrThresholdMs && activeProbe.criticalEmitted.compareAndSet(false, true)) {
-            activeProbe.warnEmitted.set(true)
-            return captureAndEmit(Severity.ANR_CRITICAL, blockedMs, now, epoch, activeProbe)
+        val severity = when {
+            blockedMs >= anrThresholdMs -> Severity.ANR_CRITICAL
+            blockedMs >= warnThresholdMs -> Severity.ANR_WARNING
+            else -> return null
         }
-        if (blockedMs >= warnThresholdMs && activeProbe.warnEmitted.compareAndSet(false, true)) {
-            return captureAndEmit(Severity.ANR_WARNING, blockedMs, now, epoch, activeProbe)
-        }
-        return null
+        if (activeProbe.alreadyEmitted(severity)) return null
+        return captureAndEmit(severity, blockedMs, now, epoch, activeProbe)
     }
 
     private inline fun <T> safeAnrStep(default: T, block: () -> T): T = try {
@@ -324,7 +321,16 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             emptyList()
         }
         val stackText = safeAnrStep("") {
-            DiagnosticRedact.redact(stackFrames.joinToString("\n") { "    at $it" }).take(16_384)
+            val text = buildString {
+                for (frame in stackFrames) {
+                    val prefix = if (isEmpty()) "    at " else "\n    at "
+                    if (length + prefix.length >= MAX_STACK_CHARS) break
+                    append(prefix)
+                    val line = frame.toString()
+                    append(line, 0, minOf(line.length, MAX_STACK_CHARS - length))
+                }
+            }
+            DiagnosticRedact.redact(text).take(MAX_STACK_CHARS)
         }
         val summary = "${severity.name}: main thread blocked ${durationMs}ms"
         val attr = if (moduleClassLoader != null) {
@@ -342,17 +348,6 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             null
         }
 
-        // 采样完成后、提交隔离与黑匣子落盘前再次复核生命周期代际与探针响应，防止退后台/关闭/恢复后误发事件
-        if (!isEpochActive(expectedEpoch) || probe.acked.get()) return null
-
-        var quarantinedNow = false
-        if (severity == Severity.ANR_CRITICAL && attr != null && attr.shouldQuarantine && quarantineStore != null) {
-            val fid = attr.featureId
-            if (fid != null) {
-                quarantinedNow = safeAnrStep(false) { quarantineStore.recordStrike(fid, summary, nowMs).quarantined }
-            }
-        }
-
         val recentBreadcrumbs = safeAnrStep(emptyList()) { flightRecorder?.snapshotBreadcrumbs().orEmpty() }
         val snapshot = BlackBoxFlightRecorder.AnrSnapshot(
             timestampMs = nowMs,
@@ -367,16 +362,33 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             redactedMainStack = stackText,
             recentBreadcrumbs = recentBreadcrumbs,
         )
-        safeAnrStep(Unit) { flightRecorder?.appendAnrBlackboxSync(snapshot) }
-        safeAnrStep(Unit) {
-            flightRecorder?.record(
-                level = if (severity == Severity.ANR_CRITICAL) BlackBoxFlightRecorder.Level.ANR else BlackBoxFlightRecorder.Level.WARN,
-                category = "anr_watchdog",
-                featureId = attr?.featureId.orEmpty(),
-                symbolId = attr?.symbolId.orEmpty(),
-                message = summary,
-                syncFlush = severity == Severity.ANR_CRITICAL,
-            )
+        // 采样在锁外完成，提交与前后台切换、关闭共用生命周期锁。
+        val quarantinedNow = lock.withLock {
+            if (!isEpochActive(expectedEpoch) || pendingProbe.get() !== probe || probe.acked.get()) return null
+            if (probe.alreadyEmitted(severity)) return null
+            probe.emitted = severity
+            var quarantined = false
+            if (severity == Severity.ANR_CRITICAL && attr != null && attr.shouldQuarantine && quarantineStore != null) {
+                val fid = attr.featureId
+                if (fid != null) {
+                    quarantined = safeAnrStep(false) { quarantineStore.recordStrike(fid, summary, nowMs).quarantined }
+                }
+            }
+
+            safeAnrStep(Unit) { flightRecorder?.appendAnrBlackboxSync(snapshot) }
+            // 文件权限回调可能在当前线程重入生命周期方法。
+            if (!isEpochActive(expectedEpoch)) return null
+            safeAnrStep(Unit) {
+                flightRecorder?.record(
+                    level = if (severity == Severity.ANR_CRITICAL) BlackBoxFlightRecorder.Level.ANR else BlackBoxFlightRecorder.Level.WARN,
+                    category = "anr_watchdog",
+                    featureId = attr?.featureId.orEmpty(),
+                    symbolId = attr?.symbolId.orEmpty(),
+                    message = summary,
+                    syncFlush = severity == Severity.ANR_CRITICAL,
+                )
+            }
+            quarantined
         }
 
         val event = AnrEvent(
@@ -398,6 +410,7 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
         const val DEFAULT_WARN_THRESHOLD_MS: Long = 2_500L
         const val DEFAULT_ANR_THRESHOLD_MS: Long = 4_500L
         const val DEFAULT_POLL_INTERVAL_MS: Long = 500L
+        private const val MAX_STACK_CHARS = 16_384
         private val DEFAULT_CLOCK_MS: () -> Long = System::currentTimeMillis
 
         private fun defaultDebuggerConnected(): Boolean {
@@ -424,17 +437,14 @@ class MainThreadAnrWatchdog @JvmOverloads constructor(
             }
         }
 
-        private fun defaultPostToMainThread(task: Runnable): Boolean {
-            return try {
-                val looper = Looper.getMainLooper() ?: return false
-                Handler(looper).post(task)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            } catch (_: LinkageError) {
-                false
-            }
+        private val defaultPostToMainThread = cachedMainThreadPoster {
+            Handler(checkNotNull(Looper.getMainLooper()))::post
+        }
+
+        /** 首次投递才创建 Handler，初始化失败时允许下次重试。 */
+        internal fun cachedMainThreadPoster(create: () -> (Runnable) -> Boolean): (Runnable) -> Boolean {
+            val post by lazy(create)
+            return { task -> post(task) }
         }
     }
 }

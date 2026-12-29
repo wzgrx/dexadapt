@@ -1,10 +1,15 @@
 package io.github.wzgrx.dexadapt.hooks
 
+import io.github.wzgrx.dexadapt.hooks.stealth.StealthHookInstaller
+import io.github.wzgrx.dexadapt.runtime.stealth.StackTraceSanitizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -13,6 +18,59 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class MainThreadAnrWatchdogRaceTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    @Test
+    fun mainThreadPosterReusesOneHandlerForAcknowledgedProbes() {
+        var creations = 0
+        var posts = 0
+        val post = MainThreadAnrWatchdog.cachedMainThreadPoster {
+            creations++
+            { task: Runnable ->
+                posts++
+                task.run()
+                true
+            }
+        }
+        val wd = MainThreadAnrWatchdog(isDebuggerConnected = { false }, postToMainThread = post)
+        assertEquals(0, creations)
+        wd.onForegroundChanged(true)
+        repeat(3) { assertNull(wd.tickOnce()) }
+        assertEquals(3, posts)
+        assertEquals(1, creations)
+    }
+
+    @Test
+    fun handlesCloseAndFailedBatchRollsBackInReverse() {
+        val policy = StealthHookInstaller.Policy(StackTraceSanitizer())
+        val closed = mutableListOf<Int>()
+        var installed = 0
+        val handles = StealthHookInstaller.installAllHandles(policy) { _, _ ->
+            val id = ++installed
+            AutoCloseable { closed += id }
+        }
+        assertTrue(installed > 2)
+        assertEquals(StealthHookInstaller.install(policy) { _, _ -> }, handles.size)
+        handles.asReversed().forEach { it.close() }
+        assertEquals((installed downTo 1).toList(), closed)
+
+        val recorder = SafeHook.InstallRecorder()
+        recorder.record { closed += 0 }
+        closed.clear()
+        installed = 0
+        val _ = assertThrows(IllegalStateException::class.java) {
+            val _ = StealthHookInstaller.installAllHandles(policy, recorder) { _, _ ->
+                val id = ++installed
+                if (id == 3) error("第三项安装失败")
+                AutoCloseable { closed += id }
+            }
+        }
+        assertEquals(listOf(2, 1), closed)
+        recorder.uninstallAll()
+        assertEquals(listOf(2, 1, 0), closed)
+    }
+
     @Test
     fun closeDuringPost_noStaleEmission() {
         val now = AtomicLong(1_000L)
@@ -41,25 +99,67 @@ class MainThreadAnrWatchdogRaceTest {
     fun backgroundDuringCapture_noStaleEmission() {
         val now = AtomicLong(1_000L)
         val events = ArrayList<MainThreadAnrWatchdog.AnrEvent>()
+        val stack = ActiveHookStack()
+        val store = FeatureQuarantineStore(temp.newFile(), strikesToQuarantine = 1)
+        val recorder = BlackBoxFlightRecorder(temp.newFolder(), "main", clockMs = now::get)
         lateinit var wd: MainThreadAnrWatchdog
         wd = MainThreadAnrWatchdog(
+            moduleClassLoader = javaClass.classLoader,
+            activeStack = stack,
+            quarantineStore = store,
+            flightRecorder = recorder,
             warnThresholdMs = 100L,
             anrThresholdMs = 200L,
             clockMs = now::get,
             isDebuggerConnected = { false },
             mainThreadProvider = {
-                // 采集阶段切到后台：不得发出告警
-                wd.onForegroundChanged(false)
+                // 采集阶段切后台又回前台，旧探针仍须作废。
+                if (now.get() == 1_300L) {
+                    wd.onForegroundChanged(false)
+                    wd.onForegroundChanged(true)
+                }
                 Thread.currentThread()
             },
             postToMainThread = { true },
             onAnrCaptured = { events += it },
         )
         wd.onForegroundChanged(true)
-        assertNull(wd.tickOnce()) // 发探针
-        now.addAndGet(300L)
         assertNull(wd.tickOnce())
-        assertTrue(events.isEmpty())
+        stack.withFrame("f", "s") {
+            now.addAndGet(300L)
+            assertNull(wd.tickOnce())
+            assertTrue(events.isEmpty())
+            assertFalse(store.isQuarantined("f", now.get()))
+            assertFalse(recorder.anrBlackboxFile.exists())
+            assertNull(wd.tickOnce())
+            now.addAndGet(300L)
+            assertTrue(wd.tickOnce()?.quarantinedNow == true)
+            assertTrue(store.isQuarantined("f", now.get()))
+            assertEquals(1, recorder.anrBlackboxFile.readLines().size)
+        }
+    }
+
+    @Test
+    fun backgroundFromBlackboxCallback_stopsFurtherWrites() {
+        val now = AtomicLong(0L)
+        lateinit var wd: MainThreadAnrWatchdog
+        val recorder = BlackBoxFlightRecorder(temp.newFolder(), "main", onPermissions = {
+            wd.onForegroundChanged(false)
+        })
+        wd = MainThreadAnrWatchdog(
+            flightRecorder = recorder,
+            clockMs = now::get,
+            isDebuggerConnected = { false },
+            mainThreadProvider = { Thread.currentThread() },
+            postToMainThread = { true },
+        )
+        wd.onForegroundChanged(true)
+        assertNull(wd.tickOnce())
+        now.set(MainThreadAnrWatchdog.DEFAULT_ANR_THRESHOLD_MS)
+        assertNull(wd.tickOnce())
+        assertTrue(recorder.anrBlackboxFile.isFile)
+        assertFalse(recorder.currentFlightFile.exists())
+        assertTrue(recorder.snapshotBreadcrumbs().isEmpty())
     }
 
     @Test

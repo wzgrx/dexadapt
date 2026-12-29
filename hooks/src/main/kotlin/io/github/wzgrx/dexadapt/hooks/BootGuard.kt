@@ -29,7 +29,7 @@ enum class BootMode {
 /**
  * 进程级冷启崩环阶梯熔断器（`NORMAL -> CONSERVATIVE -> BOOT_GUARD_TRIPPED`，DA20-07 硬化）：
  * - 状态文件采用 `boot_<readable-prefix>_<process-name-digest>.state` 防碰撞命名（摘要基于原始未截断进程名），
- *   同时兼容只读一次性迁移历史 `boot_<safe64>.state`；
+ *   仅接受摘要与当前进程一致的 v2 状态；
  * - 严格先完成跨进程协调原子落盘（`fsync = true`），确认成功后再提交 `armed`/`healthyMarked`/自动模式内存态；
  *   布防写入失败时返回保守模式 [BootMode.CONSERVATIVE] 并保持未布防状态允许后续重试；
  * - 隔离手动安全模式/总开关覆盖与自动启动裁决，杜绝覆盖污染自动模式状态；
@@ -76,13 +76,9 @@ class BootGuard @JvmOverloads constructor(
 
     private val processDigest: String = computeProcessDigest(processName)
     private val readablePrefix: String = SAFE_NAME_REGEX.replace(processName.ifBlank { "main" }, "_").take(32)
-    private val legacySafeName: String = SAFE_NAME_REGEX.replace(processName.ifBlank { "main" }, "_").take(64)
 
     val stateFile: File
         get() = File(dir, "boot_${readablePrefix}_${processDigest}.state")
-
-    private val legacyStateFile: File
-        get() = File(dir, "boot_${legacySafeName}.state")
 
     /** 读取当前冷启保护计数快照（代际变化时返回归零态）。 */
     fun currentState(): StateSnapshot = withInstanceLock {
@@ -295,45 +291,20 @@ class BootGuard @JvmOverloads constructor(
     }
 
     private fun readStateLocked(): StateSnapshot {
-        val primary = readSpecificFile(stateFile, expectDigest = processDigest)
-        if (primary != null) return primary
-        // 仅当新格式文件尚不存在时，只读尝试一次性迁移历史旧文件名（保守策略：不删除旧文件，避免误伤同名截断前缀进程）
-        if (!Files.exists(stateFile.toPath())) {
-            val legacy = readSpecificFile(legacyStateFile, expectDigest = null)
-            if (legacy != null) return legacy
-        }
-        return StateSnapshot(generation, 0, 0, 0L)
-    }
-
-    private fun readSpecificFile(file: File, expectDigest: String?): StateSnapshot? {
-        val p = file.toPath()
-        if (!Files.exists(p) || Files.isSymbolicLink(p) || !Files.isRegularFile(p)) {
-            return null
-        }
+        val empty = StateSnapshot(generation, 0, 0, 0L)
+        val file = stateFile
+        val path = file.toPath()
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path)) return empty
         return try {
-            val raw = BoundedFileReads.readUtf8(file, MAX_STATE_BYTES).trim()
-            if (raw.isEmpty()) return null
-            val parts = raw.split(':')
-            if (parts.firstOrNull() == STATE_FORMAT_V2) {
-                if (parts.size < 6) return null
-                val storedGen = parts[1].toLongOrNull() ?: return null
-                val storedDigest = parts[5]
-                if (expectDigest != null && storedDigest != expectDigest) return null
-                if (storedGen != generation) return StateSnapshot(generation, 0, 0, 0L)
-                val strikes = (parts[2].toIntOrNull() ?: 0).coerceAtLeast(0)
-                val selfStrikes = (parts[3].toIntOrNull() ?: 0).coerceAtLeast(0)
-                val updatedAt = parts[4].toLongOrNull() ?: 0L
-                StateSnapshot(storedGen, strikes, selfStrikes, updatedAt)
-            } else {
-                // 兼容 v1 历史格式：<gen>:<strikes>:<selfStrikes>:<updatedAtMs>
-                if (parts.size < 4) return null
-                val storedGen = parts[0].toLongOrNull() ?: return null
-                if (storedGen != generation) return StateSnapshot(generation, 0, 0, 0L)
-                val strikes = (parts[1].toIntOrNull() ?: 0).coerceAtLeast(0)
-                val selfStrikes = (parts[2].toIntOrNull() ?: 0).coerceAtLeast(0)
-                val updatedAt = parts[3].toLongOrNull() ?: 0L
-                StateSnapshot(storedGen, strikes, selfStrikes, updatedAt)
-            }
+            val parts = BoundedFileReads.readUtf8(file, MAX_STATE_BYTES).trim().split(':')
+            if (parts.size != 6 || parts[0] != STATE_FORMAT_V2 || parts[5] != processDigest) return empty
+            if (parts[1].toLongOrNull() != generation) return empty
+            StateSnapshot(
+                generation,
+                (parts[2].toIntOrNull() ?: 0).coerceAtLeast(0),
+                (parts[3].toIntOrNull() ?: 0).coerceAtLeast(0),
+                parts[4].toLongOrNull() ?: 0L,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: InterruptedException) {
@@ -342,9 +313,9 @@ class BootGuard @JvmOverloads constructor(
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Exception) {
-            null
+            empty
         } catch (_: LinkageError) {
-            null
+            empty
         }
     }
 

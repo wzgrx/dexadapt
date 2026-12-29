@@ -593,6 +593,8 @@ public final class io/github/wzgrx/dexadapt/hooks/libxposed/LibXposedHooksKt {
 public final class io/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller {
 	public static final field INSTANCE Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller;
 	public final fun install (Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$Policy;Lkotlin/jvm/functions/Function2;)I
+	public final fun installAllHandles (Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$Policy;Lio/github/wzgrx/dexadapt/hooks/SafeHook$InstallRecorder;Lkotlin/jvm/functions/Function2;)Ljava/util/List;
+	public static synthetic fun installAllHandles$default (Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller;Lio/github/wzgrx/dexadapt/hooks/stealth/StealthHookInstaller$Policy;Lio/github/wzgrx/dexadapt/hooks/SafeHook$InstallRecorder;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Ljava/util/List;
 	public final fun installPackageManagerShield (Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Lkotlin/jvm/functions/Function0;Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Class;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)I
 	public final fun installPackageManagerShield (Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Lkotlin/jvm/functions/Function0;Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Class;Lkotlin/jvm/functions/Function2;)I
 	public final fun installPackageManagerShield (Lio/github/wzgrx/dexadapt/runtime/stealth/StackTraceSanitizer;Lkotlin/jvm/functions/Function0;Ljava/lang/ClassLoader;Ljava/lang/String;Lkotlin/jvm/functions/Function2;)I

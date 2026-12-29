@@ -102,22 +102,26 @@ class BootGuardAndQuarantineConsistencyTest {
     }
 
     @Test
-    fun oldFilename_migratesOnce() {
+    fun bootStateRequiresV2AndMatchingProcessDigest() {
         val tmp = Files.createTempDirectory("da20-07-migrate").toFile()
         try {
-            // 构造 v1 旧格式状态文件（2 次 strike -> CONSERVATIVE）
             val legacy = File(tmp, "boot_com.host_legacy.state")
-            legacy.writeText("5:2:0:12345\n", Charsets.UTF_8)
-
-            val guard = BootGuard(tmp, "com.host:legacy", generation = 5L, maxStrikes = 3)
-            assertEquals(2, guard.currentState().strikes)
-            assertEquals(BootMode.CONSERVATIVE, guard.selectBootMode())
-            // 新文件已落盘（strikes = 3），后续即使旧文件仍存在也只读新文件
-            assertTrue(guard.stateFile.isFile)
-            assertEquals(3, guard.currentState().strikes)
-            // 清零后不再被旧文件回滚覆盖
-            assertTrue(guard.markHealthy())
+            val v1 = "5:3:2:12345\n"
+            legacy.writeText(v1)
+            val guard = BootGuard(tmp, "com.host:legacy", generation = 5L)
+            val empty = BootGuard.StateSnapshot(5L, 0, 0, 0L)
+            assertEquals(empty, guard.currentState())
+            for (invalid in listOf(v1, "v2:5:3:2:12345", "v2:5:3:2:12345:other")) {
+                guard.stateFile.writeText(invalid)
+                assertEquals(empty, guard.currentState())
+            }
+            assertEquals(BootMode.NORMAL, guard.selectBootMode())
+            assertEquals(1, guard.currentState().strikes)
+            val next = BootGuard(tmp, "com.host:legacy", generation = 5L, maxStrikes = 2)
+            assertEquals(BootMode.CONSERVATIVE, next.selectBootMode())
+            assertTrue(next.markHealthy())
             assertEquals(0, guard.currentState().strikes)
+            assertEquals(v1, legacy.readText())
         } finally {
             tmp.deleteRecursively()
         }
