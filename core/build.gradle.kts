@@ -23,6 +23,8 @@ val generateEngineInfo = tasks.register("generateEngineInfo") {
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolGraph.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/ResolutionFunnel.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/SymbolResolver.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/ResolverDiagnostics.kt",
+        "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/ResolverMatcher.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/WarmStart.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/JointSolver.kt",
         "core/src/main/kotlin/io/github/wzgrx/dexadapt/resolve/QueryHelpers.kt",
